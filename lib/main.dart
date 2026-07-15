@@ -325,17 +325,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() { unreadCounts = newCounts; });
   }
 
+  StreamSubscription<dynamic>? _haGlobalMessageSubscription;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
+
+    _haGlobalMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
+      if (event != null) {
+        final record = RecordModel(
+          id: event['id'] ?? '',
+          created: event['created'] ?? '',
+          data: {
+            'room': event['room'] ?? '',
+            'text': event['text'] ?? '',
+            'type': event['type'] ?? '',
+            'sender': event['sender'] ?? '',
+          },
+        );
+        globalMessageStream.add(record);
+
+        if (mounted) {
+          setState(() {
+            unreadCounts['home_assistant_local'] = (unreadCounts['home_assistant_local'] ?? 0) + 1;
+          });
+        }
+      }
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _closePocketBaseConnection();
+    _haGlobalMessageSubscription?.cancel();
     super.dispose();
   }
 
@@ -778,7 +803,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   RecordModel? _roomRecord;
   StreamSubscription<RecordModel>? _messageSubscription;
   StreamSubscription<RecordModel>? _roomSubscription;
-  StreamSubscription<dynamic>? _haMessageSubscription;
   Timer? _pollingTimer;
   String? _haToken;
 
@@ -815,25 +839,19 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) setState(() {});
     });
 
-    if (widget.roomId == 'home_assistant_local') {
-      _haMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
+    _messageSubscription = globalMessageStream.stream.listen((record) {
+      if (record.getStringValue('room') == widget.roomId) {
         if (mounted) {
-          _loadMessages();
+          setState(() {
+            if (!messages.any((m) => m.id == record.id)) {
+              messages.insert(0, record);
+            }
+          });
         }
-      });
-    } else {
-      _messageSubscription = globalMessageStream.stream.listen((record) {
-        if (record.getStringValue('room') == widget.roomId) {
-          if (mounted) {
-            setState(() {
-              if (!messages.any((m) => m.id == record.id)) {
-                messages.insert(0, record);
-              }
-            });
-          }
-        }
-      });
+      }
+    });
 
+    if (widget.roomId != 'home_assistant_local') {
       _roomSubscription = globalRoomStream.stream.listen((record) {
         if (record.id == widget.roomId) {
           _loadRoomDetails();
@@ -847,7 +865,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _messageController.dispose();
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
-    _haMessageSubscription?.cancel();
     _pollingTimer?.cancel();
     super.dispose();
   }

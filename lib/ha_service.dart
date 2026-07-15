@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
 
 class HAService {
   static Future<Map<String, String?>> getCredentials() async {
@@ -107,20 +109,30 @@ class HAService {
     }
   }
 
+  static Future<File> _getLocalFile() async {
+    final directory = await getApplicationDocumentsDirectory();
+    return File('${directory.path}/ha_local_messages.json');
+  }
+
   static Future<List<Map<String, dynamic>>> getLocalMessages() async {
-    final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString('ha_local_messages');
-    if (data == null) return [];
     try {
-      final List<dynamic> decoded = jsonDecode(data);
+      final file = await _getLocalFile();
+      if (!await file.exists()) return [];
+      final content = await file.readAsString();
+      final List<dynamic> decoded = jsonDecode(content);
       return decoded.map((m) => Map<String, dynamic>.from(m)).toList();
-    } catch (_) {
+    } catch (e) {
+      debugPrint("Error reading local HA messages: $e");
       return [];
     }
   }
 
   static Future<void> saveLocalMessages(List<Map<String, dynamic>> messages) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('ha_local_messages', jsonEncode(messages));
+    try {
+      final file = await _getLocalFile();
+      await file.writeAsString(jsonEncode(messages));
+    } catch (e) {
+      debugPrint("Error saving local HA messages: $e");
+    }
   }
 }
