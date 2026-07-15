@@ -1,0 +1,38 @@
+name: chad
+description: "A private family chat application."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pocketbase: ^0.18.0        # Verbindung zu deiner lokalen DB
+  qr_flutter: ^4.1.0         # Generiert die Einladungs-QR-Codes
+  image_picker: ^1.1.2       # Fotos & Videos auswählen
+  url_launcher: ^6.3.0       # Öffnet Links im Browser
+  http: ^1.2.1               # Erforderlich für den Datei-Upload
+  flutter_local_notifications: ^18.0.1
+  flutter_background_service: ^5.1.0
+  shared_preferences: ^2.5.5
+  permission_handler: ^12.0.3
+  zxing_lib: ^1.1.4
+  image: ^4.8.0
+  record: ^7.0.0
+  audioplayers: ^6.7.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: true
+  image_path: "assets/app_icon.png"
+  min_sdk_android: 21
