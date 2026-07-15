@@ -22,6 +22,7 @@ import 'dart:ui';
 import 'dart:convert';
 import 'dart:async';
 import 'package:http_parser/http_parser.dart';
+import 'package:flutter/gestures.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 final StreamController<RecordModel> globalMessageStream = StreamController<RecordModel>.broadcast();
@@ -1711,7 +1712,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 } else if (type == 'audio') {
                   messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl);
                 } else {
-                  messageWidget = Text(text, style: const TextStyle(fontSize: 16));
+                  messageWidget = _buildLinkifiedText(text);
                 }
 
                 return Align(
@@ -1784,6 +1785,59 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildLinkifiedText(String text) {
+    final RegExp urlRegex = RegExp(
+      r'(https?:\/\/[^\s]+)',
+      caseSensitive: false,
+    );
+
+    final matches = urlRegex.allMatches(text);
+    if (matches.isEmpty) {
+      return Text(text, style: const TextStyle(fontSize: 16));
+    }
+
+    final List<InlineSpan> spans = [];
+    int lastEnd = 0;
+
+    for (final match in matches) {
+      if (match.start > lastEnd) {
+        spans.add(TextSpan(
+          text: text.substring(lastEnd, match.start),
+        ));
+      }
+
+      final url = match.group(0)!;
+      spans.add(TextSpan(
+        text: url,
+        style: const TextStyle(
+          color: Colors.lightBlue,
+          decoration: TextDecoration.underline,
+        ),
+        recognizer: TapGestureRecognizer()
+          ..onTap = () async {
+            try {
+              await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+            } catch (e) {
+              debugPrint("Fehler beim Öffnen des Links: $e");
+            }
+          },
+      ));
+
+      lastEnd = match.end;
+    }
+
+    if (lastEnd < text.length) {
+      spans.add(TextSpan(
+        text: text.substring(lastEnd),
+      ));
+    }
+
+    return Text.rich(
+      TextSpan(children: spans),
+      style: const TextStyle(fontSize: 16),
     );
   }
 }
