@@ -80,6 +80,10 @@ class HAService {
       return "Fehler: Home Assistant Zugangsdaten fehlen.";
     }
 
+    final prefs = await SharedPreferences.getInstance();
+    final agentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
+    final conversationId = prefs.getString('ha_conversation_id');
+
     String cleanUrl = urlStr.trim();
     if (cleanUrl.endsWith('/')) {
       cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1);
@@ -88,18 +92,34 @@ class HAService {
     final endpoint = Uri.parse('$cleanUrl/api/conversation/process');
 
     try {
+      final bodyMap = <String, dynamic>{
+        'text': text,
+      };
+      if (agentId.isNotEmpty) {
+        bodyMap['agent_id'] = agentId;
+      }
+      if (conversationId != null && conversationId.isNotEmpty) {
+        bodyMap['conversation_id'] = conversationId;
+      }
+
       final response = await http.post(
         endpoint,
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
         },
-        body: jsonEncode({'text': text}),
+        body: jsonEncode(bodyMap),
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = jsonDecode(response.body);
         final plainSpeech = data['response']?['speech']?['plain']?['speech'];
+
+        final returnedConvId = data['conversation_id'];
+        if (returnedConvId != null && returnedConvId.toString().isNotEmpty) {
+          await prefs.setString('ha_conversation_id', returnedConvId.toString());
+        }
+
         return plainSpeech ?? "Aktion ausgeführt.";
       } else {
         return "Fehler von Home Assistant (Status-Code: ${response.statusCode})";

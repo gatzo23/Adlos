@@ -578,10 +578,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     final haUrl = prefs.getString('ha_url') ?? '';
     final haToken = prefs.getString('ha_token') ?? '';
+    final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
 
     final TextEditingController urlController = TextEditingController(text: serverUrl);
     final TextEditingController haUrlController = TextEditingController(text: haUrl);
     final TextEditingController haTokenController = TextEditingController(text: haToken);
+    final TextEditingController haAgentController = TextEditingController(text: haAgentId);
 
     if (!mounted) return;
 
@@ -607,13 +609,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               TextField(
                 controller: haUrlController,
-                decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'http://192.168.1.100:8123', border: OutlineInputBorder()),
+                decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'https://xyz.org', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: haTokenController,
                 obscureText: true,
                 decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: haAgentController,
+                decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
               ),
             ],
           ),
@@ -625,10 +632,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final newUrl = urlController.text.trim();
               final newHaUrl = haUrlController.text.trim();
               final newHaToken = haTokenController.text.trim();
+              final newHaAgentId = haAgentController.text.trim();
 
               final prefs = await SharedPreferences.getInstance();
               await prefs.setString('ha_url', newHaUrl);
               await prefs.setString('ha_token', newHaToken);
+              await prefs.setString('ha_agent_id', newHaAgentId);
 
               if (newUrl.isNotEmpty && newUrl != serverUrl) {
                 await prefs.setString('server_url', newUrl);
@@ -1090,9 +1099,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final prefs = await SharedPreferences.getInstance();
     final haUrl = prefs.getString('ha_url') ?? '';
     final haToken = prefs.getString('ha_token') ?? '';
+    final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
 
     final TextEditingController haUrlController = TextEditingController(text: haUrl);
     final TextEditingController haTokenController = TextEditingController(text: haToken);
+    final TextEditingController haAgentController = TextEditingController(text: haAgentId);
 
     if (!mounted) return;
 
@@ -1117,6 +1128,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 obscureText: true,
                 decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
               ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: haAgentController,
+                decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
+              ),
             ],
           ),
         ),
@@ -1126,8 +1142,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             onPressed: () async {
               final newHaUrl = haUrlController.text.trim();
               final newHaToken = haTokenController.text.trim();
+              final newHaAgentId = haAgentController.text.trim();
 
               await HAService.saveCredentials(newHaUrl, newHaToken);
+              
+              final localPrefs = await SharedPreferences.getInstance();
+              await localPrefs.setString('ha_agent_id', newHaAgentId);
 
               final service = FlutterBackgroundService();
               if (await service.isRunning()) {
