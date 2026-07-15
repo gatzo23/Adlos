@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
+import 'ha_service.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -547,23 +549,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _showSettingsDialog() {
+  void _showSettingsDialog() async {
+    final prefs = await SharedPreferences.getInstance();
+    final haUrl = prefs.getString('ha_url') ?? '';
+    final haToken = prefs.getString('ha_token') ?? '';
+
     final TextEditingController urlController = TextEditingController(text: serverUrl);
+    final TextEditingController haUrlController = TextEditingController(text: haUrl);
+    final TextEditingController haTokenController = TextEditingController(text: haToken);
+
+    if (!mounted) return;
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('App Einstellungen'),
-        content: TextField(
-          controller: urlController,
-          decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: urlController,
+                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: haUrlController,
+                decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'http://192.168.1.100:8123', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: haTokenController,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
           FilledButton(
             onPressed: () async {
               final newUrl = urlController.text.trim();
+              final newHaUrl = haUrlController.text.trim();
+              final newHaToken = haTokenController.text.trim();
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('ha_url', newHaUrl);
+              await prefs.setString('ha_token', newHaToken);
+
               if (newUrl.isNotEmpty && newUrl != serverUrl) {
-                final prefs = await SharedPreferences.getInstance();
                 await prefs.setString('server_url', newUrl);
                 serverUrl = newUrl;
                 
@@ -610,57 +652,85 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: rooms.isEmpty
-          ? Center(
-              child: Text(
-                'Hallo $myUsername!\nNoch keine Räume.\nErstelle einen oder scanne einen QR-Code!',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey[400], fontSize: 16),
+      body: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: rooms.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                leading: CircleAvatar(
+                  backgroundColor: const Color(0xFF03A9F4).withOpacity(0.2),
+                  child: const Icon(Icons.home, color: Color(0xFF03A9F4)),
+                ),
+                title: const Text('Home Assistant', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                subtitle: const Text('Direkte API-Verbindung', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if ((unreadCounts['home_assistant_local'] ?? 0) > 0)
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        margin: const EdgeInsets.only(right: 8),
+                        decoration: const BoxDecoration(
+                          color: Colors.red,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(
+                          '${unreadCounts['home_assistant_local']}',
+                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    const Icon(Icons.arrow_forward_ios, size: 16),
+                  ],
+                ),
+                onTap: () => _openRoom('home_assistant_local', 'Home Assistant'),
               ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: rooms.length,
-              itemBuilder: (context, index) {
-                final room = rooms[index];
-                final iconName = room.getStringValue('icon');
-                final iconUrl = iconName.isEmpty ? '' : pb.files.getUrl(room, iconName).toString();
+            );
+          }
 
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                    leading: CircleAvatar(
-                      backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                      backgroundImage: iconUrl.isNotEmpty ? NetworkImage(iconUrl) : null,
-                      child: iconUrl.isEmpty ? const Icon(Icons.groups, color: Colors.white) : null,
+          final room = rooms[index - 1];
+          final iconName = room.getStringValue('icon');
+          final iconUrl = iconName.isEmpty ? '' : pb.files.getUrl(room, iconName).toString();
+
+          return Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              leading: CircleAvatar(
+                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                backgroundImage: iconUrl.isNotEmpty ? NetworkImage(iconUrl) : null,
+                child: iconUrl.isEmpty ? const Icon(Icons.groups, color: Colors.white) : null,
+              ),
+              title: Text(room.getStringValue('name'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if ((unreadCounts[room.id] ?? 0) > 0)
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      margin: const EdgeInsets.only(right: 8),
+                      decoration: const BoxDecoration(
+                        color: Colors.red,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        '${unreadCounts[room.id]}',
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
                     ),
-                    title: Text(room.getStringValue('name'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if ((unreadCounts[room.id] ?? 0) > 0)
-                          Container(
-                            padding: const EdgeInsets.all(6),
-                            margin: const EdgeInsets.only(right: 8),
-                            decoration: const BoxDecoration(
-                              color: Colors.red,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Text(
-                              '${unreadCounts[room.id]}',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        const Icon(Icons.arrow_forward_ios, size: 16),
-                      ],
-                    ),
-                    onTap: () => _openRoom(room.id, room.getStringValue('name')),
-                  ),
-                );
-              },
+                  const Icon(Icons.arrow_forward_ios, size: 16),
+                ],
+              ),
+              onTap: () => _openRoom(room.id, room.getStringValue('name')),
             ),
+          );
+        },
+      ),
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16.0),
@@ -708,9 +778,20 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   RecordModel? _roomRecord;
   StreamSubscription<RecordModel>? _messageSubscription;
   StreamSubscription<RecordModel>? _roomSubscription;
+  StreamSubscription<dynamic>? _haMessageSubscription;
   Timer? _pollingTimer;
+  String? _haToken;
 
   void _loadRoomDetails() async {
+    if (widget.roomId == 'home_assistant_local') {
+      final creds = await HAService.getCredentials();
+      if (mounted) {
+        setState(() {
+          _haToken = creds['token'];
+        });
+      }
+      return;
+    }
     try {
       final record = await pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
@@ -724,6 +805,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     super.initState();
     _loadMessages();
     _loadRoomDetails();
+    _loadQuickActions();
     
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages();
@@ -733,23 +815,31 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) setState(() {});
     });
 
-    _messageSubscription = globalMessageStream.stream.listen((record) {
-      if (record.getStringValue('room') == widget.roomId) {
+    if (widget.roomId == 'home_assistant_local') {
+      _haMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
         if (mounted) {
-          setState(() {
-            if (!messages.any((m) => m.id == record.id)) {
-              messages.insert(0, record);
-            }
-          });
+          _loadMessages();
         }
-      }
-    });
+      });
+    } else {
+      _messageSubscription = globalMessageStream.stream.listen((record) {
+        if (record.getStringValue('room') == widget.roomId) {
+          if (mounted) {
+            setState(() {
+              if (!messages.any((m) => m.id == record.id)) {
+                messages.insert(0, record);
+              }
+            });
+          }
+        }
+      });
 
-    _roomSubscription = globalRoomStream.stream.listen((record) {
-      if (record.id == widget.roomId) {
-        _loadRoomDetails();
-      }
-    });
+      _roomSubscription = globalRoomStream.stream.listen((record) {
+        if (record.id == widget.roomId) {
+          _loadRoomDetails();
+        }
+      });
+    }
   }
 
   @override
@@ -757,11 +847,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _messageController.dispose();
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
+    _haMessageSubscription?.cancel();
     _pollingTimer?.cancel();
     super.dispose();
   }
 
   void _loadMessages() async {
+    if (widget.roomId == 'home_assistant_local') {
+      final localMsgs = await HAService.getLocalMessages();
+      if (mounted) {
+        setState(() {
+          messages = localMsgs.map((m) {
+            return RecordModel(
+              id: m['id'] ?? '',
+              created: m['created'] ?? '',
+              data: {
+                'room': m['room'] ?? '',
+                'text': m['text'] ?? '',
+                'type': m['type'] ?? '',
+                'sender': m['sender'] ?? '',
+              },
+            );
+          }).toList();
+        });
+      }
+      return;
+    }
+
     try {
       final result = await pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
       if (mounted) {
@@ -782,6 +894,41 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
 
+    if (widget.roomId == 'home_assistant_local') {
+      _messageController.clear();
+      final nowStr = DateTime.now().toUtc().toIso8601String();
+      final userMsgMap = {
+        'id': DateTime.now().millisecondsSinceEpoch.toString(),
+        'room': 'home_assistant_local',
+        'text': text,
+        'type': 'text',
+        'sender': myUsername,
+        'created': nowStr,
+      };
+
+      final localMsgs = await HAService.getLocalMessages();
+      localMsgs.insert(0, userMsgMap);
+      await HAService.saveLocalMessages(localMsgs);
+      _loadMessages();
+
+      final responseText = await HAService.processConversationText(text);
+
+      final responseMsgMap = {
+        'id': (DateTime.now().millisecondsSinceEpoch + 1).toString(),
+        'room': 'home_assistant_local',
+        'text': responseText,
+        'type': 'text',
+        'sender': 'Home Assistant',
+        'created': DateTime.now().toUtc().toIso8601String(),
+      };
+
+      final localMsgsUpdated = await HAService.getLocalMessages();
+      localMsgsUpdated.insert(0, responseMsgMap);
+      await HAService.saveLocalMessages(localMsgsUpdated);
+      _loadMessages();
+      return;
+    }
+
     final isLink = text.startsWith('http://') || text.startsWith('https://');
     _messageController.clear();
 
@@ -798,6 +945,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   final _audioRecorder = AudioRecorder();
 
   void _toggleRecording() async {
+    if (widget.roomId == 'home_assistant_local') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tastatur-Spracheingabe nutzen: Tippe auf das Mikrofon-Symbol deiner Tastatur für Spracheingabe.'),
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
     if (_isRecording) {
       final path = await _audioRecorder.stop();
       setState(() => _isRecording = false);
@@ -872,6 +1029,108 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  void _showHASettingsBottomSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E2E),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (context) => Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            const Text(
+              'Lokale Integration (Ohne PocketBase)',
+              style: TextStyle(fontSize: 14, color: Colors.grey),
+            ),
+            const SizedBox(height: 24),
+            ListTile(
+              leading: const Icon(Icons.touch_app, color: Colors.blueAccent),
+              title: const Text('Schnellaktionen (Home Assistant) einrichten'),
+              onTap: () {
+                Navigator.pop(context); // Close bottom sheet
+                _showQuickActionsConfigDialog();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.settings, color: Colors.yellowAccent),
+              title: const Text('Verbindungseinstellungen'),
+              onTap: () {
+                Navigator.pop(context); // Close bottom sheet
+                _showHASettingsDialog();
+              },
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showHASettingsDialog() async {
+    final prefs = await SharedPreferences.getInstance();
+    final haUrl = prefs.getString('ha_url') ?? '';
+    final haToken = prefs.getString('ha_token') ?? '';
+
+    final TextEditingController haUrlController = TextEditingController(text: haUrl);
+    final TextEditingController haTokenController = TextEditingController(text: haToken);
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Home Assistant Einstellungen'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: haUrlController,
+                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://xyz.org)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: haTokenController,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
+          FilledButton(
+            onPressed: () async {
+              final newHaUrl = haUrlController.text.trim();
+              final newHaToken = haTokenController.text.trim();
+
+              await HAService.saveCredentials(newHaUrl, newHaToken);
+
+              final service = FlutterBackgroundService();
+              if (await service.isRunning()) {
+                service.invoke('stopService');
+                Future.delayed(const Duration(seconds: 1), () {
+                  service.startService();
+                });
+              }
+
+              _loadRoomDetails();
+
+              if (mounted) Navigator.pop(context);
+            },
+            child: const Text('Speichern'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showSettings() {
     showModalBottomSheet(
       context: context,
@@ -883,6 +1142,26 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SelectableText(
+                  'ID: ${widget.roomId}',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: widget.roomId));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Raum-ID in Zwischenablage kopiert')),
+                    );
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
             const Text('Einladungscode scannen:'),
             const SizedBox(height: 16),
@@ -910,6 +1189,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.touch_app, color: Colors.blueAccent),
+              title: const Text('Schnellaktionen (Home Assistant) einrichten'),
+              onTap: () {
+                Navigator.pop(context); // Close bottom sheet
+                _showQuickActionsConfigDialog();
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.delete, color: Colors.red),
               title: const Text('Raum verlassen/löschen', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
               onTap: () async {
@@ -930,6 +1217,324 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  List<Map<String, dynamic>> _quickActions = [];
+  final Map<int, bool> _haButtonLoading = {};
+
+  void _loadQuickActions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final String key = 'ha_buttons_${widget.roomId}';
+    final buttonsJson = prefs.getString(key);
+    List<Map<String, dynamic>> loadedButtons = [];
+    if (buttonsJson != null) {
+      try {
+        final decoded = jsonDecode(buttonsJson) as List<dynamic>;
+        loadedButtons = decoded
+            .map((e) => Map<String, dynamic>.from(e))
+            .where((btn) => btn['name'].toString().isNotEmpty && btn['service'].toString().isNotEmpty)
+            .toList();
+      } catch (e) {
+        debugPrint("Error loading quick actions: $e");
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _quickActions = loadedButtons;
+      });
+    }
+  }
+
+  void _showQuickActionsConfigDialog() async {
+    final prefs = await SharedPreferences.getInstance();
+    final String key = 'ha_buttons_${widget.roomId}';
+    final buttonsJson = prefs.getString(key);
+    List<Map<String, dynamic>> buttons = [];
+    if (buttonsJson != null) {
+      try {
+        final decoded = jsonDecode(buttonsJson) as List<dynamic>;
+        buttons = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+      } catch (e) {
+        debugPrint("Fehler beim Dekodieren der Schnellaktionen: $e");
+      }
+    }
+    
+    // Ensure we have exactly 4 slots
+    while (buttons.length < 4) {
+      buttons.add({'name': '', 'service': '', 'entityId': '', 'icon': 'lightbulb'});
+    }
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Home Assistant Schnellaktionen'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: 4,
+                  itemBuilder: (context, index) {
+                    final btn = buttons[index];
+                    final isConfigured = btn['name'].toString().isNotEmpty && btn['service'].toString().isNotEmpty;
+                    
+                    IconData iconData = Icons.touch_app;
+                    switch (btn['icon']) {
+                      case 'lightbulb': iconData = Icons.lightbulb; break;
+                      case 'power': iconData = Icons.power_settings_new; break;
+                      case 'lock': iconData = Icons.lock; break;
+                      case 'play': iconData = Icons.play_arrow; break;
+                      case 'home': iconData = Icons.home; break;
+                    }
+
+                    return Card(
+                      color: const Color(0xFF2A2A3A),
+                      margin: const EdgeInsets.symmetric(vertical: 6),
+                      child: ListTile(
+                        leading: Icon(iconData, color: isConfigured ? Colors.yellowAccent : Colors.grey),
+                        title: Text(
+                          isConfigured ? btn['name'] : 'Slot ${index + 1}: Nicht konfiguriert',
+                          style: TextStyle(fontWeight: isConfigured ? FontWeight.bold : FontWeight.normal),
+                        ),
+                        subtitle: isConfigured ? Text('${btn['service']} (${btn['entityId'] ?? '-'})', style: const TextStyle(fontSize: 12)) : null,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isConfigured)
+                              IconButton(
+                                icon: const Icon(Icons.clear, color: Colors.redAccent),
+                                onPressed: () async {
+                                  buttons[index] = {'name': '', 'service': '', 'entityId': '', 'icon': 'lightbulb'};
+                                  await prefs.setString(key, jsonEncode(buttons));
+                                  setDialogState(() {});
+                                  _loadQuickActions(); // Update Room Screen action bar
+                                },
+                              ),
+                            const Icon(Icons.edit, color: Colors.white70),
+                          ],
+                        ),
+                        onTap: () {
+                          _editQuickActionSlot(index, btn, (updatedBtn) async {
+                            buttons[index] = updatedBtn;
+                            await prefs.setString(key, jsonEncode(buttons));
+                            setDialogState(() {});
+                            _loadQuickActions(); // Update Room Screen action bar
+                          });
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Schließen'),
+                ),
+              ],
+            );
+          }
+        );
+      },
+    );
+  }
+
+  void _editQuickActionSlot(int index, Map<String, dynamic> button, Function(Map<String, dynamic>) onSave) {
+    final nameController = TextEditingController(text: button['name']);
+    final serviceController = TextEditingController(text: button['service']);
+    final entityController = TextEditingController(text: button['entityId']);
+    String selectedIcon = button['icon'] ?? 'lightbulb';
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSubState) {
+            return AlertDialog(
+              title: Text('Aktion ${index + 1} bearbeiten'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(labelText: 'Anzeigename (z.B. Licht)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: serviceController,
+                      decoration: const InputDecoration(labelText: 'HA Dienst (z.B. light.toggle)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: entityController,
+                      decoration: const InputDecoration(labelText: 'Entity ID (z.B. light.wohnzimmer - optional)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Icon auswählen:'),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _buildIconButton(Icons.lightbulb, 'lightbulb', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
+                        _buildIconButton(Icons.power_settings_new, 'power', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
+                        _buildIconButton(Icons.lock, 'lock', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
+                        _buildIconButton(Icons.play_arrow, 'play', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
+                        _buildIconButton(Icons.home, 'home', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
+                FilledButton(
+                  onPressed: () {
+                    final name = nameController.text.trim();
+                    final service = serviceController.text.trim();
+                    if (name.isEmpty || service.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Name und Dienst dürfen nicht leer sein!')),
+                      );
+                      return;
+                    }
+                    onSave({
+                      'name': name,
+                      'service': service,
+                      'entityId': entityController.text.trim(),
+                      'icon': selectedIcon,
+                    });
+                    Navigator.pop(context);
+                  },
+                  child: const Text('Speichern'),
+                ),
+              ],
+            );
+          }
+        );
+      },
+    );
+  }
+
+  Widget _buildIconButton(IconData icon, String value, String currentValue, Function(String) onTap) {
+    final isSelected = value == currentValue;
+    return InkWell(
+      onTap: () => onTap(value),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.yellowAccent.withOpacity(0.2) : Colors.transparent,
+          border: Border.all(color: isSelected ? Colors.yellowAccent : Colors.transparent, width: 2),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, color: isSelected ? Colors.yellowAccent : Colors.white70, size: 24),
+      ),
+    );
+  }
+
+  Widget _buildQuickActionsBar() {
+    if (_quickActions.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.only(top: 8, left: 16, right: 16, bottom: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E2E).withOpacity(0.8),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
+      ),
+      child: Row(
+        children: List.generate(_quickActions.length, (index) {
+          final action = _quickActions[index];
+          final isLoading = _haButtonLoading[index] ?? false;
+
+          IconData iconData = Icons.touch_app;
+          switch (action['icon']) {
+            case 'lightbulb': iconData = Icons.lightbulb_outline; break;
+            case 'power': iconData = Icons.power_settings_new; break;
+            case 'lock': iconData = Icons.lock_outline; break;
+            case 'play': iconData = Icons.play_arrow_outlined; break;
+            case 'home': iconData = Icons.home_outlined; break;
+          }
+
+          final buttonWidget = InkWell(
+            onTap: isLoading ? null : () => _triggerQuickAction(index, action),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: Colors.white.withOpacity(0.04),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  isLoading
+                      ? const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.yellowAccent),
+                        )
+                      : Icon(iconData, color: Colors.yellowAccent, size: 24),
+                  const SizedBox(height: 6),
+                  Text(
+                    action['name'],
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+          );
+
+          return Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: index == 0 ? 0 : 4,
+                right: index == _quickActions.length - 1 ? 0 : 4,
+              ),
+              child: buttonWidget,
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  void _triggerQuickAction(int index, Map<String, dynamic> action) async {
+    setState(() {
+      _haButtonLoading[index] = true;
+    });
+
+    final success = await HAService.callService(
+      action['service'],
+      entityId: action['entityId'],
+    );
+
+    if (mounted) {
+      setState(() {
+        _haButtonLoading[index] = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            success
+                ? 'Erfolgreich: ${action['name']} ausgeführt'
+                : 'Fehler bei Schnellaktion ${action['name']}',
+          ),
+          backgroundColor: success ? Colors.green.shade800 : Colors.red.shade800,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -937,7 +1542,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
+            if (widget.roomId == 'home_assistant_local')
+              Padding(
+                padding: const EdgeInsets.only(right: 12.0),
+                child: CircleAvatar(
+                  radius: 16,
+                  backgroundColor: const Color(0xFF03A9F4).withOpacity(0.2),
+                  child: const Icon(Icons.home, color: Color(0xFF03A9F4), size: 18),
+                ),
+              )
+            else if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(right: 12.0),
                 child: CircleAvatar(
@@ -947,15 +1561,21 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               )
             else
               const ChadLogo(fontSize: 22),
-            if (_roomRecord == null || _roomRecord!.getStringValue('icon').isEmpty)
+            if (widget.roomId != 'home_assistant_local' && (_roomRecord == null || _roomRecord!.getStringValue('icon').isEmpty))
               const SizedBox(width: 12),
             Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
           ],
         ),
-        actions: [IconButton(icon: const Icon(Icons.settings), onPressed: _showSettings)],
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: widget.roomId == 'home_assistant_local' ? _showHASettingsBottomSheet : _showSettings,
+          )
+        ],
       ),
       body: Column(
         children: [
+          _buildQuickActionsBar(),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.all(16),
@@ -976,23 +1596,75 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   timeText = ' • ${createdDate.day.toString().padLeft(2, '0')}.${createdDate.month.toString().padLeft(2, '0')}. ${createdDate.hour.toString().padLeft(2, '0')}:${createdDate.minute.toString().padLeft(2, '0')}';
                 }
 
-                final fileUrl = message.getStringValue('file').isEmpty 
-                    ? '' 
-                    : pb.files.getUrl(message, message.getStringValue('file')).toString();
+                String fileUrl = '';
+                if (widget.roomId == 'home_assistant_local') {
+                  if (type == 'image' || type == 'video') {
+                    fileUrl = text;
+                  }
+                } else {
+                  fileUrl = message.getStringValue('file').isEmpty 
+                      ? '' 
+                      : pb.files.getUrl(message, message.getStringValue('file')).toString();
+                }
 
                 Widget messageWidget;
 
                 if (type == 'image') {
-                  messageWidget = ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.network(fileUrl, height: 200, fit: BoxFit.cover),
+                  final headersMap = widget.roomId == 'home_assistant_local' && _haToken != null
+                      ? {'Authorization': 'Bearer $_haToken'}
+                      : <String, String>{};
+
+                  messageWidget = GestureDetector(
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => FullScreenImageScreen(
+                            imageUrl: fileUrl,
+                            headers: headersMap.isNotEmpty ? headersMap : null,
+                          ),
+                        ),
+                      );
+                    },
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.network(
+                        fileUrl,
+                        height: 200,
+                        fit: BoxFit.cover,
+                        headers: headersMap.isNotEmpty ? headersMap : null,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          height: 200,
+                          width: 200,
+                          color: Colors.black26,
+                          child: const Center(
+                            child: Icon(Icons.broken_image, color: Colors.white30, size: 40),
+                          ),
+                        ),
+                      ),
+                    ),
                   );
                 } else if (type == 'video') {
-                  messageWidget = Container(
-                    height: 150,
-                    width: 200,
-                    decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
-                    child: const Center(child: Icon(Icons.play_circle_outline, size: 50, color: Colors.white)),
+                  messageWidget = InkWell(
+                    onTap: () async {
+                      if (fileUrl.isNotEmpty) {
+                        try {
+                          await launchUrl(
+                            Uri.parse(fileUrl),
+                            mode: LaunchMode.externalApplication,
+                          );
+                        } catch (e) {
+                          debugPrint("Fehler beim Abspielen des Videos: $e");
+                        }
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      height: 150,
+                      width: 200,
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+                      child: const Center(child: Icon(Icons.play_circle_outline, size: 50, color: Colors.white)),
+                    ),
                   );
                 } else if (type == 'link') {
                   messageWidget = InkWell(
@@ -1042,7 +1714,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             padding: const EdgeInsets.all(16.0),
             child: Row(
               children: [
-                IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
+                if (widget.roomId != 'home_assistant_local')
+                  IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
+                if (widget.roomId != 'home_assistant_local')
+                  const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
                     controller: _messageController,
@@ -1323,7 +1998,144 @@ void onStart(ServiceInstance service) async {
 
   final bgUsername = prefs.getString('username') ?? "";
 
+  WebSocket? haSocket;
+  Timer? reconnectTimer;
+  Timer? pingTimer;
+
+  void connectHAWebSocket() async {
+    reconnectTimer?.cancel();
+    pingTimer?.cancel();
+    try {
+      final haUrl = prefs.getString('ha_url') ?? '';
+      final haToken = prefs.getString('ha_token') ?? '';
+
+      if (haUrl.isEmpty || haToken.isEmpty) {
+        debugPrint("WebSocket: HA credentials not set.");
+        reconnectTimer = Timer(const Duration(seconds: 15), connectHAWebSocket);
+        return;
+      }
+
+      String wsUrl = haUrl.trim().replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
+      if (wsUrl.endsWith('/')) {
+        wsUrl = wsUrl.substring(0, wsUrl.length - 1);
+      }
+      if (!wsUrl.endsWith('/api/websocket')) {
+        wsUrl += '/api/websocket';
+      }
+
+      debugPrint("WebSocket: Connecting to $wsUrl...");
+      haSocket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 10));
+      debugPrint("WebSocket: Connected successfully.");
+
+      int msgId = 1;
+      bool authenticated = false;
+
+      pingTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
+        if (haSocket != null && authenticated) {
+          try {
+            haSocket!.add(jsonEncode({
+              'id': msgId++,
+              'type': 'ping',
+            }));
+          } catch (_) {}
+        }
+      });
+
+      haSocket!.listen(
+        (data) async {
+          if (data is String) {
+            final Map<String, dynamic> msg = jsonDecode(data);
+            final type = msg['type'];
+
+            if (type == 'auth_required') {
+              haSocket!.add(jsonEncode({
+                'type': 'auth',
+                'access_token': haToken,
+              }));
+            } else if (type == 'auth_ok') {
+              authenticated = true;
+              debugPrint("WebSocket: Authenticated!");
+              haSocket!.add(jsonEncode({
+                'id': msgId++,
+                'type': 'subscribe_events',
+                'event_type': 'chad_notification',
+              }));
+            } else if (type == 'auth_invalid') {
+              debugPrint("WebSocket: Auth invalid: ${msg['message']}");
+              haSocket!.close();
+            } else if (type == 'event') {
+              final eventData = msg['event'];
+              if (eventData != null && eventData['event_type'] == 'chad_notification') {
+                final dataPayload = eventData['data'];
+                if (dataPayload != null) {
+                  final String text = dataPayload['text'] ?? '';
+                  final String title = dataPayload['title'] ?? 'Home Assistant';
+                  final String msgType = dataPayload['type'] ?? 'text';
+
+                  final newMsg = {
+                    'id': DateTime.now().millisecondsSinceEpoch.toString(),
+                    'room': 'home_assistant_local',
+                    'text': text,
+                    'sender': title,
+                    'type': msgType,
+                    'created': DateTime.now().toUtc().toIso8601String(),
+                  };
+
+                  final localMsgs = await HAService.getLocalMessages();
+                  localMsgs.insert(0, newMsg);
+                  await HAService.saveLocalMessages(localMsgs);
+
+                  service.invoke('ha_message_received', newMsg);
+
+                  const AndroidNotificationDetails androidPlatformChannelSpecifics =
+                      AndroidNotificationDetails(
+                    'chad_chat_notifications_v2',
+                    'CHAD Chat',
+                    importance: Importance.max,
+                    priority: Priority.high,
+                    playSound: true,
+                    enableVibration: true,
+                  );
+                  await bgNotifications.show(
+                    DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                    title,
+                    text.startsWith('http') && msgType == 'image' ? '📷 Foto' : (text.startsWith('http') && msgType == 'video' ? '🎥 Video' : text),
+                    const NotificationDetails(android: androidPlatformChannelSpecifics),
+                    payload: jsonEncode({'roomId': 'home_assistant_local', 'roomName': 'Home Assistant'}),
+                  );
+                }
+              }
+            }
+          }
+        },
+        onError: (err) {
+          debugPrint("WebSocket Error: $err");
+          reconnectTimer?.cancel();
+          pingTimer?.cancel();
+          reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
+        },
+        onDone: () {
+          debugPrint("WebSocket Connection Closed.");
+          reconnectTimer?.cancel();
+          pingTimer?.cancel();
+          reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
+        },
+        cancelOnError: true,
+      );
+    } catch (e) {
+      debugPrint("WebSocket Connection Error: $e");
+      reconnectTimer?.cancel();
+      pingTimer?.cancel();
+      reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
+    }
+  }
+
+  connectHAWebSocket();
+
   service.on('stopService').listen((event) {
+    reconnectTimer?.cancel();
+    pingTimer?.cancel();
+    haSocket?.close();
     service.stopSelf();
   });
   
@@ -1367,4 +2179,48 @@ void onStart(ServiceInstance service) async {
       }
     }
   });
+}
+
+// --- FULL SCREEN IMAGE SCREEN ---
+class FullScreenImageScreen extends StatelessWidget {
+  final String imageUrl;
+  final Map<String, String>? headers;
+  const FullScreenImageScreen({super.key, required this.imageUrl, this.headers});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.white),
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          panEnabled: true,
+          boundaryMargin: const EdgeInsets.all(20),
+          minScale: 0.5,
+          maxScale: 4.0,
+          child: Image.network(
+            imageUrl,
+            headers: headers,
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return Center(
+                child: CircularProgressIndicator(
+                  value: loadingProgress.expectedTotalBytes != null
+                      ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
+                      : null,
+                ),
+              );
+            },
+            errorBuilder: (context, error, stackTrace) => const Center(
+              child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
