@@ -79,6 +79,10 @@ void main() async {
     if (!status.isGranted) {
       await Permission.notification.request();
     }
+    var batteryStatus = await Permission.ignoreBatteryOptimizations.status;
+    if (!batteryStatus.isGranted) {
+      await Permission.ignoreBatteryOptimizations.request();
+    }
   } catch (e) {
     debugPrint("Rechte-Abfrage Fehler: $e");
   }
@@ -344,6 +348,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'text': event['text'] ?? '',
             'type': event['type'] ?? '',
             'sender': event['sender'] ?? '',
+            'file': event['file'] ?? '',
           },
         );
         globalMessageStream.add(record);
@@ -893,6 +898,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 'text': m['text'] ?? '',
                 'type': m['type'] ?? '',
                 'sender': m['sender'] ?? '',
+                'file': m['file'] ?? '',
               },
             );
           }).toList();
@@ -972,21 +978,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   final _audioRecorder = AudioRecorder();
 
   void _toggleRecording() async {
-    if (widget.roomId == 'home_assistant_local') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Tastatur-Spracheingabe nutzen: Tippe auf das Mikrofon-Symbol deiner Tastatur für Spracheingabe.'),
-          duration: Duration(seconds: 4),
-        ),
-      );
-      return;
-    }
-
     if (_isRecording) {
       final path = await _audioRecorder.stop();
       setState(() => _isRecording = false);
 
       if (path == null) return;
+
+      if (widget.roomId == 'home_assistant_local') {
+        _processLocalVoiceMessage(path);
+        return;
+      }
       
       final multipartFile = await http.MultipartFile.fromPath(
         'file', 
@@ -1011,6 +1012,98 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         await _audioRecorder.start(const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1), path: tempPath);
         if (mounted) setState(() => _isRecording = true);
       }
+    }
+  }
+
+  void _processLocalVoiceMessage(String path) async {
+    final String msgId = DateTime.now().millisecondsSinceEpoch.toString();
+    final newMsg = {
+      'id': msgId,
+      'room': 'home_assistant_local',
+      'text': 'Sprachnachricht wird verarbeitet...',
+      'sender': myUsername,
+      'type': 'audio',
+      'file': path,
+      'created': DateTime.now().toUtc().toIso8601String(),
+    };
+
+    final localMsgs = await HAService.getLocalMessages();
+    localMsgs.insert(0, newMsg);
+    await HAService.saveLocalMessages(localMsgs);
+    _loadMessages();
+
+    final prefs = await SharedPreferences.getInstance();
+    final haUrl = prefs.getString('ha_url') ?? '';
+    final haToken = prefs.getString('ha_token') ?? '';
+    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? 'stt.google_ai_stt';
+
+    if (haUrl.isEmpty || haToken.isEmpty) {
+      await _updateLocalMessageText(msgId, 'Fehler: Home Assistant Zugangsdaten fehlen.');
+      return;
+    }
+
+    String cleanUrl = haUrl.trim();
+    if (cleanUrl.endsWith('/')) {
+      cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1);
+    }
+
+    final endpoint = Uri.parse('$cleanUrl/api/stt/$haSttEngineId');
+
+    try {
+      final fileBytes = await File(path).readAsBytes();
+      final response = await http.post(
+        endpoint,
+        headers: {
+          'Authorization': 'Bearer $haToken',
+          'Content-Type': 'audio/wav',
+          'X-Speech-Content': 'format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language=de-DE',
+        },
+        body: fileBytes,
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final sttData = jsonDecode(response.body);
+        final String recognizedText = sttData['text'] ?? '';
+
+        if (recognizedText.trim().isEmpty) {
+          await _updateLocalMessageText(msgId, 'Fehler: Keine Sprache erkannt.');
+          return;
+        }
+
+        await _updateLocalMessageText(msgId, '🎤 "$recognizedText"');
+
+        final responseMsgId = (DateTime.now().millisecondsSinceEpoch + 1).toString();
+        final responsePlaceholder = {
+          'id': responseMsgId,
+          'room': 'home_assistant_local',
+          'text': 'Schreibt...',
+          'sender': 'Home Assistant',
+          'type': 'text',
+          'created': DateTime.now().toUtc().toIso8601String(),
+        };
+
+        final localMsgs2 = await HAService.getLocalMessages();
+        localMsgs2.insert(0, responsePlaceholder);
+        await HAService.saveLocalMessages(localMsgs2);
+        _loadMessages();
+
+        final responseText = await HAService.processConversationText(recognizedText);
+        await _updateLocalMessageText(responseMsgId, responseText);
+      } else {
+        await _updateLocalMessageText(msgId, 'STT-Fehler: Status ${response.statusCode}');
+      }
+    } catch (e) {
+      await _updateLocalMessageText(msgId, 'Fehler bei der Sprachverarbeitung: $e');
+    }
+  }
+
+  Future<void> _updateLocalMessageText(String msgId, String newText) async {
+    final localMsgs = await HAService.getLocalMessages();
+    final idx = localMsgs.indexWhere((m) => m['id'] == msgId);
+    if (idx != -1) {
+      localMsgs[idx]['text'] = newText;
+      await HAService.saveLocalMessages(localMsgs);
+      _loadMessages();
     }
   }
 
@@ -1101,10 +1194,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final haUrl = prefs.getString('ha_url') ?? '';
     final haToken = prefs.getString('ha_token') ?? '';
     final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
+    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? 'stt.google_ai_stt';
 
     final TextEditingController haUrlController = TextEditingController(text: haUrl);
     final TextEditingController haTokenController = TextEditingController(text: haToken);
     final TextEditingController haAgentController = TextEditingController(text: haAgentId);
+    final TextEditingController haSttController = TextEditingController(text: haSttEngineId);
 
     if (!mounted) return;
 
@@ -1134,6 +1229,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 controller: haAgentController,
                 decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
               ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: haSttController,
+                decoration: const InputDecoration(labelText: 'STT Engine ID', hintText: 'stt.google_ai_stt', border: OutlineInputBorder()),
+              ),
             ],
           ),
         ),
@@ -1144,11 +1244,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               final newHaUrl = haUrlController.text.trim();
               final newHaToken = haTokenController.text.trim();
               final newHaAgentId = haAgentController.text.trim();
+              final newHaSttEngineId = haSttController.text.trim();
 
               await HAService.saveCredentials(newHaUrl, newHaToken);
               
               final localPrefs = await SharedPreferences.getInstance();
               await localPrefs.setString('ha_agent_id', newHaAgentId);
+              await localPrefs.setString('ha_stt_engine_id', newHaSttEngineId);
 
               final service = FlutterBackgroundService();
               if (await service.isRunning()) {
@@ -1638,6 +1740,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 if (widget.roomId == 'home_assistant_local') {
                   if (type == 'image' || type == 'video') {
                     fileUrl = text;
+                  } else if (type == 'audio') {
+                    fileUrl = message.getStringValue('file');
                   }
                 } else {
                   fileUrl = message.getStringValue('file').isEmpty 
@@ -1948,11 +2052,19 @@ class _AudioBubbleState extends State<AudioBubble> {
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
 
+  Source _getSource() {
+    if (widget.fileUrl.startsWith('http://') || widget.fileUrl.startsWith('https://')) {
+      return UrlSource(widget.fileUrl);
+    } else {
+      return DeviceFileSource(widget.fileUrl);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _audioPlayer = AudioPlayer();
-    _audioPlayer.setSource(UrlSource(widget.fileUrl)).catchError((_) {});
+    _audioPlayer.setSource(_getSource()).catchError((_) {});
 
     _audioPlayer.onPlayerStateChanged.listen((state) {
       if (mounted) {
@@ -1991,7 +2103,7 @@ class _AudioBubbleState extends State<AudioBubble> {
       await _audioPlayer.pause();
     } else {
       if (_position == Duration.zero || (_duration != Duration.zero && _position >= _duration)) {
-        await _audioPlayer.play(UrlSource(widget.fileUrl));
+        await _audioPlayer.play(_getSource());
       } else {
         await _audioPlayer.resume();
       }
