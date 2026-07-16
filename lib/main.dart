@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'ha_service.dart';
+import 'encryption_helper.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -480,6 +481,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _triggerLocalNotification(String title, String body, String roomId, String roomName) async {
+    final prefs = await SharedPreferences.getInstance();
+    final roomKey = prefs.getString('room_key_$roomId');
+    String displayBody = body;
+    if (roomKey != null && body.isNotEmpty) {
+      displayBody = EncryptionHelper.decryptText(body, roomKey);
+    }
+
     const AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
       'chad_chat_notifications_v2',
@@ -496,13 +504,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await flutterLocalNotificationsPlugin.show(
       DateTime.now().millisecondsSinceEpoch ~/ 1000,
       'CHAD: $title',
-      body,
+      displayBody,
       platformChannelSpecifics,
       payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
     );
   }
 
-  void _createNewRoom() async {
+  void _createNewRoom(bool isEncrypted) async {
     if (_roomNameController.text.trim().isEmpty) return;
 
     try {
@@ -510,6 +518,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'name': _roomNameController.text.trim(),
       });
       
+      if (isEncrypted) {
+        final generatedKey = EncryptionHelper.generateRandomKey();
+        await EncryptionHelper.saveRoomKey(record.id, generatedKey);
+      }
+
       _roomNameController.clear();
       if (mounted) Navigator.pop(context);
       
@@ -542,19 +555,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _showCreateRoomDialog() {
+    bool isEncrypted = true;
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Neuen Raum erstellen'),
-        content: TextField(
-          controller: _roomNameController,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Name des Raums', border: OutlineInputBorder()),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setStateDialog) => AlertDialog(
+          title: const Text('Neuen Raum erstellen'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _roomNameController,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Name des Raums', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                title: const Text('Ende-zu-Ende-Verschlüsselung'),
+                value: isEncrypted,
+                onChanged: (val) {
+                  setStateDialog(() {
+                    isEncrypted = val ?? false;
+                  });
+                },
+                controlAffinity: ListTileControlAffinity.leading,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
+            FilledButton(
+              onPressed: () => _createNewRoom(isEncrypted),
+              child: const Text('Erstellen'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
-          FilledButton(onPressed: _createNewRoom, child: const Text('Erstellen')),
-        ],
       ),
     );
   }
@@ -564,9 +600,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context,
       MaterialPageRoute(
         builder: (context) => QRScannerScreen(
-          onScanSuccess: (scannedRoomId) async {
+          onScanSuccess: (scannedData) async {
+            String targetRoomId = scannedData.trim();
+            String? encryptionKey;
+
+            if (scannedData.startsWith('chad://join')) {
+              try {
+                final uri = Uri.parse(scannedData);
+                targetRoomId = uri.queryParameters['room'] ?? scannedData;
+                encryptionKey = uri.queryParameters['key'];
+              } catch (e) {
+                debugPrint("Error parsing QR URI: $e");
+              }
+            }
+
             try {
-              final room = await pb.collection('rooms').getOne(scannedRoomId);
+              final room = await pb.collection('rooms').getOne(targetRoomId);
+
+              if (encryptionKey != null) {
+                await EncryptionHelper.saveRoomKey(room.id, encryptionKey);
+              }
+
               _saveRoomLocally(room.id);
               _openRoom(room.id, room.getStringValue('name'));
             } catch (e) {
@@ -820,6 +874,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   StreamSubscription<RecordModel>? _roomSubscription;
   Timer? _pollingTimer;
   String? _haToken;
+  String? _roomKey;
+
+  void _loadRoomKey() async {
+    final key = await EncryptionHelper.getRoomKey(widget.roomId);
+    if (mounted) {
+      setState(() {
+        _roomKey = key;
+      });
+    }
+  }
 
   void _loadRoomDetails() async {
     if (widget.roomId == 'home_assistant_local') {
@@ -842,6 +906,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void initState() {
     super.initState();
+    _loadRoomKey();
     _loadMessages();
     _loadRoomDetails();
     _loadQuickActions();
@@ -965,9 +1030,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final isLink = text.startsWith('http://') || text.startsWith('https://');
     _messageController.clear();
 
+    String textToSend = text;
+    if (_roomKey != null) {
+      textToSend = EncryptionHelper.encryptText(text, _roomKey!);
+    }
+
     final newRecord = await pb.collection('messages').create(body: {
       'room': widget.roomId,
-      'text': text,
+      'text': textToSend,
       'type': isLink ? 'link' : 'text',
       'sender': myUsername,
     });
@@ -1283,32 +1353,46 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           children: [
             Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                SelectableText(
-                  'ID: ${widget.roomId}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: widget.roomId));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Raum-ID in Zwischenablage kopiert')),
-                    );
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            const Text('Einladungscode scannen:'),
-            const SizedBox(height: 16),
-            Container(
-              color: Colors.white,
-              padding: const EdgeInsets.all(12),
-              child: QrImageView(data: widget.roomId, version: QrVersions.auto, size: 180.0),
+            FutureBuilder<String?>(
+              future: EncryptionHelper.getRoomKey(widget.roomId),
+              builder: (context, snapshot) {
+                final key = snapshot.data;
+                final shareText = key != null 
+                    ? 'chad://join?room=${widget.roomId}&key=$key'
+                    : widget.roomId;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SelectableText(
+                          'ID: ${widget.roomId}',
+                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: shareText));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(key != null ? 'Einladungslink in Zwischenablage kopiert' : 'Raum-ID in Zwischenablage kopiert')),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('Einladungscode scannen:'),
+                    const SizedBox(height: 16),
+                    Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(12),
+                      child: QrImageView(data: shareText, version: QrVersions.auto, size: 180.0),
+                    ),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 24),
             ListTile(
@@ -1724,7 +1808,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               itemBuilder: (context, index) {
                 final message = messages[index];
                 final type = message.getStringValue('type');
-                final text = message.getStringValue('text');
+                String text = message.getStringValue('text');
+                if (_roomKey != null && text.isNotEmpty) {
+                  text = EncryptionHelper.decryptText(text, _roomKey!);
+                }
                 final sender = message.getStringValue('sender');
                 
                 final isMe = sender == myUsername;
@@ -2355,7 +2442,16 @@ void onStart(ServiceInstance service) async {
 
         final type = e.record!.getStringValue('type');
         String content = 'Neue Nachricht';
-        if (type == 'text' || type == 'link') content = e.record!.getStringValue('text');
+        if (type == 'text' || type == 'link') {
+          final rawText = e.record!.getStringValue('text');
+          final prefs = await SharedPreferences.getInstance();
+          final roomKey = prefs.getString('room_key_$roomId');
+          if (roomKey != null && rawText.isNotEmpty) {
+            content = EncryptionHelper.decryptText(rawText, roomKey);
+          } else {
+            content = rawText;
+          }
+        }
         if (type == 'image') content = '📷 Foto';
         if (type == 'video') content = '🎥 Video';
         if (type == 'audio') content = '🎤 Sprachnachricht';

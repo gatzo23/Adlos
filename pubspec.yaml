@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   pocketbase: ^0.18.0        # Verbindung zu deiner lokalen DB
+  encrypt: ^5.0.3            # Verschlüsselung für Chats
   qr_flutter: ^4.1.0         # Generiert die Einladungs-QR-Codes
   image_picker: ^1.1.2       # Fotos & Videos auswählen
   url_launcher: ^6.3.0       # Öffnet Links im Browser
