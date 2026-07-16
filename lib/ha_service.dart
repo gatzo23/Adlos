@@ -71,6 +71,117 @@ class HAService {
     }
   }
 
+  static Future<String> _getSystemContext(String cleanUrl, String token) async {
+    final template = """
+[GESUNDHEIT & GARMIN]
+- Body Battery: {{ states('sensor.garmin_connect_body_battery') }}
+- Schlaf-Score: {{ states('sensor.garmin_connect_sleep_score') }}
+- HRV Status: {{ states('sensor.garmin_connect_hrv_status') }}
+- Letzte Aktivität: {{ states('sensor.garmin_connect_last_activity') }}
+
+[SICHERHEIT & HAUS]
+- Alarmanlage: {{ states('input_boolean.alarmeinaus') }}
+- Offene Türen/Fenster: {% set open_doors = states.binary_sensor | selectattr('attributes.device_class', 'defined') | selectattr('attributes.device_class', 'in', ['door', 'window']) | selectattr('state', 'eq', 'on') | map(attribute='name') | list %}{% if open_doors | length > 0 %}WARNUNG: Folgende Türen/Fenster sind OFFEN: {{ open_doors | join(', ') }}{% else %}Alle Türen und Fenster sind sicher verschlossen.{% endif %}
+- Brennende Lichter: {{ states.light | selectattr('state', 'eq', 'on') | list | length }} Lichter sind an.
+- Wetter: {{ states('weather.forecast_home') }}, {{ state_attr('weather.forecast_home', 'temperature') }}°C
+- Anwesenheit Kai: {{ states('person.kai') }}
+""";
+
+    try {
+      final uri = Uri.parse('$cleanUrl/api/template');
+      final response = await http.post(
+        uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'template': template}),
+      ).timeout(const Duration(seconds: 4));
+
+      if (response.statusCode == 200) {
+        return response.body;
+      }
+    } catch (e) {
+      debugPrint("Error fetching general system context: $e");
+    }
+    return '';
+  }
+
+  static Future<String> _getCalendarContext(String cleanUrl, String token) async {
+    final calendars = [
+      'calendar.landkreis_gifhorn',
+      'calendar.theodor_gatzlaff',
+      'calendar.theodor_gatzlaff_hausaufgaben',
+      'calendar.theodor_gatzlaff_prufungen',
+      'calendar.feiertage_in_deutschland',
+      'calendar.kai_gatzlaff_googlemail_com',
+      'calendar.geburtstage',
+      'calendar.familie',
+    ];
+
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final tomorrowEnd = DateTime(now.year, now.month, now.day + 2).subtract(const Duration(seconds: 1));
+
+    final startStr = todayStart.toUtc().toIso8601String().split('.')[0] + 'Z';
+    final endStr = tomorrowEnd.toUtc().toIso8601String().split('.')[0] + 'Z';
+
+    final StringBuffer buffer = StringBuffer();
+    buffer.writeln("[KALENDER-TERMINE FÜR HEUTE & MORGEN]");
+
+    final List<Future<String>> futures = calendars.map((cal) async {
+      try {
+        final uri = Uri.parse('$cleanUrl/api/calendars/$cal?start=$startStr&end=$endStr');
+        final response = await http.get(uri, headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        }).timeout(const Duration(seconds: 4));
+
+        if (response.statusCode == 200) {
+          final List<dynamic> events = jsonDecode(response.body);
+          if (events.isEmpty) return '';
+
+          final calName = cal.replaceFirst('calendar.', '');
+          final StringBuffer calBuffer = StringBuffer();
+          for (final ev in events) {
+            final summary = ev['summary'] ?? 'Kein Titel';
+            final startMap = ev['start'] ?? {};
+
+            String dateStr = '';
+            if (startMap.containsKey('date')) {
+              dateStr = "${startMap['date']} (Ganztägig)";
+            } else if (startMap.containsKey('dateTime')) {
+              final dt = DateTime.tryParse(startMap['dateTime'])?.toLocal();
+              if (dt != null) {
+                dateStr = "${dt.day.toString().padLeft(2,'0')}.${dt.month.toString().padLeft(2,'0')}. um ${dt.hour.toString().padLeft(2,'0')}:${dt.minute.toString().padLeft(2,'0')}";
+              }
+            }
+            calBuffer.writeln("- $summary ($calName): $dateStr");
+          }
+          return calBuffer.toString();
+        }
+      } catch (e) {
+        debugPrint("Error fetching calendar $cal: $e");
+      }
+      return '';
+    }).toList();
+
+    final results = await Future.wait(futures);
+    bool hasEvents = false;
+    for (final res in results) {
+      if (res.isNotEmpty) {
+        buffer.write(res);
+        hasEvents = true;
+      }
+    }
+
+    if (!hasEvents) {
+      buffer.writeln("Keine Termine für heute oder morgen.");
+    }
+
+    return buffer.toString();
+  }
+
   static Future<String> processConversationText(String text) async {
     final creds = await getCredentials();
     final urlStr = creds['url'];
@@ -89,11 +200,31 @@ class HAService {
       cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1);
     }
 
+    // Fetch system and calendar context in parallel to optimize speed
+    String fullContext = "";
+    try {
+      final results = await Future.wait([
+        _getSystemContext(cleanUrl, token),
+        _getCalendarContext(cleanUrl, token),
+      ]);
+      fullContext = """
+Versteckter Systemkontext für dich (Nutze diese Daten für deine Antwort, falls passend. Sei extrem hilfreich und kumpelhaft):
+
+${results[0]}
+
+${results[1]}
+""";
+    } catch (e) {
+      debugPrint("Error fetching context: $e");
+    }
+
     final endpoint = Uri.parse('$cleanUrl/api/conversation/process');
 
     try {
       final bodyMap = <String, dynamic>{
-        'text': text,
+        'text': fullContext.isNotEmpty 
+            ? "$fullContext\n\nHier ist die eigentliche Nachricht des Nutzers:\n\n$text"
+            : text,
       };
       if (agentId.isNotEmpty) {
         bodyMap['agent_id'] = agentId;
