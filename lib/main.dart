@@ -307,6 +307,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _roomNameController = TextEditingController();
   bool _isListeningToGlobalMessages = false;
   Map<String, int> unreadCounts = {};
+  bool _haChatEnabled = true;
+
+  void _loadHAChatSetting() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) {
+      setState(() {
+        _haChatEnabled = prefs.getBool('ha_chat_enabled') ?? true;
+      });
+    }
+  }
 
   void _loadUnreadCounts() async {
     final prefs = await SharedPreferences.getInstance();
@@ -336,6 +346,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _loadHAChatSetting();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
 
@@ -545,12 +556,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         context,
         MaterialPageRoute(builder: (context) => ChatRoomScreen(roomId: roomId, roomName: roomName)),
       );
-      
-      if (mounted) {
-        setState(() {
-          unreadCounts[roomId] = 0;
-        });
-      }
+      _loadRooms();
     }
   }
 
@@ -639,6 +645,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final haUrl = prefs.getString('ha_url') ?? '';
     final haToken = prefs.getString('ha_token') ?? '';
     final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
+    bool localHaChatEnabled = prefs.getBool('ha_chat_enabled') ?? true;
 
     final TextEditingController urlController = TextEditingController(text: serverUrl);
     final TextEditingController haUrlController = TextEditingController(text: haUrl);
@@ -649,70 +656,90 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('App Einstellungen'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: urlController,
-                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 16),
-              const Divider(),
-              const SizedBox(height: 16),
-              const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: haUrlController,
-                decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'https://xyz.org', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: haTokenController,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: haAgentController,
-                decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
-          FilledButton(
-            onPressed: () async {
-              final newUrl = urlController.text.trim();
-              final newHaUrl = haUrlController.text.trim();
-              final newHaToken = haTokenController.text.trim();
-              final newHaAgentId = haAgentController.text.trim();
-
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('ha_url', newHaUrl);
-              await prefs.setString('ha_token', newHaToken);
-              await prefs.setString('ha_agent_id', newHaAgentId);
-
-              if (newUrl.isNotEmpty && newUrl != serverUrl) {
-                await prefs.setString('server_url', newUrl);
-                serverUrl = newUrl;
-                
-                _closePocketBaseConnection();
-                pb = PocketBase(
-                  serverUrl,
-                  httpClientFactory: () {
-                    final innerClient = HttpClient()
-                      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-                    return IOClient(innerClient);
+      builder: (context) => StatefulBuilder(
+        builder: (context, setStateDialog) => AlertDialog(
+          title: const Text('App Einstellungen'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: urlController,
+                  decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  title: const Text('Home Assistant Chat anzeigen'),
+                  value: localHaChatEnabled,
+                  onChanged: (val) {
+                    setStateDialog(() {
+                      localHaChatEnabled = val ?? false;
+                    });
                   },
-                );
-                _initPocketBaseConnection();
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                ),
+                const SizedBox(height: 16),
+                const Divider(),
+                const SizedBox(height: 16),
+                const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: haUrlController,
+                  decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'https://xyz.org', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: haTokenController,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: haAgentController,
+                  decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
+            FilledButton(
+              onPressed: () async {
+                final newUrl = urlController.text.trim();
+                final newHaUrl = haUrlController.text.trim();
+                final newHaToken = haTokenController.text.trim();
+                final newHaAgentId = haAgentController.text.trim();
+
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('ha_url', newHaUrl);
+                await prefs.setString('ha_token', newHaToken);
+                await prefs.setString('ha_agent_id', newHaAgentId);
+                await prefs.setBool('ha_chat_enabled', localHaChatEnabled);
+
+                if (mounted) {
+                  setState(() {
+                    _haChatEnabled = localHaChatEnabled;
+                  });
+                }
+
+                if (newUrl.isNotEmpty && newUrl != serverUrl) {
+                  await prefs.setString('server_url', newUrl);
+                  serverUrl = newUrl;
+                  
+                  _closePocketBaseConnection();
+                  pb = PocketBase(
+                    serverUrl,
+                    httpClientFactory: () {
+                      final innerClient = HttpClient()
+                        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+                      return IOClient(innerClient);
+                    },
+                  );
+                  _initPocketBaseConnection();
                 
                 final service = FlutterBackgroundService();
                 if (await service.isRunning()) {
@@ -728,8 +755,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
 
   @override
   Widget build(BuildContext context) {
@@ -748,9 +776,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       body: ListView.builder(
         padding: const EdgeInsets.all(16),
-        itemCount: rooms.length + 1,
+        itemCount: rooms.length + (_haChatEnabled ? 1 : 0),
         itemBuilder: (context, index) {
-          if (index == 0) {
+          if (_haChatEnabled && index == 0) {
             return Card(
               margin: const EdgeInsets.only(bottom: 12),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -786,7 +814,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             );
           }
 
-          final room = rooms[index - 1];
+          final room = rooms[index - (_haChatEnabled ? 1 : 0)];
           final iconName = room.getStringValue('icon');
           final iconUrl = iconName.isEmpty ? '' : pb.files.getUrl(room, iconName).toString();
 
@@ -875,6 +903,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   Timer? _pollingTimer;
   String? _haToken;
   String? _roomKey;
+  bool _isUnlocked = true;
+  final _pinInputController = TextEditingController();
+
+  void _checkPinProtection() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedPin = prefs.getString('room_pin_${widget.roomId}') ?? '';
+    if (savedPin.isNotEmpty) {
+      setState(() {
+        _isUnlocked = false;
+      });
+    }
+  }
 
   void _loadRoomKey() async {
     final key = await EncryptionHelper.getRoomKey(widget.roomId);
@@ -906,6 +946,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void initState() {
     super.initState();
+    _checkPinProtection();
     _loadRoomKey();
     _loadMessages();
     _loadRoomDetails();
@@ -943,6 +984,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void dispose() {
     _messageController.dispose();
+    _pinInputController.dispose();
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
     _pollingTimer?.cancel();
@@ -1341,16 +1383,147 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  void _showPinConfigDialog() async {
+    final prefs = await SharedPreferences.getInstance();
+    final currentPin = prefs.getString('room_pin_${widget.roomId}') ?? '';
+    final currentDeletePin = prefs.getString('room_delete_pin_${widget.roomId}') ?? '';
+
+    final TextEditingController pinController = TextEditingController(text: currentPin);
+    final TextEditingController deletePinController = TextEditingController(text: currentDeletePin);
+
+    bool hasPin = currentPin.isNotEmpty;
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setStateDialog) => AlertDialog(
+          title: const Text('PIN-Schutz einrichten'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Sichere diesen Raum mit einer vierstelligen PIN auf diesem Gerät.',
+                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: pinController,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Chat-PIN (4 Ziffern)',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (val) {
+                    setStateDialog(() {
+                      hasPin = val.trim().length == 4;
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: deletePinController,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  enabled: hasPin,
+                  decoration: const InputDecoration(
+                    labelText: 'Lösch-PIN (4 Ziffern, optional)',
+                    helperText: 'Eingabe löscht den Raum heimlich vom Gerät.',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.remove('room_pin_${widget.roomId}');
+                await prefs.remove('room_delete_pin_${widget.roomId}');
+                if (mounted) {
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('PINs erfolgreich entfernt')),
+                  );
+                }
+              },
+              child: const Text('PINs entfernen', style: TextStyle(color: Colors.red)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Abbrechen'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final pin = pinController.text.trim();
+                final deletePin = deletePinController.text.trim();
+
+                if (pin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(pin)) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Der Chat-PIN muss genau 4 Ziffern enthalten!')),
+                  );
+                  return;
+                }
+
+                if (deletePin.isNotEmpty) {
+                  if (deletePin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(deletePin)) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Der Lösch-PIN muss genau 4 Ziffern enthalten!')),
+                    );
+                    return;
+                  }
+                  if (pin == deletePin) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Chat-PIN und Lösch-PIN dürfen nicht identisch sein!')),
+                    );
+                    return;
+                  }
+                }
+
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('room_pin_${widget.roomId}', pin);
+                if (deletePin.isNotEmpty) {
+                  await prefs.setString('room_delete_pin_${widget.roomId}', deletePin);
+                } else {
+                  await prefs.remove('room_delete_pin_${widget.roomId}');
+                }
+
+                if (mounted) {
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('PIN-Schutz erfolgreich gespeichert')),
+                  );
+                }
+              },
+              child: const Text('Speichern'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showSettings() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1E1E2E),
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (context) => Padding(
+      builder: (context) => Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.9,
+        ),
         padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             const SizedBox(height: 10),
             FutureBuilder<String?>(
@@ -1421,8 +1594,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete, color: Colors.red),
-              title: const Text('Raum verlassen/löschen', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+              leading: const Icon(Icons.lock_outline, color: Colors.blue),
+              title: const Text('PIN-Schutz einrichten'),
+              onTap: () {
+                Navigator.pop(context); // Close bottom sheet
+                _showPinConfigDialog();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.exit_to_app, color: Colors.orange),
+              title: const Text('Raum verlassen (Nur für mich entfernen)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
               onTap: () async {
                 final prefs = await SharedPreferences.getInstance();
                 List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
@@ -1430,15 +1611,59 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 await prefs.setStringList('my_rooms', mySavedRoomIds);
 
                 if (mounted) {
-                  Navigator.pop(context);
-                  Navigator.pop(context);
+                  Navigator.pop(context); // Close bottom sheet
+                  Navigator.pop(context); // Close ChatRoomScreen (Go back to HomeScreen)
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_forever, color: Colors.red),
+              title: const Text('Raum für alle löschen (Aus Datenbank entfernen)', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+              onTap: () async {
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Raum für alle löschen?'),
+                    content: const Text('Dies löscht den Raum unwiderruflich für alle Teilnehmer aus der Datenbank.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Abbrechen')),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, true), 
+                        style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                        child: const Text('Löschen'),
+                      ),
+                    ],
+                  ),
+                );
+
+                if (confirm == true) {
+                  try {
+                    await pb.collection('rooms').delete(widget.roomId);
+                    final prefs = await SharedPreferences.getInstance();
+                    List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
+                    mySavedRoomIds.remove(widget.roomId);
+                    await prefs.setStringList('my_rooms', mySavedRoomIds);
+
+                    if (mounted) {
+                      Navigator.pop(context); // Close bottom sheet
+                      Navigator.pop(context); // Close ChatRoomScreen (Go back to HomeScreen)
+                    }
+                  } catch (e) {
+                    debugPrint("Fehler beim Löschen des Raums für alle: $e");
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Fehler beim Löschen: $e')),
+                      );
+                    }
+                  }
                 }
               },
             ),
           ],
         ),
       ),
-    );
+    ),
+  );
   }
 
   List<Map<String, dynamic>> _quickActions = [];
@@ -1759,8 +1984,99 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Widget _buildLockScreen() {
+    return Scaffold(
+      backgroundColor: const Color(0xFF13131A),
+      appBar: AppBar(
+        title: const Text('PIN'),
+        centerTitle: true,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.pop(context),
+        ),
+      ),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32.0),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.blueAccent.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.lock_outline, size: 48, color: Colors.blueAccent),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'PIN eingeben',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: 200,
+                child: TextField(
+                  controller: _pinInputController,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 24, letterSpacing: 16, color: Colors.white),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    counterText: '',
+                  ),
+                  onChanged: (val) async {
+                    if (val.length == 4) {
+                      final prefs = await SharedPreferences.getInstance();
+                      final correctPin = prefs.getString('room_pin_${widget.roomId}') ?? '';
+                      final deletePin = prefs.getString('room_delete_pin_${widget.roomId}') ?? '';
+
+                      if (val == correctPin) {
+                        setState(() {
+                          _isUnlocked = true;
+                        });
+                      } else if (deletePin.isNotEmpty && val == deletePin) {
+                        List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
+                        mySavedRoomIds.remove(widget.roomId);
+                        await prefs.setStringList('my_rooms', mySavedRoomIds);
+                        await prefs.remove('room_pin_${widget.roomId}');
+                        await prefs.remove('room_delete_pin_${widget.roomId}');
+
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('PIN ungültig!')),
+                          );
+                          Navigator.pop(context);
+                        }
+                      } else {
+                        _pinInputController.clear();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('PIN ungültig!')),
+                          );
+                        }
+                      }
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!_isUnlocked) {
+      return _buildLockScreen();
+    }
     return Scaffold(
       appBar: AppBar(
         title: Row(
