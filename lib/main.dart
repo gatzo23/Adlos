@@ -2568,7 +2568,7 @@ Future<void> initializeBackgroundService() async {
       notificationChannelId: 'chad_chat_notifications_v2',
       initialNotificationTitle: 'CHAD Chat aktiv',
       initialNotificationContent: 'Läuft im Hintergrund...',
-      foregroundServiceTypes: [AndroidForegroundType.dataSync],
+      foregroundServiceTypes: [AndroidForegroundType.remoteMessaging],
     ),
     iosConfiguration: IosConfiguration(autoStart: false),
   );
