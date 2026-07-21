@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'ha_service.dart';
@@ -75,70 +76,75 @@ void main() async {
     },
   );
 
-  try {
-    var status = await Permission.notification.status;
-    if (!status.isGranted) {
-      await Permission.notification.request();
-    }
-    var batteryStatus = await Permission.ignoreBatteryOptimizations.status;
-    if (!batteryStatus.isGranted) {
-      await Permission.ignoreBatteryOptimizations.request();
-    }
-  } catch (e) {
-    debugPrint("Rechte-Abfrage Fehler: $e");
-  }
-
+  final isAndroid = !kIsWeb && Platform.isAndroid;
   String? initialRoutePayload;
 
-  try {
-    const AndroidInitializationSettings initializationSettingsAndroid =
-        AndroidInitializationSettings('@mipmap/launcher_icon');
-    const InitializationSettings initializationSettings = InitializationSettings(
-      android: initializationSettingsAndroid,
-    );
-    await flutterLocalNotificationsPlugin.initialize(
-      initializationSettings,
-      onDidReceiveNotificationResponse: (NotificationResponse response) {
-        final payload = response.payload;
-        if (payload != null && payload.isNotEmpty) {
-          _handleNotificationTap(payload);
-        }
-      },
-    );
-
-    final NotificationAppLaunchDetails? notificationAppLaunchDetails =
-        await flutterLocalNotificationsPlugin.getNotificationAppLaunchDetails();
-        
-    if (notificationAppLaunchDetails?.didNotificationLaunchApp ?? false) {
-      initialRoutePayload = notificationAppLaunchDetails?.notificationResponse?.payload;
+  if (isAndroid) {
+    try {
+      var status = await Permission.notification.status;
+      if (!status.isGranted) {
+        await Permission.notification.request();
+      }
+      var batteryStatus = await Permission.ignoreBatteryOptimizations.status;
+      if (!batteryStatus.isGranted) {
+        await Permission.ignoreBatteryOptimizations.request();
+      }
+    } catch (e) {
+      debugPrint("Rechte-Abfrage Fehler: $e");
     }
 
-    const AndroidNotificationChannel channel = AndroidNotificationChannel(
-      'chad_chat_notifications_v2',
-      'CHAD Chat',
-      description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
-      importance: Importance.max,
-      playSound: true,
-    );
+    try {
+      const AndroidInitializationSettings initializationSettingsAndroid =
+          AndroidInitializationSettings('@mipmap/launcher_icon');
+      const InitializationSettings initializationSettings = InitializationSettings(
+        android: initializationSettingsAndroid,
+      );
+      await flutterLocalNotificationsPlugin.initialize(
+        initializationSettings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          final payload = response.payload;
+          if (payload != null && payload.isNotEmpty) {
+            _handleNotificationTap(payload);
+          }
+        },
+      );
 
-    final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
-        flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    
-    if (androidImplementation != null) {
-      await androidImplementation.createNotificationChannel(channel);
-      await androidImplementation.requestNotificationsPermission();
+      final NotificationAppLaunchDetails? notificationAppLaunchDetails =
+          await flutterLocalNotificationsPlugin.getNotificationAppLaunchDetails();
+          
+      if (notificationAppLaunchDetails?.didNotificationLaunchApp ?? false) {
+        initialRoutePayload = notificationAppLaunchDetails?.notificationResponse?.payload;
+      }
+
+      const AndroidNotificationChannel channel = AndroidNotificationChannel(
+        'chad_chat_notifications_v2',
+        'CHAD Chat',
+        description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+        importance: Importance.max,
+        playSound: true,
+      );
+
+      final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+          flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      
+      if (androidImplementation != null) {
+        await androidImplementation.createNotificationChannel(channel);
+        await androidImplementation.requestNotificationsPermission();
+      }
+    } catch (e) {
+      debugPrint("Benachrichtigungen Fehler: $e");
     }
-  } catch (e) {
-    debugPrint("Benachrichtigungen Fehler: $e");
   }
 
   myUsername = prefs.getString('username') ?? "";
 
-  try {
-    await initializeBackgroundService();
-  } catch (e) {
-    debugPrint("Service Start Fehler: $e");
+  if (isAndroid) {
+    try {
+      await initializeBackgroundService();
+    } catch (e) {
+      debugPrint("Service Start Fehler: $e");
+    }
   }
 
   runApp(FamilyChatApp(initialRoutePayload: initialRoutePayload));
@@ -350,28 +356,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
 
-    _haGlobalMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
-      if (event != null) {
-        final record = RecordModel(
-          id: event['id'] ?? '',
-          created: event['created'] ?? '',
-          data: {
-            'room': event['room'] ?? '',
-            'text': event['text'] ?? '',
-            'type': event['type'] ?? '',
-            'sender': event['sender'] ?? '',
-            'file': event['file'] ?? '',
-          },
-        );
-        globalMessageStream.add(record);
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    if (isAndroid) {
+      _haGlobalMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
+        if (event != null) {
+          final record = RecordModel(
+            id: event['id'] ?? '',
+            created: event['created'] ?? '',
+            data: {
+              'room': event['room'] ?? '',
+              'text': event['text'] ?? '',
+              'type': event['type'] ?? '',
+              'sender': event['sender'] ?? '',
+              'file': event['file'] ?? '',
+            },
+          );
+          globalMessageStream.add(record);
 
-        if (mounted) {
-          setState(() {
-            unreadCounts['home_assistant_local'] = (unreadCounts['home_assistant_local'] ?? 0) + 1;
-          });
+          if (mounted) {
+            setState(() {
+              unreadCounts['home_assistant_local'] = (unreadCounts['home_assistant_local'] ?? 0) + 1;
+            });
+          }
         }
-      }
-    });
+      });
+    }
   }
 
   @override
@@ -741,12 +750,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   );
                   _initPocketBaseConnection();
                 
-                final service = FlutterBackgroundService();
-                if (await service.isRunning()) {
-                  service.invoke('stopService');
-                  Future.delayed(const Duration(seconds: 1), () {
-                    service.startService();
-                  });
+                final isAndroid = !kIsWeb && Platform.isAndroid;
+                if (isAndroid) {
+                  final service = FlutterBackgroundService();
+                  if (await service.isRunning()) {
+                    service.invoke('stopService');
+                    Future.delayed(const Duration(seconds: 1), () {
+                      service.startService();
+                    });
+                  }
                 }
               }
               if (mounted) Navigator.pop(context);
@@ -1364,12 +1376,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               await localPrefs.setString('ha_agent_id', newHaAgentId);
               await localPrefs.setString('ha_stt_engine_id', newHaSttEngineId);
 
-              final service = FlutterBackgroundService();
-              if (await service.isRunning()) {
-                service.invoke('stopService');
-                Future.delayed(const Duration(seconds: 1), () {
-                  service.startService();
-                });
+              final isAndroid = !kIsWeb && Platform.isAndroid;
+              if (isAndroid) {
+                final service = FlutterBackgroundService();
+                if (await service.isRunning()) {
+                  service.invoke('stopService');
+                  Future.delayed(const Duration(seconds: 1), () {
+                    service.startService();
+                  });
+                }
               }
 
               _loadRoomDetails();
