@@ -3,8 +3,19 @@ import 'dart:math';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
+import 'package:crypto/crypto.dart';
 
 class EncryptionHelper {
+  /// Berechnet eine deterministische 15-stellige PocketBase-kompatible Room-ID für zwei Kontakte
+  static String deriveRoomId(String idA, String idB) {
+    final sorted = [idA, idB]..sort();
+    final combined = sorted.join('_');
+    final bytes = utf8.encode(combined);
+    final hash = sha256.convert(bytes).toString();
+    // Gibt die ersten 15 Hex-Zeichen zurück (garantiert kleingeschrieben und alphanumerisch)
+    return hash.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toLowerCase().substring(0, 15);
+  }
+
   /// Generiert einen zufälligen 32-Byte-Schlüssel und codiert ihn als Base64Url
   static String generateRandomKey() {
     final random = Random.secure();
@@ -68,6 +79,40 @@ class EncryptionHelper {
     } catch (e) {
       debugPrint("Entschlüsselungsfehler: $e");
       return "[Entschlüsselung fehlgeschlagen]";
+    }
+  }
+
+  /// Verschlüsselt Daten mit einem Passwort (Schlüssel wird durch Padding auf 32 Bytes erzeugt)
+  static String encryptWithPassword(String plainText, String password) {
+    final keyString = password.padRight(32, 'X').substring(0, 32);
+    final keyBytes = utf8.encode(keyString);
+    final key = enc.Key(Uint8List.fromList(keyBytes));
+    
+    final iv = enc.IV.fromSecureRandom(16);
+    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+    
+    final encrypted = encrypter.encrypt(plainText, iv: iv);
+    return "${iv.base64}:${encrypted.base64}";
+  }
+
+  /// Entschlüsselt Daten mit einem Passwort
+  static String? decryptWithPassword(String encryptedText, String password) {
+    try {
+      final parts = encryptedText.split(':');
+      if (parts.length != 2) return null;
+
+      final keyString = password.padRight(32, 'X').substring(0, 32);
+      final keyBytes = utf8.encode(keyString);
+      final key = enc.Key(Uint8List.fromList(keyBytes));
+
+      final iv = enc.IV.fromBase64(parts[0]);
+      final ciphertext = parts[1];
+
+      final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+      return encrypter.decrypt64(ciphertext, iv: iv);
+    } catch (e) {
+      debugPrint("Fehler bei Passwort-Entschlüsselung: $e");
+      return null;
     }
   }
 }

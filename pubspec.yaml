@@ -24,6 +24,7 @@ dependencies:
   image: ^4.8.0
   record: ^7.0.0
   audioplayers: ^6.7.1
+  crypto: ^3.0.7
 dev_dependencies:
   flutter_test:
     sdk: flutter

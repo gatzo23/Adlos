@@ -78,6 +78,12 @@ class HAService {
 - Schlaf-Score: {{ states('sensor.garmin_connect_sleep_score') }}
 - HRV Status: {{ states('sensor.garmin_connect_hrv_status') }}
 - Letzte Aktivität: {{ states('sensor.garmin_connect_last_activity') }}
+- Kalorien heute gegessen (NutriTracker): {{ states('sensor.nutritracker_kalorien_heute') }} kcal
+- Aktivitätskalorien heute (Garmin): {{ states('sensor.garmin_connect_wellness_active_calories') }} kcal
+- Kalorienbilanz heute: {% set eaten = states('sensor.nutritracker_kalorien_heute') | float(0) %}{% set burned = states('sensor.garmin_connect_wellness_active_calories') | float(0) + 1800 %}{% if eaten > burned %}Überschuss von {{ (eaten - burned) | round(0) }} kcal{% else %}Defizit von {{ (burned - eaten) | round(0) }} kcal{% endif %} (Gesamtverbrauch geschätzt auf {{ burned | round(0) }} kcal, gegessen {{ eaten | round(0) }} kcal).
+- Kalorien gestern gegessen (NutriTracker): {{ states('input_text.nutritracker_kalorien_gestern') }} kcal
+- Aktivitätskalorien gestern (Garmin): {{ states('input_text.garmin_kalorien_gestern') }} kcal
+- Kalorienbilanz gestern: {% set eaten_g = states('input_text.nutritracker_kalorien_gestern') | float(0) %}{% set active_g = states('input_text.garmin_kalorien_gestern') | float(0) %}{% if eaten_g > 0 and active_g > 0 %}{% set burned_g = active_g + 1800 %}{% if eaten_g > burned_g %}Überschuss von {{ (eaten_g - burned_g) | round(0) }} kcal{% else %}Defizit von {{ (burned_g - eaten_g) | round(0) }} kcal{% endif %}{% else %}Keine Daten vorhanden{% endif %}.
 
 [SICHERHEIT & HAUS]
 - Alarmanlage: {{ states('input_boolean.alarmeinaus') }}
