@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
-import 'ha_service.dart';
 import 'encryption_helper.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:image_picker/image_picker.dart';
@@ -593,21 +592,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<RecordModel> rooms = [];
   bool _isListeningToGlobalMessages = false;
   Map<String, int> unreadCounts = {};
-  bool _haChatEnabled = true;
 
   int _currentIndex = 0;
   List<Contact> _contacts = [];
   List<String> _activeChatContactIds = [];
-  StreamSubscription<dynamic>? _haGlobalMessageSubscription;
-
-  void _loadHAChatSetting() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (mounted) {
-      setState(() {
-        _haChatEnabled = prefs.getBool('ha_chat_enabled') ?? true;
-      });
-    }
-  }
 
   void _loadContactsAndChats() async {
     final list = await getContacts();
@@ -659,67 +647,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
     
-    // Also load HA local room unread count if applicable
-    final lastReadHAStr = prefs.getString('last_read_home_assistant_local');
-    if (lastReadHAStr != null) {
-      try {
-        final localMsgs = await HAService.getLocalMessages();
-        int count = 0;
-        for (final msg in localMsgs) {
-          final createdStr = msg['created']?.toString() ?? '';
-          if (createdStr.compareTo(lastReadHAStr) > 0) {
-            count++;
-          }
-        }
-        newCounts['home_assistant_local'] = count;
-      } catch (_) {}
-    } else {
-      newCounts['home_assistant_local'] = 0;
-    }
-
     if (mounted) setState(() { unreadCounts = newCounts; });
   }
 
   @override
   void initState() {
     super.initState();
-    _loadHAChatSetting();
     _loadContactsAndChats();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
-
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-    if (isAndroid) {
-      _haGlobalMessageSubscription = FlutterBackgroundService().on('ha_message_received').listen((event) {
-        if (event != null) {
-          final record = RecordModel(
-            id: event['id'] ?? '',
-            created: event['created'] ?? '',
-            data: {
-              'room': event['room'] ?? '',
-              'text': event['text'] ?? '',
-              'type': event['type'] ?? '',
-              'sender': event['sender'] ?? '',
-              'file': event['file'] ?? '',
-            },
-          );
-          globalMessageStream.add(record);
-
-          if (mounted) {
-            setState(() {
-              unreadCounts['home_assistant_local'] = (unreadCounts['home_assistant_local'] ?? 0) + 1;
-            });
-          }
-        }
-      });
-    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _closePocketBaseConnection();
-    _haGlobalMessageSubscription?.cancel();
     super.dispose();
   }
 
@@ -814,6 +756,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }).catchError((e) {
         debugPrint("Messages subscription error: $e");
+        return () async {};
       });
     } catch (e) {
       debugPrint("Global listener setup error: $e");
@@ -862,140 +805,84 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _showSettingsDialog() async {
-    final prefs = await SharedPreferences.getInstance();
-    final haUrl = prefs.getString('ha_url') ?? '';
-    final haToken = prefs.getString('ha_token') ?? '';
-    final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
-    bool localHaChatEnabled = prefs.getBool('ha_chat_enabled') ?? true;
-
     final TextEditingController urlController = TextEditingController(text: serverUrl);
-    final TextEditingController haUrlController = TextEditingController(text: haUrl);
-    final TextEditingController haTokenController = TextEditingController(text: haToken);
-    final TextEditingController haAgentController = TextEditingController(text: haAgentId);
 
     if (!mounted) return;
 
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setStateDialog) => AlertDialog(
-          title: const Text('App Einstellungen'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: urlController,
-                  decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                CheckboxListTile(
-                  title: const Text('Home Assistant Chat anzeigen'),
-                  value: localHaChatEnabled,
-                  onChanged: (val) {
-                    setStateDialog(() {
-                      localHaChatEnabled = val ?? false;
-                    });
+      builder: (context) => AlertDialog(
+        title: const Text('App Einstellungen'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: urlController,
+                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              const Text('Datensynchronisation', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent),
+                  label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Colors.yellowAccent)),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _exportAccount(context);
                   },
-                  controlAffinity: ListTileControlAffinity.leading,
-                  contentPadding: EdgeInsets.zero,
                 ),
-                const SizedBox(height: 16),
-                const Divider(),
-                const SizedBox(height: 16),
-                const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: haUrlController,
-                  decoration: const InputDecoration(labelText: 'Home Assistant URL', hintText: 'https://xyz.org', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: haTokenController,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: haAgentController,
-                  decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 16),
-                const Divider(),
-                const SizedBox(height: 16),
-                const Text('Datensynchronisation', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent),
-                    label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Colors.yellowAccent)),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _exportAccount(context);
-                    },
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
-            FilledButton(
-              onPressed: () async {
-                final newUrl = urlController.text.trim();
-                final newHaUrl = haUrlController.text.trim();
-                final newHaToken = haTokenController.text.trim();
-                final newHaAgentId = haAgentController.text.trim();
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
+          FilledButton(
+            onPressed: () async {
+              final newUrl = urlController.text.trim();
 
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('ha_url', newHaUrl);
-                await prefs.setString('ha_token', newHaToken);
-                await prefs.setString('ha_agent_id', newHaAgentId);
-                await prefs.setBool('ha_chat_enabled', localHaChatEnabled);
+              final prefs = await SharedPreferences.getInstance();
 
-                if (mounted) {
-                  setState(() {
-                    _haChatEnabled = localHaChatEnabled;
+              if (newUrl.isNotEmpty && newUrl != serverUrl) {
+                await prefs.setString('server_url', newUrl);
+                serverUrl = newUrl;
+                
+                _closePocketBaseConnection();
+                pb = PocketBase(
+                  serverUrl,
+                  httpClientFactory: () {
+                    final innerClient = HttpClient()
+                      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+                    return IOClient(innerClient);
+                  },
+                );
+                _initPocketBaseConnection();
+              }
+              
+              final isAndroid = !kIsWeb && Platform.isAndroid;
+              if (isAndroid) {
+                final service = FlutterBackgroundService();
+                if (await service.isRunning()) {
+                  service.invoke('stopService');
+                  Future.delayed(const Duration(seconds: 1), () {
+                    service.startService();
                   });
                 }
-
-                if (newUrl.isNotEmpty && newUrl != serverUrl) {
-                  await prefs.setString('server_url', newUrl);
-                  serverUrl = newUrl;
-                  
-                  _closePocketBaseConnection();
-                  pb = PocketBase(
-                    serverUrl,
-                    httpClientFactory: () {
-                      final innerClient = HttpClient()
-                        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-                      return IOClient(innerClient);
-                    },
-                  );
-                  _initPocketBaseConnection();
-                }
-                
-                final isAndroid = !kIsWeb && Platform.isAndroid;
-                if (isAndroid) {
-                  final service = FlutterBackgroundService();
-                  if (await service.isRunning()) {
-                    service.invoke('stopService');
-                    Future.delayed(const Duration(seconds: 1), () {
-                      service.startService();
-                    });
-                  }
-                }
-                
-                if (mounted) Navigator.pop(context);
-              },
-              child: const Text('Speichern'),
-            ),
-          ],
-        ),
+              }
+              
+              if (mounted) Navigator.pop(context);
+            },
+            child: const Text('Speichern'),
+          ),
+        ],
       ),
     );
   }
@@ -1326,7 +1213,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildChatsTab() {
     final activeContacts = _contacts.where((c) => _activeChatContactIds.contains(c.id)).toList();
-    final itemCount = activeContacts.length + (_haChatEnabled ? 1 : 0);
+    final itemCount = activeContacts.length;
 
     if (itemCount == 0) {
       return const Center(
@@ -1342,43 +1229,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       padding: const EdgeInsets.all(16),
       itemCount: itemCount,
       itemBuilder: (context, index) {
-        if (_haChatEnabled && index == 0) {
-          return Card(
-            margin: const EdgeInsets.only(bottom: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              leading: CircleAvatar(
-                backgroundColor: const Color(0xFF03A9F4).withOpacity(0.2),
-                child: const Icon(Icons.home, color: Color(0xFF03A9F4)),
-              ),
-              title: const Text('Home Assistant', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              subtitle: const Text('Direkte API-Verbindung', style: TextStyle(color: Colors.grey, fontSize: 13)),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if ((unreadCounts['home_assistant_local'] ?? 0) > 0)
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      margin: const EdgeInsets.only(right: 8),
-                      decoration: const BoxDecoration(
-                        color: Colors.red,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text(
-                        '${unreadCounts['home_assistant_local']}',
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  const Icon(Icons.arrow_forward_ios, size: 16),
-                ],
-              ),
-              onTap: () => _openRoom('home_assistant_local', 'Home Assistant'),
-            ),
-          );
-        }
-
-        final contact = activeContacts[index - (_haChatEnabled ? 1 : 0)];
+        final contact = activeContacts[index];
         final derivedRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
 
         return Card(
@@ -1547,7 +1398,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   StreamSubscription<RecordModel>? _messageSubscription;
   StreamSubscription<RecordModel>? _roomSubscription;
   Timer? _pollingTimer;
-  String? _haToken;
   String? _roomKey;
   bool _isUnlocked = true;
   final _pinInputController = TextEditingController();
@@ -1572,15 +1422,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadRoomDetails() async {
-    if (widget.roomId == 'home_assistant_local') {
-      final creds = await HAService.getCredentials();
-      if (mounted) {
-        setState(() {
-          _haToken = creds['token'];
-        });
-      }
-      return;
-    }
     try {
       final record = await pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
@@ -1596,7 +1437,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _loadRoomKey();
     _loadMessages();
     _loadRoomDetails();
-    _loadQuickActions();
     
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages();
@@ -1618,13 +1458,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       }
     });
 
-    if (widget.roomId != 'home_assistant_local') {
-      _roomSubscription = globalRoomStream.stream.listen((record) {
-        if (record.id == widget.roomId) {
-          _loadRoomDetails();
-        }
-      });
-    }
+    _roomSubscription = globalRoomStream.stream.listen((record) {
+      if (record.id == widget.roomId) {
+        _loadRoomDetails();
+      }
+    });
   }
 
   @override
@@ -1638,28 +1476,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadMessages() async {
-    if (widget.roomId == 'home_assistant_local') {
-      final localMsgs = await HAService.getLocalMessages();
-      if (mounted) {
-        setState(() {
-          messages = localMsgs.map((m) {
-            return RecordModel(
-              id: m['id'] ?? '',
-              created: m['created'] ?? '',
-              data: {
-                'room': m['room'] ?? '',
-                'text': m['text'] ?? '',
-                'type': m['type'] ?? '',
-                'sender': m['sender'] ?? '',
-                'file': m['file'] ?? '',
-              },
-            );
-          }).toList();
-        });
-      }
-      return;
-    }
-
     try {
       final result = await pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
       if (mounted) {
@@ -1679,41 +1495,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   void _sendTextMessage() async {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
-
-    if (widget.roomId == 'home_assistant_local') {
-      _messageController.clear();
-      final nowStr = DateTime.now().toUtc().toIso8601String();
-      final userMsgMap = {
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
-        'room': 'home_assistant_local',
-        'text': text,
-        'type': 'text',
-        'sender': myUsername,
-        'created': nowStr,
-      };
-
-      final localMsgs = await HAService.getLocalMessages();
-      localMsgs.insert(0, userMsgMap);
-      await HAService.saveLocalMessages(localMsgs);
-      _loadMessages();
-
-      final responseText = await HAService.processConversationText(text);
-
-      final responseMsgMap = {
-        'id': (DateTime.now().millisecondsSinceEpoch + 1).toString(),
-        'room': 'home_assistant_local',
-        'text': responseText,
-        'type': 'text',
-        'sender': 'Home Assistant',
-        'created': DateTime.now().toUtc().toIso8601String(),
-      };
-
-      final localMsgsUpdated = await HAService.getLocalMessages();
-      localMsgsUpdated.insert(0, responseMsgMap);
-      await HAService.saveLocalMessages(localMsgsUpdated);
-      _loadMessages();
-      return;
-    }
 
     final isLink = text.startsWith('http://') || text.startsWith('https://');
     _messageController.clear();
@@ -1741,11 +1522,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       setState(() => _isRecording = false);
 
       if (path == null) return;
-
-      if (widget.roomId == 'home_assistant_local') {
-        _processLocalVoiceMessage(path);
-        return;
-      }
       
       final multipartFile = await http.MultipartFile.fromPath(
         'file', 
@@ -1773,97 +1549,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
-  void _processLocalVoiceMessage(String path) async {
-    final String msgId = DateTime.now().millisecondsSinceEpoch.toString();
-    final newMsg = {
-      'id': msgId,
-      'room': 'home_assistant_local',
-      'text': 'Sprachnachricht wird verarbeitet...',
-      'sender': myUsername,
-      'type': 'audio',
-      'file': path,
-      'created': DateTime.now().toUtc().toIso8601String(),
-    };
 
-    final localMsgs = await HAService.getLocalMessages();
-    localMsgs.insert(0, newMsg);
-    await HAService.saveLocalMessages(localMsgs);
-    _loadMessages();
-
-    final prefs = await SharedPreferences.getInstance();
-    final haUrl = prefs.getString('ha_url') ?? '';
-    final haToken = prefs.getString('ha_token') ?? '';
-    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? 'stt.google_ai_stt';
-
-    if (haUrl.isEmpty || haToken.isEmpty) {
-      await _updateLocalMessageText(msgId, 'Fehler: Home Assistant Zugangsdaten fehlen.');
-      return;
-    }
-
-    String cleanUrl = haUrl.trim();
-    if (cleanUrl.endsWith('/')) {
-      cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1);
-    }
-
-    final endpoint = Uri.parse('$cleanUrl/api/stt/$haSttEngineId');
-
-    try {
-      final fileBytes = await File(path).readAsBytes();
-      final response = await http.post(
-        endpoint,
-        headers: {
-          'Authorization': 'Bearer $haToken',
-          'Content-Type': 'audio/wav',
-          'X-Speech-Content': 'format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language=de-DE',
-        },
-        body: fileBytes,
-      ).timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final sttData = jsonDecode(response.body);
-        final String recognizedText = sttData['text'] ?? '';
-
-        if (recognizedText.trim().isEmpty) {
-          await _updateLocalMessageText(msgId, 'Fehler: Keine Sprache erkannt.');
-          return;
-        }
-
-        await _updateLocalMessageText(msgId, '🎤 "$recognizedText"');
-
-        final responseMsgId = (DateTime.now().millisecondsSinceEpoch + 1).toString();
-        final responsePlaceholder = {
-          'id': responseMsgId,
-          'room': 'home_assistant_local',
-          'text': 'Schreibt...',
-          'sender': 'Home Assistant',
-          'type': 'text',
-          'created': DateTime.now().toUtc().toIso8601String(),
-        };
-
-        final localMsgs2 = await HAService.getLocalMessages();
-        localMsgs2.insert(0, responsePlaceholder);
-        await HAService.saveLocalMessages(localMsgs2);
-        _loadMessages();
-
-        final responseText = await HAService.processConversationText(recognizedText);
-        await _updateLocalMessageText(responseMsgId, responseText);
-      } else {
-        await _updateLocalMessageText(msgId, 'STT-Fehler: Status ${response.statusCode}');
-      }
-    } catch (e) {
-      await _updateLocalMessageText(msgId, 'Fehler bei der Sprachverarbeitung: $e');
-    }
-  }
-
-  Future<void> _updateLocalMessageText(String msgId, String newText) async {
-    final localMsgs = await HAService.getLocalMessages();
-    final idx = localMsgs.indexWhere((m) => m['id'] == msgId);
-    if (idx != -1) {
-      localMsgs[idx]['text'] = newText;
-      await HAService.saveLocalMessages(localMsgs);
-      _loadMessages();
-    }
-  }
 
   void _pickAndSendMedia(ImageSource source, bool isVideo) async {
     final ImagePicker picker = ImagePicker();
@@ -1907,130 +1593,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
-  void _showHASettingsBottomSheet() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E2E),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 10),
-            const Text(
-              'Lokale Integration (Ohne PocketBase)',
-              style: TextStyle(fontSize: 14, color: Colors.grey),
-            ),
-            const SizedBox(height: 24),
-            ListTile(
-              leading: const Icon(Icons.touch_app, color: Colors.blueAccent),
-              title: const Text('Schnellaktionen (Home Assistant) einrichten'),
-              onTap: () {
-                Navigator.pop(context); // Close bottom sheet
-                _showQuickActionsConfigDialog();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.settings, color: Colors.yellowAccent),
-              title: const Text('Verbindungseinstellungen'),
-              onTap: () {
-                Navigator.pop(context); // Close bottom sheet
-                _showHASettingsDialog();
-              },
-            ),
-            const SizedBox(height: 24),
-          ],
-        ),
-      ),
-    );
-  }
 
-  void _showHASettingsDialog() async {
-    final prefs = await SharedPreferences.getInstance();
-    final haUrl = prefs.getString('ha_url') ?? '';
-    final haToken = prefs.getString('ha_token') ?? '';
-    final haAgentId = prefs.getString('ha_agent_id') ?? 'conversation.google_ai_conversation';
-    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? 'stt.google_ai_stt';
-
-    final TextEditingController haUrlController = TextEditingController(text: haUrl);
-    final TextEditingController haTokenController = TextEditingController(text: haToken);
-    final TextEditingController haAgentController = TextEditingController(text: haAgentId);
-    final TextEditingController haSttController = TextEditingController(text: haSttEngineId);
-
-    if (!mounted) return;
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Home Assistant Einstellungen'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Home Assistant API', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: haUrlController,
-                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://xyz.org)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: haTokenController,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Access Token (LLAT)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: haAgentController,
-                decoration: const InputDecoration(labelText: 'Conversation Agent ID', hintText: 'conversation.google_ai_conversation', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: haSttController,
-                decoration: const InputDecoration(labelText: 'STT Engine ID', hintText: 'stt.google_ai_stt', border: OutlineInputBorder()),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
-          FilledButton(
-            onPressed: () async {
-              final newHaUrl = haUrlController.text.trim();
-              final newHaToken = haTokenController.text.trim();
-              final newHaAgentId = haAgentController.text.trim();
-              final newHaSttEngineId = haSttController.text.trim();
-
-              await HAService.saveCredentials(newHaUrl, newHaToken);
-              
-              final localPrefs = await SharedPreferences.getInstance();
-              await localPrefs.setString('ha_agent_id', newHaAgentId);
-              await localPrefs.setString('ha_stt_engine_id', newHaSttEngineId);
-
-              final isAndroid = !kIsWeb && Platform.isAndroid;
-              if (isAndroid) {
-                final service = FlutterBackgroundService();
-                if (await service.isRunning()) {
-                  service.invoke('stopService');
-                  Future.delayed(const Duration(seconds: 1), () {
-                    service.startService();
-                  });
-                }
-              }
-
-              _loadRoomDetails();
-
-              if (mounted) Navigator.pop(context);
-            },
-            child: const Text('Speichern'),
-          ),
-        ],
-      ),
-    );
-  }
 
   void _showPinConfigDialog() async {
     final prefs = await SharedPreferences.getInstance();
@@ -2243,14 +1806,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     }
                   },
                 ),
-              ListTile(
-                leading: const Icon(Icons.touch_app, color: Colors.blueAccent),
-                title: const Text('Schnellaktionen (Home Assistant) einrichten'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showQuickActionsConfigDialog();
-                },
-              ),
+
               ListTile(
                 leading: const Icon(Icons.lock_outline, color: Colors.blue),
                 title: const Text('PIN-Schutz einrichten'),
@@ -2363,323 +1919,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
-  List<Map<String, dynamic>> _quickActions = [];
-  final Map<int, bool> _haButtonLoading = {};
 
-  void _loadQuickActions() async {
-    final prefs = await SharedPreferences.getInstance();
-    final String key = 'ha_buttons_${widget.roomId}';
-    final buttonsJson = prefs.getString(key);
-    List<Map<String, dynamic>> loadedButtons = [];
-    if (buttonsJson != null) {
-      try {
-        final decoded = jsonDecode(buttonsJson) as List<dynamic>;
-        loadedButtons = decoded
-            .map((e) => Map<String, dynamic>.from(e))
-            .where((btn) => btn['name'].toString().isNotEmpty && btn['service'].toString().isNotEmpty)
-            .toList();
-      } catch (e) {
-        debugPrint("Error loading quick actions: $e");
-      }
-    }
-    if (mounted) {
-      setState(() {
-        _quickActions = loadedButtons;
-      });
-    }
-  }
-
-  void _showQuickActionsConfigDialog() async {
-    final prefs = await SharedPreferences.getInstance();
-    final String key = 'ha_buttons_${widget.roomId}';
-    final buttonsJson = prefs.getString(key);
-    List<Map<String, dynamic>> buttons = [];
-    if (buttonsJson != null) {
-      try {
-        final decoded = jsonDecode(buttonsJson) as List<dynamic>;
-        buttons = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
-      } catch (e) {
-        debugPrint("Fehler beim Dekodieren der Schnellaktionen: $e");
-      }
-    }
-    
-    // Ensure we have exactly 4 slots
-    while (buttons.length < 4) {
-      buttons.add({'name': '', 'service': '', 'entityId': '', 'icon': 'lightbulb'});
-    }
-
-    if (!mounted) return;
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text('Home Assistant Schnellaktionen'),
-              content: SizedBox(
-                width: double.maxFinite,
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: 4,
-                  itemBuilder: (context, index) {
-                    final btn = buttons[index];
-                    final isConfigured = btn['name'].toString().isNotEmpty && btn['service'].toString().isNotEmpty;
-                    
-                    IconData iconData = Icons.touch_app;
-                    switch (btn['icon']) {
-                      case 'lightbulb': iconData = Icons.lightbulb; break;
-                      case 'power': iconData = Icons.power_settings_new; break;
-                      case 'lock': iconData = Icons.lock; break;
-                      case 'play': iconData = Icons.play_arrow; break;
-                      case 'home': iconData = Icons.home; break;
-                    }
-
-                    return Card(
-                      color: const Color(0xFF2A2A3A),
-                      margin: const EdgeInsets.symmetric(vertical: 6),
-                      child: ListTile(
-                        leading: Icon(iconData, color: isConfigured ? Colors.yellowAccent : Colors.grey),
-                        title: Text(
-                          isConfigured ? btn['name'] : 'Slot ${index + 1}: Nicht konfiguriert',
-                          style: TextStyle(fontWeight: isConfigured ? FontWeight.bold : FontWeight.normal),
-                        ),
-                        subtitle: isConfigured ? Text('${btn['service']} (${btn['entityId'] ?? '-'})', style: const TextStyle(fontSize: 12)) : null,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (isConfigured)
-                              IconButton(
-                                icon: const Icon(Icons.clear, color: Colors.redAccent),
-                                onPressed: () async {
-                                  buttons[index] = {'name': '', 'service': '', 'entityId': '', 'icon': 'lightbulb'};
-                                  await prefs.setString(key, jsonEncode(buttons));
-                                  setDialogState(() {});
-                                  _loadQuickActions(); // Update Room Screen action bar
-                                },
-                              ),
-                            const Icon(Icons.edit, color: Colors.white70),
-                          ],
-                        ),
-                        onTap: () {
-                          _editQuickActionSlot(index, btn, (updatedBtn) async {
-                            buttons[index] = updatedBtn;
-                            await prefs.setString(key, jsonEncode(buttons));
-                            setDialogState(() {});
-                            _loadQuickActions(); // Update Room Screen action bar
-                          });
-                        },
-                      ),
-                    );
-                  },
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Schließen'),
-                ),
-              ],
-            );
-          }
-        );
-      },
-    );
-  }
-
-  void _editQuickActionSlot(int index, Map<String, dynamic> button, Function(Map<String, dynamic>) onSave) {
-    final nameController = TextEditingController(text: button['name']);
-    final serviceController = TextEditingController(text: button['service']);
-    final entityController = TextEditingController(text: button['entityId']);
-    String selectedIcon = button['icon'] ?? 'lightbulb';
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setSubState) {
-            return AlertDialog(
-              title: Text('Aktion ${index + 1} bearbeiten'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(labelText: 'Anzeigename (z.B. Licht)', border: OutlineInputBorder()),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: serviceController,
-                      decoration: const InputDecoration(labelText: 'HA Dienst (z.B. light.toggle)', border: OutlineInputBorder()),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: entityController,
-                      decoration: const InputDecoration(labelText: 'Entity ID (z.B. light.wohnzimmer - optional)', border: OutlineInputBorder()),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text('Icon auswählen:'),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _buildIconButton(Icons.lightbulb, 'lightbulb', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
-                        _buildIconButton(Icons.power_settings_new, 'power', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
-                        _buildIconButton(Icons.lock, 'lock', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
-                        _buildIconButton(Icons.play_arrow, 'play', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
-                        _buildIconButton(Icons.home, 'home', selectedIcon, (val) => setSubState(() => selectedIcon = val)),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Abbrechen')),
-                FilledButton(
-                  onPressed: () {
-                    final name = nameController.text.trim();
-                    final service = serviceController.text.trim();
-                    if (name.isEmpty || service.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Name und Dienst dürfen nicht leer sein!')),
-                      );
-                      return;
-                    }
-                    onSave({
-                      'name': name,
-                      'service': service,
-                      'entityId': entityController.text.trim(),
-                      'icon': selectedIcon,
-                    });
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Speichern'),
-                ),
-              ],
-            );
-          }
-        );
-      },
-    );
-  }
-
-  Widget _buildIconButton(IconData icon, String value, String currentValue, Function(String) onTap) {
-    final isSelected = value == currentValue;
-    return InkWell(
-      onTap: () => onTap(value),
-      borderRadius: BorderRadius.circular(24),
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: isSelected ? Colors.yellowAccent.withOpacity(0.2) : Colors.transparent,
-          border: Border.all(color: isSelected ? Colors.yellowAccent : Colors.transparent, width: 2),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, color: isSelected ? Colors.yellowAccent : Colors.white70, size: 24),
-      ),
-    );
-  }
-
-  Widget _buildQuickActionsBar() {
-    if (_quickActions.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      margin: const EdgeInsets.only(top: 8, left: 16, right: 16, bottom: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E1E2E).withOpacity(0.8),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
-      ),
-      child: Row(
-        children: List.generate(_quickActions.length, (index) {
-          final action = _quickActions[index];
-          final isLoading = _haButtonLoading[index] ?? false;
-
-          IconData iconData = Icons.touch_app;
-          switch (action['icon']) {
-            case 'lightbulb': iconData = Icons.lightbulb_outline; break;
-            case 'power': iconData = Icons.power_settings_new; break;
-            case 'lock': iconData = Icons.lock_outline; break;
-            case 'play': iconData = Icons.play_arrow_outlined; break;
-            case 'home': iconData = Icons.home_outlined; break;
-          }
-
-          final buttonWidget = InkWell(
-            onTap: isLoading ? null : () => _triggerQuickAction(index, action),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                color: Colors.white.withOpacity(0.04),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  isLoading
-                      ? const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.yellowAccent),
-                        )
-                      : Icon(iconData, color: Colors.yellowAccent, size: 24),
-                  const SizedBox(height: 6),
-                  Text(
-                    action['name'],
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70),
-                  ),
-                ],
-              ),
-            ),
-          );
-
-          return Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(
-                left: index == 0 ? 0 : 4,
-                right: index == _quickActions.length - 1 ? 0 : 4,
-              ),
-              child: buttonWidget,
-            ),
-          );
-        }),
-      ),
-    );
-  }
-
-  void _triggerQuickAction(int index, Map<String, dynamic> action) async {
-    setState(() {
-      _haButtonLoading[index] = true;
-    });
-
-    final success = await HAService.callService(
-      action['service'],
-      entityId: action['entityId'],
-    );
-
-    if (mounted) {
-      setState(() {
-        _haButtonLoading[index] = false;
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            success
-                ? 'Erfolgreich: ${action['name']} ausgeführt'
-                : 'Fehler bei Schnellaktion ${action['name']}',
-          ),
-          backgroundColor: success ? Colors.green.shade800 : Colors.red.shade800,
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    }
-  }
 
   Widget _buildLockScreen() {
     return Scaffold(
@@ -2779,16 +2019,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.roomId == 'home_assistant_local')
-              Padding(
-                padding: const EdgeInsets.only(right: 12.0),
-                child: CircleAvatar(
-                  radius: 16,
-                  backgroundColor: const Color(0xFF03A9F4).withOpacity(0.2),
-                  child: const Icon(Icons.home, color: Color(0xFF03A9F4), size: 18),
-                ),
-              )
-            else if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
+            if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(right: 12.0),
                 child: CircleAvatar(
@@ -2798,7 +2029,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               )
             else
               const ChadLogo(fontSize: 22),
-            if (widget.roomId != 'home_assistant_local' && (_roomRecord == null || _roomRecord!.getStringValue('icon').isEmpty))
+            if (_roomRecord == null || _roomRecord!.getStringValue('icon').isEmpty)
               const SizedBox(width: 12),
             Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
           ],
@@ -2806,13 +2037,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: widget.roomId == 'home_assistant_local' ? _showHASettingsBottomSheet : _showSettings,
+            onPressed: _showSettings,
           )
         ],
       ),
       body: Column(
         children: [
-          _buildQuickActionsBar(),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.all(16),
@@ -2836,26 +2066,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   timeText = ' • ${createdDate.day.toString().padLeft(2, '0')}.${createdDate.month.toString().padLeft(2, '0')}. ${createdDate.hour.toString().padLeft(2, '0')}:${createdDate.minute.toString().padLeft(2, '0')}';
                 }
 
-                String fileUrl = '';
-                if (widget.roomId == 'home_assistant_local') {
-                  if (type == 'image' || type == 'video') {
-                    fileUrl = text;
-                  } else if (type == 'audio') {
-                    fileUrl = message.getStringValue('file');
-                  }
-                } else {
-                  fileUrl = message.getStringValue('file').isEmpty 
-                      ? '' 
-                      : pb.files.getUrl(message, message.getStringValue('file')).toString();
-                }
+                String fileUrl = message.getStringValue('file').isEmpty 
+                    ? '' 
+                    : pb.files.getUrl(message, message.getStringValue('file')).toString();
 
                 Widget messageWidget;
 
                 if (type == 'image') {
-                  final headersMap = widget.roomId == 'home_assistant_local' && _haToken != null
-                      ? {'Authorization': 'Bearer $_haToken'}
-                      : <String, String>{};
-
                   messageWidget = GestureDetector(
                     onTap: () {
                       Navigator.push(
@@ -2863,7 +2080,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         MaterialPageRoute(
                           builder: (context) => FullScreenImageScreen(
                             imageUrl: fileUrl,
-                            headers: headersMap.isNotEmpty ? headersMap : null,
                           ),
                         ),
                       );
@@ -2874,7 +2090,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         fileUrl,
                         height: 200,
                         fit: BoxFit.cover,
-                        headers: headersMap.isNotEmpty ? headersMap : null,
                         errorBuilder: (context, error, stackTrace) => Container(
                           height: 200,
                           width: 200,
@@ -2956,10 +2171,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             padding: const EdgeInsets.all(16.0),
             child: Row(
               children: [
-                if (widget.roomId != 'home_assistant_local')
-                  IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
-                if (widget.roomId != 'home_assistant_local')
-                  const SizedBox(width: 8),
+                IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
+                const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
                     controller: _messageController,
@@ -3301,144 +2514,7 @@ void onStart(ServiceInstance service) async {
 
   final bgUsername = prefs.getString('username') ?? "";
 
-  WebSocket? haSocket;
-  Timer? reconnectTimer;
-  Timer? pingTimer;
-
-  void connectHAWebSocket() async {
-    reconnectTimer?.cancel();
-    pingTimer?.cancel();
-    try {
-      final haUrl = prefs.getString('ha_url') ?? '';
-      final haToken = prefs.getString('ha_token') ?? '';
-
-      if (haUrl.isEmpty || haToken.isEmpty) {
-        debugPrint("WebSocket: HA credentials not set.");
-        reconnectTimer = Timer(const Duration(seconds: 15), connectHAWebSocket);
-        return;
-      }
-
-      String wsUrl = haUrl.trim().replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
-      if (wsUrl.endsWith('/')) {
-        wsUrl = wsUrl.substring(0, wsUrl.length - 1);
-      }
-      if (!wsUrl.endsWith('/api/websocket')) {
-        wsUrl += '/api/websocket';
-      }
-
-      debugPrint("WebSocket: Connecting to $wsUrl...");
-      haSocket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 10));
-      debugPrint("WebSocket: Connected successfully.");
-
-      int msgId = 1;
-      bool authenticated = false;
-
-      pingTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
-        if (haSocket != null && authenticated) {
-          try {
-            haSocket!.add(jsonEncode({
-              'id': msgId++,
-              'type': 'ping',
-            }));
-          } catch (_) {}
-        }
-      });
-
-      haSocket!.listen(
-        (data) async {
-          if (data is String) {
-            final Map<String, dynamic> msg = jsonDecode(data);
-            final type = msg['type'];
-
-            if (type == 'auth_required') {
-              haSocket!.add(jsonEncode({
-                'type': 'auth',
-                'access_token': haToken,
-              }));
-            } else if (type == 'auth_ok') {
-              authenticated = true;
-              debugPrint("WebSocket: Authenticated!");
-              haSocket!.add(jsonEncode({
-                'id': msgId++,
-                'type': 'subscribe_events',
-                'event_type': 'chad_notification',
-              }));
-            } else if (type == 'auth_invalid') {
-              debugPrint("WebSocket: Auth invalid: ${msg['message']}");
-              haSocket!.close();
-            } else if (type == 'event') {
-              final eventData = msg['event'];
-              if (eventData != null && eventData['event_type'] == 'chad_notification') {
-                final dataPayload = eventData['data'];
-                if (dataPayload != null) {
-                  final String text = dataPayload['text'] ?? '';
-                  final String title = dataPayload['title'] ?? 'Home Assistant';
-                  final String msgType = dataPayload['type'] ?? 'text';
-
-                  final newMsg = {
-                    'id': DateTime.now().millisecondsSinceEpoch.toString(),
-                    'room': 'home_assistant_local',
-                    'text': text,
-                    'sender': title,
-                    'type': msgType,
-                    'created': DateTime.now().toUtc().toIso8601String(),
-                  };
-
-                  final localMsgs = await HAService.getLocalMessages();
-                  localMsgs.insert(0, newMsg);
-                  await HAService.saveLocalMessages(localMsgs);
-
-                  service.invoke('ha_message_received', newMsg);
-
-                  const AndroidNotificationDetails androidPlatformChannelSpecifics =
-                      AndroidNotificationDetails(
-                    'chad_chat_notifications_v2',
-                    'CHAD Chat',
-                    importance: Importance.max,
-                    priority: Priority.high,
-                    playSound: true,
-                    enableVibration: true,
-                  );
-                  await bgNotifications.show(
-                    DateTime.now().millisecondsSinceEpoch ~/ 1000,
-                    title,
-                    text.startsWith('http') && msgType == 'image' ? '📷 Foto' : (text.startsWith('http') && msgType == 'video' ? '🎥 Video' : text),
-                    const NotificationDetails(android: androidPlatformChannelSpecifics),
-                    payload: jsonEncode({'roomId': 'home_assistant_local', 'roomName': 'Home Assistant'}),
-                  );
-                }
-              }
-            }
-          }
-        },
-        onError: (err) {
-          debugPrint("WebSocket Error: $err");
-          reconnectTimer?.cancel();
-          pingTimer?.cancel();
-          reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
-        },
-        onDone: () {
-          debugPrint("WebSocket Connection Closed.");
-          reconnectTimer?.cancel();
-          pingTimer?.cancel();
-          reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint("WebSocket Connection Error: $e");
-      reconnectTimer?.cancel();
-      pingTimer?.cancel();
-      reconnectTimer = Timer(const Duration(seconds: 10), connectHAWebSocket);
-    }
-  }
-
-  connectHAWebSocket();
-
   service.on('stopService').listen((event) {
-    reconnectTimer?.cancel();
-    pingTimer?.cancel();
-    haSocket?.close();
     service.stopSelf();
   });
   
@@ -3496,8 +2572,7 @@ void onStart(ServiceInstance service) async {
 // --- FULL SCREEN IMAGE SCREEN ---
 class FullScreenImageScreen extends StatelessWidget {
   final String imageUrl;
-  final Map<String, String>? headers;
-  const FullScreenImageScreen({super.key, required this.imageUrl, this.headers});
+  const FullScreenImageScreen({super.key, required this.imageUrl});
 
   @override
   Widget build(BuildContext context) {
@@ -3516,7 +2591,6 @@ class FullScreenImageScreen extends StatelessWidget {
           maxScale: 4.0,
           child: Image.network(
             imageUrl,
-            headers: headers,
             loadingBuilder: (context, child, loadingProgress) {
               if (loadingProgress == null) return child;
               return Center(

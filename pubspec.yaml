@@ -9,12 +9,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  pocketbase: ^0.18.0        # Verbindung zu deiner lokalen DB
+  pocketbase: ^0.22.0        # Verbindung zu deiner lokalen DB
   encrypt: ^5.0.3            # Verschlüsselung für Chats
   qr_flutter: ^4.1.0         # Generiert die Einladungs-QR-Codes
   image_picker: ^1.1.2       # Fotos & Videos auswählen
   url_launcher: ^6.3.0       # Öffnet Links im Browser
-  http: ^1.2.1               # Erforderlich für den Datei-Upload
+  http: ^1.3.0               # Erforderlich für den Datei-Upload
   flutter_local_notifications: ^18.0.1
   flutter_background_service: ^5.1.0
   shared_preferences: ^2.5.5
@@ -25,6 +25,7 @@ dependencies:
   record: ^7.0.0
   audioplayers: ^6.7.1
   crypto: ^3.0.7
+  intl: ^0.20.2              # Datums-Formatierung
 dev_dependencies:
   flutter_test:
     sdk: flutter
