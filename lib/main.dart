@@ -645,6 +645,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<String> _activeChatContactIds = [];
   final Map<String, Future<void> Function()> _activeSubscriptions = {};
   StreamSubscription? _roomStreamSubscription;
+  Timer? _handshakePollTimer;
 
   Future<void> _loadContactsAndChats() async {
     final list = await getContacts();
@@ -705,11 +706,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
+    _handshakePollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _checkForPendingHandshakes();
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _handshakePollTimer?.cancel();
     _roomStreamSubscription?.cancel();
     _closePocketBaseConnection();
     super.dispose();
@@ -725,6 +730,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _initPocketBaseConnection() async {
     await _loadContactsAndChats();
+    await _checkForPendingHandshakes();
     await _closePocketBaseConnection();
 
     try {
@@ -736,6 +742,82 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
     } catch (e) {
       debugPrint("PocketBase Abo-Fehler: $e");
+    }
+  }
+
+  bool _isCheckingHandshakes = false;
+
+  Future<void> _checkForPendingHandshakes() async {
+    if (myContactId.isEmpty || _isCheckingHandshakes) return;
+    _isCheckingHandshakes = true;
+    try {
+      final client = PocketBaseManager.getClient(serverUrl);
+      final result = await client.collection('messages').getList(
+        page: 1,
+        perPage: 50,
+        filter: 'type = "handshake"',
+        sort: '-created',
+      );
+
+      bool contactsUpdated = false;
+
+      for (final record in result.items) {
+        try {
+          final payloadText = record.getStringValue('text');
+          final payload = jsonDecode(payloadText);
+          if (payload['type'] == 'handshake') {
+            final senderId = payload['sender_id']?.toString() ?? '';
+            final senderName = payload['sender_name']?.toString() ?? '';
+            final proposedServer = payload['server_url']?.toString() ?? serverUrl;
+            final roomKey = payload['room_key']?.toString() ?? '';
+            
+            if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty && senderId != myContactId) {
+              final expectedRoomId = EncryptionHelper.deriveRoomId(myContactId, senderId);
+              if (record.getStringValue('room') == expectedRoomId) {
+                // This handshake is for us!
+                final contacts = await getContacts();
+                final existingIndex = contacts.indexWhere((c) => c.id == senderId);
+                bool needsUpdate = false;
+                if (existingIndex >= 0) {
+                  final existing = contacts[existingIndex];
+                  if (existing.name != senderName || existing.serverUrl != proposedServer) {
+                    contacts[existingIndex] = Contact(id: senderId, name: senderName, serverUrl: proposedServer);
+                    needsUpdate = true;
+                  }
+                } else {
+                  contacts.add(Contact(id: senderId, name: senderName, serverUrl: proposedServer));
+                  needsUpdate = true;
+                }
+
+                if (needsUpdate) {
+                  await saveContacts(contacts);
+                  await EncryptionHelper.saveRoomKey(expectedRoomId, roomKey);
+                  
+                  final prefs = await SharedPreferences.getInstance();
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(senderId)) {
+                    activeIds.add(senderId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+                  contactsUpdated = true;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint("Fehler beim Prüfen eines ausstehenden Handshakes: $e");
+        }
+      }
+
+      if (contactsUpdated) {
+        await _loadContactsAndChats();
+        await _closePocketBaseConnection();
+        await _startGlobalMessageListener();
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Abrufen ausstehender Handshakes: $e");
+    } finally {
+      _isCheckingHandshakes = false;
     }
   }
 
@@ -769,8 +851,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     for (final url in uniqueServers) {
       try {
+        debugPrint("Abonniere messages auf Server: $url");
         final client = PocketBaseManager.getClient(url);
         final unsub = await client.collection('messages').subscribe('*', (e) async {
+          debugPrint("SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Type: ${e.record?.getStringValue('type')}");
           if (e.action == 'create' && e.record != null) {
             final incomingRoomId = e.record!.getStringValue('room');
             final sender = e.record!.getStringValue('sender');
