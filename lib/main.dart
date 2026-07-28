@@ -242,6 +242,21 @@ Future<bool> addContact(String id, String name, String sUrl) async {
   return true;
 }
 
+Future<bool> isHandshakeProcessed(String messageId) async {
+  final prefs = await SharedPreferences.getInstance();
+  final list = prefs.getStringList('processed_handshakes') ?? [];
+  return list.contains(messageId);
+}
+
+Future<void> markHandshakeProcessed(String messageId) async {
+  final prefs = await SharedPreferences.getInstance();
+  final list = prefs.getStringList('processed_handshakes') ?? [];
+  if (!list.contains(messageId)) {
+    list.add(messageId);
+    await prefs.setStringList('processed_handshakes', list);
+  }
+}
+
 Future<void> sendContactHandshake(String targetContactId, String targetHomeServer) async {
   final roomId = EncryptionHelper.deriveRoomId(myContactId, targetContactId);
   
@@ -751,17 +766,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (myContactId.isEmpty || _isCheckingHandshakes) return;
     _isCheckingHandshakes = true;
     try {
+      final threeDaysAgo = DateTime.now().subtract(const Duration(days: 3)).toUtc().toString().substring(0, 19);
       final client = PocketBaseManager.getClient(serverUrl);
       final result = await client.collection('messages').getList(
         page: 1,
         perPage: 50,
-        filter: 'type = "handshake"',
+        filter: 'type = "handshake" && created >= "$threeDaysAgo"',
         sort: '-created',
       );
 
       bool contactsUpdated = false;
 
       for (final record in result.items) {
+        if (await isHandshakeProcessed(record.id)) continue;
         try {
           final payloadText = record.getStringValue('text');
           final payload = jsonDecode(payloadText);
@@ -771,7 +788,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final proposedServer = payload['server_url']?.toString() ?? serverUrl;
             final roomKey = payload['room_key']?.toString() ?? '';
             
-            if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty && senderId != myContactId) {
+            if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+              if (senderId == myContactId) {
+                // This is our own handshake, mark it as processed and delete it from the server!
+                await markHandshakeProcessed(record.id);
+                try {
+                  await client.collection('messages').delete(record.id);
+                } catch (_) {}
+                continue;
+              }
+
               final expectedRoomId = EncryptionHelper.deriveRoomId(myContactId, senderId);
               if (record.getStringValue('room') == expectedRoomId) {
                 // This handshake is for us!
@@ -801,11 +827,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   }
                   contactsUpdated = true;
                 }
+
+                await markHandshakeProcessed(record.id);
+                try {
+                  await client.collection('messages').delete(record.id);
+                } catch (_) {}
+              } else {
+                // Not for us, but mark as processed locally so we don't query/parse it again
+                await markHandshakeProcessed(record.id);
               }
+            } else {
+              // Invalid handshake fields, clean it up
+              await markHandshakeProcessed(record.id);
+              try {
+                await client.collection('messages').delete(record.id);
+              } catch (_) {}
             }
+          } else {
+            // Not a handshake payload type, clean it up
+            await markHandshakeProcessed(record.id);
+            try {
+              await client.collection('messages').delete(record.id);
+            } catch (_) {}
           }
         } catch (e) {
           debugPrint("Fehler beim Prüfen eines ausstehenden Handshakes: $e");
+          await markHandshakeProcessed(record.id);
+          try {
+            await client.collection('messages').delete(record.id);
+          } catch (_) {}
         }
       }
 
@@ -866,6 +916,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // Check if this is a handshake message!
             final msgType = e.record!.getStringValue('type');
             if (msgType == 'handshake') {
+              if (await isHandshakeProcessed(e.record!.id)) return;
               try {
                 final payloadText = e.record!.getStringValue('text');
                 final payload = jsonDecode(payloadText);
@@ -885,6 +936,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       activeIds.add(senderId);
                       await prefs.setStringList('active_chats', activeIds);
                     }
+
+                    await markHandshakeProcessed(e.record!.id);
+                    try {
+                      await client.collection('messages').delete(e.record!.id);
+                    } catch (_) {}
 
                     _initPocketBaseConnection(); // Reconnect listeners to include the new server!
                     globalRoomStream.add(e.record!); // Signals other parts to reload
@@ -2751,6 +2807,7 @@ void onStart(ServiceInstance service) async {
             final type = e.record!.getStringValue('type');
 
             if (type == 'handshake') {
+              if (await isHandshakeProcessed(e.record!.id)) return;
               try {
                 final payloadText = e.record!.getStringValue('text');
                 final payload = jsonDecode(payloadText);
@@ -2787,6 +2844,11 @@ void onStart(ServiceInstance service) async {
                       activeIds.add(senderId);
                       await prefs.setStringList('active_chats', activeIds);
                     }
+
+                    await markHandshakeProcessed(e.record!.id);
+                    try {
+                      await client.collection('messages').delete(e.record!.id);
+                    } catch (_) {}
 
                     service.invoke('room_updated', {'roomId': roomId});
                     
