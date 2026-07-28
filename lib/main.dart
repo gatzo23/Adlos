@@ -119,7 +119,7 @@ void main() async {
 
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
         'chad_chat_notifications_v2',
-        'CHAD Chat',
+        'CHAD Message',
         description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
@@ -256,7 +256,7 @@ class _FamilyChatAppState extends State<FamilyChatApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: navigatorKey,
-      title: 'CHAD',
+      title: 'CHAD Message',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -546,6 +546,15 @@ class ChadLogo extends StatelessWidget {
         _build3DLetter('H'),
         _buildALetter(),
         _build3DLetter('D'),
+        const SizedBox(width: 8),
+        Text(
+          'Message',
+          style: TextStyle(
+            color: Colors.white70,
+            fontSize: fontSize * 0.8,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
       ],
     );
   }
@@ -767,7 +776,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     const AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
       'chad_chat_notifications_v2',
-      'CHAD Chat',
+      'CHAD Message',
       channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       priority: Priority.high,
@@ -2476,7 +2485,7 @@ Future<void> initializeBackgroundService() async {
       autoStartOnBoot: false, // Wichtig für Android 14+, sonst crasht der Watchdog
       isForegroundMode: true,
       notificationChannelId: 'chad_chat_notifications_v2',
-      initialNotificationTitle: 'CHAD Chat aktiv',
+      initialNotificationTitle: 'CHAD Message aktiv',
       initialNotificationContent: 'Läuft im Hintergrund...',
       foregroundServiceTypes: [AndroidForegroundType.remoteMessaging],
     ),
@@ -2548,7 +2557,7 @@ void onStart(ServiceInstance service) async {
         const AndroidNotificationDetails androidPlatformChannelSpecifics =
             AndroidNotificationDetails(
           'chad_chat_notifications_v2',
-          'CHAD Chat',
+          'CHAD Message',
           importance: Importance.max,
           priority: Priority.high,
           playSound: true,
@@ -2557,7 +2566,7 @@ void onStart(ServiceInstance service) async {
         
         await bgNotifications.show(
           DateTime.now().millisecondsSinceEpoch ~/ 1000,
-          'CHAD: $roomName ($sender)',
+          'CHAD Message: $roomName ($sender)',
           content,
           const NotificationDetails(android: androidPlatformChannelSpecifics),
           payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
