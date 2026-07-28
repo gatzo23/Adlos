@@ -257,7 +257,7 @@ Future<void> markHandshakeProcessed(String messageId) async {
   }
 }
 
-Future<void> sendContactHandshake(String targetContactId, String targetHomeServer) async {
+Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer) async {
   final roomId = EncryptionHelper.deriveRoomId(myContactId, targetContactId);
   
   // Generate random key for E2EE
@@ -280,8 +280,10 @@ Future<void> sendContactHandshake(String targetContactId, String targetHomeServe
       'type': 'handshake',
       'sender': myUsername,
     });
+    return true;
   } catch (e) {
     debugPrint("Handshake-Fehler auf Server $targetHomeServer: $e");
+    return false;
   }
 }
 
@@ -1365,17 +1367,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               final targetName = parsed['name']?.toString() ?? '';
                               final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
                               if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                                final added = await addContact(targetId, targetName, serverUrl);
-                                await sendContactHandshake(targetId, targetHomeServer);
+                                final added = await addContact(targetId, targetName, targetHomeServer);
+                                final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
                                 _initPocketBaseConnection();
                                 if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(added 
-                                        ? '$targetName zum Telefonbuch hinzugefügt!' 
-                                        : 'Verbindung mit $targetName aktualisiert!'),
-                                    ),
-                                  );
+                                  if (handshakeSuccess) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(added 
+                                          ? '$targetName zum Telefonbuch hinzugefügt!' 
+                                          : 'Verbindung mit $targetName aktualisiert!'),
+                                      ),
+                                    );
+                                  } else {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        backgroundColor: Colors.redAccent,
+                                        content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                                      ),
+                                    );
+                                  }
                                 }
                               }
                             }
@@ -1440,18 +1451,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 return;
               }
 
-              final added = await addContact(targetId, targetName, serverUrl);
-              await sendContactHandshake(targetId, targetHomeServer);
+              final added = await addContact(targetId, targetName, targetHomeServer);
+              final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
               _initPocketBaseConnection();
               Navigator.pop(dialogContext);
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(added 
-                      ? '$targetName zum Telefonbuch hinzugefügt!' 
-                      : 'Verbindung mit $targetName aktualisiert!'),
-                  ),
-                );
+                if (handshakeSuccess) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(added 
+                        ? '$targetName zum Telefonbuch hinzugefügt!' 
+                        : 'Verbindung mit $targetName aktualisiert!'),
+                    ),
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: Colors.redAccent,
+                      content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                    ),
+                  );
+                }
               }
             },
             child: const Text('Hinzufügen'),
