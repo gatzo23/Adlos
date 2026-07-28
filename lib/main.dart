@@ -644,6 +644,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Contact> _contacts = [];
   List<String> _activeChatContactIds = [];
   final Map<String, Future<void> Function()> _activeSubscriptions = {};
+  StreamSubscription? _roomStreamSubscription;
 
   Future<void> _loadContactsAndChats() async {
     final list = await getContacts();
@@ -709,6 +710,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _roomStreamSubscription?.cancel();
     _closePocketBaseConnection();
     super.dispose();
   }
@@ -723,13 +725,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _initPocketBaseConnection() async {
     await _loadContactsAndChats();
-    _closePocketBaseConnection();
+    await _closePocketBaseConnection();
 
     try {
-      _startGlobalMessageListener();
+      await _startGlobalMessageListener();
       
-      // Listen to room stream to force reload contact lists when handshake updates SharedPreferences
-      globalRoomStream.stream.listen((_) {
+      await _roomStreamSubscription?.cancel();
+      _roomStreamSubscription = globalRoomStream.stream.listen((_) {
         _loadContactsAndChats();
       });
     } catch (e) {
@@ -737,31 +739,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _closePocketBaseConnection() async {
-    for (final url in _activeSubscriptions.keys) {
+  Future<void> _closePocketBaseConnection() async {
+    final unsubs = List<Future<void> Function()>.from(_activeSubscriptions.values);
+    _activeSubscriptions.clear();
+    for (final unsub in unsubs) {
       try {
-        final unsub = _activeSubscriptions[url];
-        if (unsub != null) {
-          await unsub();
-        }
+        await unsub();
       } catch (e) {
-        debugPrint("Error unsubscribing from $url: $e");
+        debugPrint("Error unsubscribing: $e");
       }
     }
-    _activeSubscriptions.clear();
   }
 
   void _loadRooms() async {
     _loadContactsAndChats();
   }
 
-  void _startGlobalMessageListener() async {
-    
+  Future<void> _startGlobalMessageListener() async {
     // Unsubscribe from any active ones first
-    for (final unsub in _activeSubscriptions.values) {
-      try { await unsub(); } catch (_) {}
-    }
-    _activeSubscriptions.clear();
+    await _closePocketBaseConnection();
 
     // Collect all unique server URLs
     final Set<String> uniqueServers = { serverUrl }; // our home server
@@ -806,8 +802,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       await prefs.setStringList('active_chats', activeIds);
                     }
 
-                    _loadContactsAndChats(); // Reload our contacts list immediately!
-                    _startGlobalMessageListener(); // Reconnect listeners to include the new server!
+                    _initPocketBaseConnection(); // Reconnect listeners to include the new server!
                     globalRoomStream.add(e.record!); // Signals other parts to reload
                   }
                 }
