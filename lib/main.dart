@@ -722,7 +722,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           globalMessageStream.add(e.record!);
 
           if (sender == myUsername) return;
-          
+
+          // Check if this is a handshake message!
+          final msgType = e.record!.getStringValue('type');
+          if (msgType == 'handshake') {
+            try {
+              final payloadText = e.record!.getStringValue('text');
+              final payload = jsonDecode(payloadText);
+              if (payload['type'] == 'handshake') {
+                final senderId = payload['sender_id']?.toString() ?? '';
+                final senderName = payload['sender_name']?.toString() ?? '';
+                final roomKey = payload['room_key']?.toString() ?? '';
+                if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+                  await addContact(senderId, senderName);
+                  await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
+                  
+                  // Add to active chats list so it shows up in Chats tab!
+                  final prefs = await SharedPreferences.getInstance();
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(senderId)) {
+                    activeIds.add(senderId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+
+                  _loadContactsAndChats(); // Reload our contacts list immediately!
+                  globalRoomStream.add(e.record!); // Signals other parts to reload
+                }
+              }
+            } catch (err) {
+              debugPrint("Error parsing handshake message: $err");
+            }
+            return;
+          }
+
           // Check if this room belongs to one of our contacts
           final matchedContact = _contacts.firstWhere(
             (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId,
@@ -2060,6 +2092,26 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               itemBuilder: (context, index) {
                 final message = messages[index];
                 final type = message.getStringValue('type');
+                
+                if (type == 'handshake') {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12.0),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.lock, size: 14, color: Colors.white30),
+                          SizedBox(width: 6),
+                          Text(
+                            'Sicherer Chat gestartet',
+                            style: TextStyle(color: Colors.white30, fontSize: 13, fontStyle: FontStyle.italic),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
                 String text = message.getStringValue('text');
                 if (_roomKey != null && text.isNotEmpty) {
                   text = EncryptionHelper.decryptText(text, _roomKey!);
@@ -2535,12 +2587,66 @@ void onStart(ServiceInstance service) async {
 
       try {
         final roomId = e.record!.getStringValue('room');
-        final room = await bgPb.collection('rooms').getOne(roomId);
-        final roomName = room.getStringValue('name');
-
         final type = e.record!.getStringValue('type');
+
+        // Check if this is a handshake message!
+        if (type == 'handshake') {
+          try {
+            final payloadText = e.record!.getStringValue('text');
+            final payload = jsonDecode(payloadText);
+            if (payload['type'] == 'handshake') {
+              final senderId = payload['sender_id']?.toString() ?? '';
+              final senderName = payload['sender_name']?.toString() ?? '';
+              final roomKey = payload['room_key']?.toString() ?? '';
+              if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+                final prefs = await SharedPreferences.getInstance();
+                
+                // Add contact
+                final contactsJson = prefs.getString('contacts') ?? '[]';
+                final List<dynamic> decoded = jsonDecode(contactsJson);
+                if (!decoded.any((c) => c['id'] == senderId)) {
+                  decoded.add({'id': senderId, 'name': senderName});
+                  await prefs.setString('contacts', jsonEncode(decoded));
+                }
+
+                // Save room key
+                await prefs.setString('room_key_$roomId', roomKey);
+
+                // Add to active chats
+                final activeIds = prefs.getStringList('active_chats') ?? [];
+                if (!activeIds.contains(senderId)) {
+                  activeIds.add(senderId);
+                  await prefs.setStringList('active_chats', activeIds);
+                }
+
+                service.invoke('room_updated', {'roomId': roomId});
+              }
+            }
+          } catch (_) {}
+          return; // Do not show push notification for E2EE handshake setup messages
+        }
+
+        // Determine room/chat name dynamically
+        String roomName = 'Chat';
+        try {
+          final room = await bgPb.collection('rooms').getOne(roomId);
+          roomName = room.getStringValue('name');
+        } catch (_) {
+          // If room lookup fails, it's a direct E2EE chat
+          final prefs = await SharedPreferences.getInstance();
+          final contactsJson = prefs.getString('contacts') ?? '[]';
+          final List<dynamic> decoded = jsonDecode(contactsJson);
+          final matched = decoded.firstWhere((c) => c['id'] == sender, orElse: () => null);
+          if (matched != null) {
+            roomName = matched['name'] ?? sender;
+          } else {
+            roomName = sender;
+          }
+        }
+
+        final typeVal = e.record!.getStringValue('type');
         String content = 'Neue Nachricht';
-        if (type == 'text' || type == 'link') {
+        if (typeVal == 'text' || typeVal == 'link') {
           final rawText = e.record!.getStringValue('text');
           final prefs = await SharedPreferences.getInstance();
           final roomKey = prefs.getString('room_key_$roomId');
@@ -2550,9 +2656,9 @@ void onStart(ServiceInstance service) async {
             content = rawText;
           }
         }
-        if (type == 'image') content = '📷 Foto';
-        if (type == 'video') content = '🎥 Video';
-        if (type == 'audio') content = '🎤 Sprachnachricht';
+        if (typeVal == 'image') content = '📷 Foto';
+        if (typeVal == 'video') content = '🎥 Video';
+        if (typeVal == 'audio') content = '🎤 Sprachnachricht';
 
         const AndroidNotificationDetails androidPlatformChannelSpecifics =
             AndroidNotificationDetails(
