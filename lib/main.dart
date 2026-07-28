@@ -645,7 +645,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<String> _activeChatContactIds = [];
   final Map<String, Future<void> Function()> _activeSubscriptions = {};
 
-  void _loadContactsAndChats() async {
+  Future<void> _loadContactsAndChats() async {
     final list = await getContacts();
     final prefs = await SharedPreferences.getInstance();
     final activeIds = prefs.getStringList('active_chats') ?? [];
@@ -702,7 +702,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _loadContactsAndChats();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
   }
@@ -723,7 +722,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _initPocketBaseConnection() async {
-    _loadContactsAndChats();
+    await _loadContactsAndChats();
     _closePocketBaseConnection();
 
     try {
@@ -1233,7 +1232,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               if (targetId.isNotEmpty && targetName.isNotEmpty) {
                                 final added = await addContact(targetId, targetName, serverUrl);
                                 await sendContactHandshake(targetId, targetHomeServer);
-                                _loadContactsAndChats();
+                                _initPocketBaseConnection();
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
@@ -1308,7 +1307,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
               final added = await addContact(targetId, targetName, serverUrl);
               await sendContactHandshake(targetId, targetHomeServer);
-              _loadContactsAndChats();
+              _initPocketBaseConnection();
               Navigator.pop(dialogContext);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
