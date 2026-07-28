@@ -36,10 +36,17 @@ void _handleNotificationTap(String payload) async {
     final roomId = data['roomId'];
     final roomName = data['roomName'];
     if (roomId != null && roomName != null) {
+      final list = await getContacts();
+      final contact = list.firstWhere(
+        (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId,
+        orElse: () => Contact(id: '', name: '', serverUrl: ''),
+      );
+      final roomServerUrl = contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl;
+
       navigatorKey.currentState?.push(
         MaterialPageRoute(
             builder: (context) =>
-                ChatRoomScreen(roomId: roomId, roomName: roomName)),
+                ChatRoomScreen(roomId: roomId, roomName: roomName, serverUrl: roomServerUrl)),
       );
     }
   } catch (e) {
@@ -57,6 +64,25 @@ PocketBase pb = PocketBase(
     return IOClient(innerClient);
   },
 );
+
+class PocketBaseManager {
+  static final Map<String, PocketBase> _clients = {};
+
+  static PocketBase getClient(String url) {
+    if (url.isEmpty) return pb;
+    if (!_clients.containsKey(url)) {
+      _clients[url] = PocketBase(
+        url,
+        httpClientFactory: () {
+          final innerClient = HttpClient()
+            ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+          return IOClient(innerClient);
+        },
+      );
+    }
+    return _clients[url]!;
+  }
+}
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
 
@@ -163,19 +189,22 @@ void main() async {
 class Contact {
   final String id;
   final String name;
+  final String serverUrl;
 
-  Contact({required this.id, required this.name});
+  Contact({required this.id, required this.name, required this.serverUrl});
 
   factory Contact.fromJson(Map<String, dynamic> json) {
     return Contact(
       id: json['id'] ?? '',
       name: json['name'] ?? '',
+      serverUrl: json['server_url'] ?? '',
     );
   }
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
+    'server_url': serverUrl,
   };
 }
 
@@ -197,15 +226,23 @@ Future<void> saveContacts(List<Contact> contacts) async {
   await prefs.setString('contacts_list', jsonStr);
 }
 
-Future<bool> addContact(String id, String name) async {
+Future<bool> addContact(String id, String name, String sUrl) async {
   final contacts = await getContacts();
-  if (contacts.any((c) => c.id == id)) return false;
-  contacts.add(Contact(id: id, name: name));
+  final index = contacts.indexWhere((c) => c.id == id);
+  if (index >= 0) {
+    final existing = contacts[index];
+    if (existing.name != name || existing.serverUrl != sUrl) {
+      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl);
+      await saveContacts(contacts);
+    }
+    return false;
+  }
+  contacts.add(Contact(id: id, name: name, serverUrl: sUrl));
   await saveContacts(contacts);
   return true;
 }
 
-Future<void> sendContactHandshake(String targetContactId) async {
+Future<void> sendContactHandshake(String targetContactId, String targetHomeServer) async {
   final roomId = EncryptionHelper.deriveRoomId(myContactId, targetContactId);
   
   // Generate random key for E2EE
@@ -217,17 +254,19 @@ Future<void> sendContactHandshake(String targetContactId) async {
     'sender_id': myContactId,
     'sender_name': myUsername,
     'room_key': generatedKey,
+    'server_url': serverUrl,
   });
   
   try {
-    await pb.collection('messages').create(body: {
+    final targetPb = PocketBaseManager.getClient(targetHomeServer);
+    await targetPb.collection('messages').create(body: {
       'room': roomId,
       'text': handshakePayload,
       'type': 'handshake',
       'sender': myUsername,
     });
   } catch (e) {
-    debugPrint("Handshake-Fehler: $e");
+    debugPrint("Handshake-Fehler auf Server $targetHomeServer: $e");
   }
 }
 
@@ -599,12 +638,12 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<RecordModel> rooms = [];
-  bool _isListeningToGlobalMessages = false;
   Map<String, int> unreadCounts = {};
 
   int _currentIndex = 0;
   List<Contact> _contacts = [];
   List<String> _activeChatContactIds = [];
+  final Map<String, Future<void> Function()> _activeSubscriptions = {};
 
   void _loadContactsAndChats() async {
     final list = await getContacts();
@@ -630,7 +669,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     
     if (mounted) {
       _loadContactsAndChats();
-      _openRoom(derivedRoomId, contact.name);
+      _openRoom(derivedRoomId, contact.name, contact.serverUrl);
     }
   }
 
@@ -642,7 +681,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final lastReadStr = prefs.getString('last_read_$roomId');
       if (lastReadStr != null) {
         try {
-          final result = await pb.collection('messages').getList(
+          final client = PocketBaseManager.getClient(contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl);
+          final result = await client.collection('messages').getList(
             page: 1,
             perPage: 1,
             filter: 'room="$roomId" && created > "$lastReadStr"',
@@ -687,9 +727,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _closePocketBaseConnection();
 
     try {
-      if (!_isListeningToGlobalMessages) {
-        _startGlobalMessageListener();
-      }
+      _startGlobalMessageListener();
       
       // Listen to room stream to force reload contact lists when handshake updates SharedPreferences
       globalRoomStream.stream.listen((_) {
@@ -700,107 +738,131 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _closePocketBaseConnection() {
-    try {
-      pb.collection('messages').unsubscribe('*');
-      _isListeningToGlobalMessages = false;
-    } catch (_) {}
+  void _closePocketBaseConnection() async {
+    for (final url in _activeSubscriptions.keys) {
+      try {
+        final unsub = _activeSubscriptions[url];
+        if (unsub != null) {
+          await unsub();
+        }
+      } catch (e) {
+        debugPrint("Error unsubscribing from $url: $e");
+      }
+    }
+    _activeSubscriptions.clear();
   }
 
   void _loadRooms() async {
     _loadContactsAndChats();
   }
 
-  void _startGlobalMessageListener() {
-    _isListeningToGlobalMessages = true;
-    try {
-      pb.collection('messages').subscribe('*', (e) async {
-        if (e.action == 'create' && e.record != null) {
-          final incomingRoomId = e.record!.getStringValue('room');
-          final sender = e.record!.getStringValue('sender');
+  void _startGlobalMessageListener() async {
+    
+    // Unsubscribe from any active ones first
+    for (final unsub in _activeSubscriptions.values) {
+      try { await unsub(); } catch (_) {}
+    }
+    _activeSubscriptions.clear();
 
-          globalMessageStream.add(e.record!);
+    // Collect all unique server URLs
+    final Set<String> uniqueServers = { serverUrl }; // our home server
+    for (final contact in _contacts) {
+      if (contact.serverUrl.isNotEmpty) {
+        uniqueServers.add(contact.serverUrl);
+      }
+    }
 
-          if (sender == myUsername) return;
+    for (final url in uniqueServers) {
+      try {
+        final client = PocketBaseManager.getClient(url);
+        final unsub = await client.collection('messages').subscribe('*', (e) async {
+          if (e.action == 'create' && e.record != null) {
+            final incomingRoomId = e.record!.getStringValue('room');
+            final sender = e.record!.getStringValue('sender');
 
-          // Check if this is a handshake message!
-          final msgType = e.record!.getStringValue('type');
-          if (msgType == 'handshake') {
-            try {
-              final payloadText = e.record!.getStringValue('text');
-              final payload = jsonDecode(payloadText);
-              if (payload['type'] == 'handshake') {
-                final senderId = payload['sender_id']?.toString() ?? '';
-                final senderName = payload['sender_name']?.toString() ?? '';
-                final roomKey = payload['room_key']?.toString() ?? '';
-                if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
-                  await addContact(senderId, senderName);
-                  await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
-                  
-                  // Add to active chats list so it shows up in Chats tab!
-                  final prefs = await SharedPreferences.getInstance();
-                  final activeIds = prefs.getStringList('active_chats') ?? [];
-                  if (!activeIds.contains(senderId)) {
-                    activeIds.add(senderId);
-                    await prefs.setStringList('active_chats', activeIds);
+            globalMessageStream.add(e.record!);
+
+            if (sender == myUsername) return;
+
+            // Check if this is a handshake message!
+            final msgType = e.record!.getStringValue('type');
+            if (msgType == 'handshake') {
+              try {
+                final payloadText = e.record!.getStringValue('text');
+                final payload = jsonDecode(payloadText);
+                if (payload['type'] == 'handshake') {
+                  final senderId = payload['sender_id']?.toString() ?? '';
+                  final senderName = payload['sender_name']?.toString() ?? '';
+                  final proposedServer = payload['server_url']?.toString() ?? serverUrl;
+                  final roomKey = payload['room_key']?.toString() ?? '';
+                  if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+                    await addContact(senderId, senderName, proposedServer);
+                    await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
+                    
+                    // Add to active chats list so it shows up in Chats tab!
+                    final prefs = await SharedPreferences.getInstance();
+                    final activeIds = prefs.getStringList('active_chats') ?? [];
+                    if (!activeIds.contains(senderId)) {
+                      activeIds.add(senderId);
+                      await prefs.setStringList('active_chats', activeIds);
+                    }
+
+                    _loadContactsAndChats(); // Reload our contacts list immediately!
+                    _startGlobalMessageListener(); // Reconnect listeners to include the new server!
+                    globalRoomStream.add(e.record!); // Signals other parts to reload
                   }
-
-                  _loadContactsAndChats(); // Reload our contacts list immediately!
-                  globalRoomStream.add(e.record!); // Signals other parts to reload
                 }
+              } catch (err) {
+                debugPrint("Error parsing handshake message: $err");
               }
-            } catch (err) {
-              debugPrint("Error parsing handshake message: $err");
-            }
-            return;
-          }
-
-          // Check if this room belongs to one of our contacts
-          final matchedContact = _contacts.firstWhere(
-            (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId,
-            orElse: () => Contact(id: '', name: ''),
-          );
-
-          if (matchedContact.id.isNotEmpty) {
-            if (mounted) {
-              setState(() {
-                unreadCounts[incomingRoomId] = (unreadCounts[incomingRoomId] ?? 0) + 1;
-              });
+              return;
             }
 
-            final type = e.record!.getStringValue('type');
-            String content = 'Neue Nachricht';
+            // Check if this room belongs to one of our contacts
+            final matchedContact = _contacts.firstWhere(
+              (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId,
+              orElse: () => Contact(id: '', name: '', serverUrl: ''),
+            );
 
-            if (type == 'text' || type == 'link') {
-              // Try to decrypt if key is present
-              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-              final encryptedText = e.record!.getStringValue('text');
-              if (key != null) {
-                content = EncryptionHelper.decryptText(encryptedText, key);
-              } else {
-                content = encryptedText;
+            if (matchedContact.id.isNotEmpty) {
+              if (mounted) {
+                setState(() {
+                  unreadCounts[incomingRoomId] = (unreadCounts[incomingRoomId] ?? 0) + 1;
+                });
               }
-            } else if (type == 'image') {
-              content = '📷 Foto';
-            } else if (type == 'video') {
-              content = '🎥 Video';
-            } else if (type == 'audio') {
-              content = '🎤 Sprachnachricht';
-            }
 
-            // Notification
-            final isAndroid = !kIsWeb && Platform.isAndroid;
-            if (isAndroid) {
-              _showLocalNotification(incomingRoomId, matchedContact.name, content);
+              final type = e.record!.getStringValue('type');
+              String content = 'Neue Nachricht';
+
+              if (type == 'text' || type == 'link') {
+                // Try to decrypt if key is present
+                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+                final encryptedText = e.record!.getStringValue('text');
+                if (key != null) {
+                  content = EncryptionHelper.decryptText(encryptedText, key);
+                } else {
+                  content = encryptedText;
+                }
+              } else if (type == 'image') {
+                content = '📷 Foto';
+              } else if (type == 'video') {
+                content = '🎥 Video';
+              } else if (type == 'audio') {
+                content = '🎤 Sprachnachricht';
+              }
+
+              // Notification
+              final isAndroid = !kIsWeb && Platform.isAndroid;
+              if (isAndroid) {
+                _showLocalNotification(incomingRoomId, matchedContact.name, content);
+              }
             }
           }
-        }
-      }).catchError((e) {
-        debugPrint("Messages subscription error: $e");
-        return () async {};
-      });
-    } catch (e) {
-      debugPrint("Global listener setup error: $e");
+        });
+        _activeSubscriptions[url] = unsub;
+      } catch (e) {
+        debugPrint("Global listener setup error on server $url: $e");
+      }
     }
   }
 
@@ -829,7 +891,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _openRoom(String roomId, String roomName) async {
+  void _openRoom(String roomId, String roomName, String chatServerUrl) async {
     if (mounted) {
       setState(() {
         unreadCounts[roomId] = 0;
@@ -839,7 +901,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) {
       await Navigator.push(
         context,
-        MaterialPageRoute(builder: (context) => ChatRoomScreen(roomId: roomId, roomName: roomName)),
+        MaterialPageRoute(
+          builder: (context) => ChatRoomScreen(
+            roomId: roomId,
+            roomName: roomName,
+            serverUrl: chatServerUrl,
+          ),
+        ),
       );
       _loadRooms();
     }
@@ -1081,6 +1149,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       'action': 'chad_contact',
       'id': myContactId,
       'name': myUsername,
+      'home_server': serverUrl,
     });
 
     showDialog(
@@ -1134,80 +1203,89 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showAddContactDialog() {
     final TextEditingController idController = TextEditingController();
     final TextEditingController nameController = TextEditingController();
+    final TextEditingController serverController = TextEditingController(text: serverUrl);
 
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Kontakt hinzufügen'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            FilledButton.icon(
-              icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('QR-Code scannen'),
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => QRScannerScreen(
-                      onScanSuccess: (scannedData) async {
-                        try {
-                          final parsed = jsonDecode(scannedData);
-                          if (parsed['action'] == 'chad_contact') {
-                            final targetId = parsed['id']?.toString() ?? '';
-                            final targetName = parsed['name']?.toString() ?? '';
-                            if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                              final added = await addContact(targetId, targetName);
-                              await sendContactHandshake(targetId);
-                              _loadContactsAndChats();
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(added 
-                                      ? '$targetName zum Telefonbuch hinzugefügt!' 
-                                      : 'Verbindung mit $targetName aktualisiert!'),
-                                  ),
-                                );
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FilledButton.icon(
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('QR-Code scannen'),
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => QRScannerScreen(
+                        onScanSuccess: (scannedData) async {
+                          try {
+                            final parsed = jsonDecode(scannedData);
+                            if (parsed['action'] == 'chad_contact') {
+                              final targetId = parsed['id']?.toString() ?? '';
+                              final targetName = parsed['name']?.toString() ?? '';
+                              final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                              if (targetId.isNotEmpty && targetName.isNotEmpty) {
+                                final added = await addContact(targetId, targetName, serverUrl);
+                                await sendContactHandshake(targetId, targetHomeServer);
+                                _loadContactsAndChats();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(added 
+                                        ? '$targetName zum Telefonbuch hinzugefügt!' 
+                                        : 'Verbindung mit $targetName aktualisiert!'),
+                                    ),
+                                  );
+                                }
                               }
                             }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Ungültiger Kontakt-QR-Code!')),
+                              );
+                            }
                           }
-                        } catch (e) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Ungültiger Kontakt-QR-Code!')),
-                            );
-                          }
-                        }
-                      },
+                        },
+                      ),
                     ),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const Row(
+                children: [
+                  Expanded(child: Divider()),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('ODER MANUELL', style: TextStyle(color: Colors.white30, fontSize: 11, fontWeight: FontWeight.bold)),
                   ),
-                );
-              },
-            ),
-            const SizedBox(height: 16),
-            const Row(
-              children: [
-                Expanded(child: Divider()),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8),
-                  child: Text('ODER MANUELL', style: TextStyle(color: Colors.white30, fontSize: 11, fontWeight: FontWeight.bold)),
-                ),
-                Expanded(child: Divider()),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: idController,
-              decoration: const InputDecoration(labelText: 'Kontakt-Code (15-stellig)', border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(labelText: 'Anzeigename', border: OutlineInputBorder()),
-            ),
-          ],
+                  Expanded(child: Divider()),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: idController,
+                decoration: const InputDecoration(labelText: 'Kontakt-Code (15-stellig)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameController,
+                decoration: const InputDecoration(labelText: 'Anzeigename', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: serverController,
+                decoration: const InputDecoration(labelText: 'Heim-Server des Kontakts', border: OutlineInputBorder()),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -1218,6 +1296,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onPressed: () async {
               final targetId = idController.text.trim();
               final targetName = nameController.text.trim();
+              final targetHomeServer = serverController.text.trim().isEmpty ? serverUrl : serverController.text.trim();
               if (targetId.isEmpty || targetName.isEmpty) return;
               
               if (targetId.length != 15) {
@@ -1227,17 +1306,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 return;
               }
 
-              final added = await addContact(targetId, targetName);
-              await sendContactHandshake(targetId);
+              final added = await addContact(targetId, targetName, serverUrl);
+              await sendContactHandshake(targetId, targetHomeServer);
               _loadContactsAndChats();
               Navigator.pop(dialogContext);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(added 
-                    ? '$targetName zum Telefonbuch hinzugefügt!' 
-                    : 'Verbindung mit $targetName aktualisiert!'),
-                ),
-              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(added 
+                      ? '$targetName zum Telefonbuch hinzugefügt!' 
+                      : 'Verbindung mit $targetName aktualisiert!'),
+                  ),
+                );
+              }
             },
             child: const Text('Hinzufügen'),
           ),
@@ -1296,7 +1377,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const Icon(Icons.arrow_forward_ios, size: 16),
               ],
             ),
-            onTap: () => _openRoom(derivedRoomId, contact.name),
+            onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl),
           ),
         );
       },
@@ -1415,18 +1496,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
-// --- CHATRAUM SCREEN ---
 class ChatRoomScreen extends StatefulWidget {
   final String roomId;
   final String roomName;
+  final String serverUrl;
 
-  const ChatRoomScreen({super.key, required this.roomId, required this.roomName});
+  const ChatRoomScreen({
+    super.key,
+    required this.roomId,
+    required this.roomName,
+    required this.serverUrl,
+  });
 
   @override
   State<ChatRoomScreen> createState() => _ChatRoomScreenState();
 }
 
 class _ChatRoomScreenState extends State<ChatRoomScreen> {
+  PocketBase get _pb => PocketBaseManager.getClient(widget.serverUrl);
+
   List<RecordModel> messages = [];
   final _messageController = TextEditingController();
   RecordModel? _roomRecord;
@@ -1458,7 +1546,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   void _loadRoomDetails() async {
     try {
-      final record = await pb.collection('rooms').getOne(widget.roomId);
+      final record = await _pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
     } catch (e) {
       debugPrint("Fehler beim Laden des Raums: $e");
@@ -1512,7 +1600,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   void _loadMessages() async {
     try {
-      final result = await pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
+      final result = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
       if (mounted) {
         setState(() { messages = result.items; });
       }
@@ -1539,7 +1627,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       textToSend = EncryptionHelper.encryptText(text, _roomKey!);
     }
 
-    final newRecord = await pb.collection('messages').create(body: {
+    final newRecord = await _pb.collection('messages').create(body: {
       'room': widget.roomId,
       'text': textToSend,
       'type': isLink ? 'link' : 'text',
@@ -1564,7 +1652,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         contentType: MediaType('audio', 'wav'),
       );
       
-      final newRecord = await pb.collection('messages').create(
+      final newRecord = await _pb.collection('messages').create(
         body: {
           'room': widget.roomId,
           'type': 'audio',
@@ -1596,7 +1684,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
     final multipartFile = await http.MultipartFile.fromPath('file', file.path);
 
-    await pb.collection('messages').create(
+    await _pb.collection('messages').create(
       body: {
         'room': widget.roomId,
         'type': isVideo ? 'video' : 'image',
@@ -1833,7 +1921,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     if (file != null) {
                       try {
                         final multipartFile = await http.MultipartFile.fromPath('icon', file.path);
-                        await pb.collection('rooms').update(widget.roomId, files: [multipartFile]);
+                        await _pb.collection('rooms').update(widget.roomId, files: [multipartFile]);
                         if (mounted) Navigator.pop(context);
                       } catch (e) {
                         debugPrint('Fehler beim Hochladen des Icons: $e');
@@ -1888,7 +1976,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
                     if (confirm == true) {
                       try {
-                        await pb.collection('rooms').delete(widget.roomId);
+                        await _pb.collection('rooms').delete(widget.roomId);
                         final prefs = await SharedPreferences.getInstance();
                         List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
                         mySavedRoomIds.remove(widget.roomId);
@@ -2059,7 +2147,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 padding: const EdgeInsets.only(right: 12.0),
                 child: CircleAvatar(
                   radius: 16,
-                  backgroundImage: NetworkImage(pb.files.getUrl(_roomRecord!, _roomRecord!.getStringValue('icon')).toString()),
+                  backgroundImage: NetworkImage(_pb.files.getUrl(_roomRecord!, _roomRecord!.getStringValue('icon')).toString()),
                 ),
               )
             else
@@ -2123,7 +2211,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
                 String fileUrl = message.getStringValue('file').isEmpty 
                     ? '' 
-                    : pb.files.getUrl(message, message.getStringValue('file')).toString();
+                    : _pb.files.getUrl(message, message.getStringValue('file')).toString();
 
                 Widget messageWidget;
 
@@ -2556,125 +2644,153 @@ void onStart(ServiceInstance service) async {
 
   final prefs = await SharedPreferences.getInstance();
   final bgServerUrl = prefs.getString('server_url') ?? 'https://beetec.org';
-
-  // FIX 3: SSL-Bypass auch im Hintergrund-Isolate
-  final bgPb = PocketBase(
-    bgServerUrl,
-    httpClientFactory: () {
-      final innerClient = HttpClient()
-        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-      return IOClient(innerClient);
-    },
-  );
-
   final bgUsername = prefs.getString('username') ?? "";
 
-  service.on('stopService').listen((event) {
-    service.stopSelf();
-  });
-  
-  bgPb.collection('messages').subscribe('*', (e) async {
-    if (e.action == 'create' && e.record != null) {
-      final sender = e.record!.getStringValue('sender');
-      
-      if (sender == bgUsername) return;
-
-      try {
-        final roomId = e.record!.getStringValue('room');
-        final type = e.record!.getStringValue('type');
-
-        // Check if this is a handshake message!
-        if (type == 'handshake') {
-          try {
-            final payloadText = e.record!.getStringValue('text');
-            final payload = jsonDecode(payloadText);
-            if (payload['type'] == 'handshake') {
-              final senderId = payload['sender_id']?.toString() ?? '';
-              final senderName = payload['sender_name']?.toString() ?? '';
-              final roomKey = payload['room_key']?.toString() ?? '';
-              if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
-                final prefs = await SharedPreferences.getInstance();
-                
-                // Add contact
-                final contactsJson = prefs.getString('contacts') ?? '[]';
-                final List<dynamic> decoded = jsonDecode(contactsJson);
-                if (!decoded.any((c) => c['id'] == senderId)) {
-                  decoded.add({'id': senderId, 'name': senderName});
-                  await prefs.setString('contacts', jsonEncode(decoded));
-                }
-
-                // Save room key
-                await prefs.setString('room_key_$roomId', roomKey);
-
-                // Add to active chats
-                final activeIds = prefs.getStringList('active_chats') ?? [];
-                if (!activeIds.contains(senderId)) {
-                  activeIds.add(senderId);
-                  await prefs.setStringList('active_chats', activeIds);
-                }
-
-                service.invoke('room_updated', {'roomId': roomId});
-              }
-            }
-          } catch (_) {}
-          return; // Do not show push notification for E2EE handshake setup messages
-        }
-
-        // Determine room/chat name dynamically
-        String roomName = 'Chat';
-        try {
-          final room = await bgPb.collection('rooms').getOne(roomId);
-          roomName = room.getStringValue('name');
-        } catch (_) {
-          // If room lookup fails, it's a direct E2EE chat
-          final prefs = await SharedPreferences.getInstance();
-          final contactsJson = prefs.getString('contacts') ?? '[]';
-          final List<dynamic> decoded = jsonDecode(contactsJson);
-          final matched = decoded.firstWhere((c) => c['id'] == sender, orElse: () => null);
-          if (matched != null) {
-            roomName = matched['name'] ?? sender;
-          } else {
-            roomName = sender;
-          }
-        }
-
-        final typeVal = e.record!.getStringValue('type');
-        String content = 'Neue Nachricht';
-        if (typeVal == 'text' || typeVal == 'link') {
-          final rawText = e.record!.getStringValue('text');
-          final prefs = await SharedPreferences.getInstance();
-          final roomKey = prefs.getString('room_key_$roomId');
-          if (roomKey != null && rawText.isNotEmpty) {
-            content = EncryptionHelper.decryptText(rawText, roomKey);
-          } else {
-            content = rawText;
-          }
-        }
-        if (typeVal == 'image') content = '📷 Foto';
-        if (typeVal == 'video') content = '🎥 Video';
-        if (typeVal == 'audio') content = '🎤 Sprachnachricht';
-
-        const AndroidNotificationDetails androidPlatformChannelSpecifics =
-            AndroidNotificationDetails(
-          'chad_chat_notifications_v2',
-          'CHAD Message',
-          importance: Importance.max,
-          priority: Priority.high,
-          playSound: true,
-          enableVibration: true,
-        );
-        
-        await bgNotifications.show(
-          DateTime.now().millisecondsSinceEpoch ~/ 1000,
-          'CHAD Message: $roomName ($sender)',
-          content,
-          const NotificationDetails(android: androidPlatformChannelSpecifics),
-          payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
-        );
-      } catch (err) {
-        debugPrint("Fehler im Hintergrund-Listener: $err");
+  final Set<String> bgUniqueServers = { bgServerUrl };
+  try {
+    final contactsJson = prefs.getString('contacts_list') ?? '[]';
+    final List<dynamic> decoded = jsonDecode(contactsJson);
+    for (final c in decoded) {
+      final sUrl = c['server_url']?.toString() ?? '';
+      if (sUrl.isNotEmpty) {
+        bgUniqueServers.add(sUrl);
       }
     }
+  } catch (_) {}
+
+  final Map<String, Future<void> Function()> bgSubscriptions = {};
+
+  void setupBgListener(String url) async {
+    try {
+      final client = PocketBaseManager.getClient(url);
+      final unsub = await client.collection('messages').subscribe('*', (e) async {
+        if (e.action == 'create' && e.record != null) {
+          final sender = e.record!.getStringValue('sender');
+          if (sender == bgUsername) return;
+
+          try {
+            final roomId = e.record!.getStringValue('room');
+            final type = e.record!.getStringValue('type');
+
+            if (type == 'handshake') {
+              try {
+                final payloadText = e.record!.getStringValue('text');
+                final payload = jsonDecode(payloadText);
+                if (payload['type'] == 'handshake') {
+                  final senderId = payload['sender_id']?.toString() ?? '';
+                  final senderName = payload['sender_name']?.toString() ?? '';
+                  final proposedServer = payload['server_url']?.toString() ?? bgServerUrl;
+                  final roomKey = payload['room_key']?.toString() ?? '';
+                  if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+                    final prefs = await SharedPreferences.getInstance();
+                    
+                    final contactsJson = prefs.getString('contacts_list') ?? '[]';
+                    final List<dynamic> decoded = jsonDecode(contactsJson);
+                    final existingIndex = decoded.indexWhere((c) => c['id'] == senderId);
+                    if (existingIndex >= 0) {
+                      decoded[existingIndex] = {
+                        'id': senderId,
+                        'name': senderName,
+                        'server_url': proposedServer,
+                      };
+                    } else {
+                      decoded.add({
+                        'id': senderId,
+                        'name': senderName,
+                        'server_url': proposedServer,
+                      });
+                    }
+                    await prefs.setString('contacts_list', jsonEncode(decoded));
+
+                    await prefs.setString('room_key_$roomId', roomKey);
+
+                    final activeIds = prefs.getStringList('active_chats') ?? [];
+                    if (!activeIds.contains(senderId)) {
+                      activeIds.add(senderId);
+                      await prefs.setStringList('active_chats', activeIds);
+                    }
+
+                    service.invoke('room_updated', {'roomId': roomId});
+                    
+                    if (!bgSubscriptions.containsKey(proposedServer)) {
+                      setupBgListener(proposedServer);
+                    }
+                  }
+                }
+              } catch (_) {}
+              return;
+            }
+
+            String roomName = 'Chat';
+            try {
+              final room = await client.collection('rooms').getOne(roomId);
+              roomName = room.getStringValue('name');
+            } catch (_) {
+              final prefs = await SharedPreferences.getInstance();
+              final contactsJson = prefs.getString('contacts_list') ?? '[]';
+              final List<dynamic> decoded = jsonDecode(contactsJson);
+              final matched = decoded.firstWhere((c) => c['id'] == sender, orElse: () => null);
+              if (matched != null) {
+                roomName = matched['name'] ?? sender;
+              } else {
+                roomName = sender;
+              }
+            }
+
+            final typeVal = e.record!.getStringValue('type');
+            String content = 'Neue Nachricht';
+            if (typeVal == 'text' || typeVal == 'link') {
+              final rawText = e.record!.getStringValue('text');
+              final prefs = await SharedPreferences.getInstance();
+              final roomKey = prefs.getString('room_key_$roomId');
+              if (roomKey != null && rawText.isNotEmpty) {
+                content = EncryptionHelper.decryptText(rawText, roomKey);
+              } else {
+                content = rawText;
+              }
+            }
+            if (typeVal == 'image') content = '📷 Foto';
+            if (typeVal == 'video') content = '🎥 Video';
+            if (typeVal == 'audio') content = '🎤 Sprachnachricht';
+
+            const AndroidNotificationDetails androidPlatformChannelSpecifics =
+                AndroidNotificationDetails(
+              'chad_chat_notifications_v2',
+              'CHAD Message',
+              importance: Importance.max,
+              priority: Priority.high,
+              playSound: true,
+              enableVibration: true,
+            );
+            
+            await bgNotifications.show(
+              DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              'CHAD Message: $roomName ($sender)',
+              content,
+              const NotificationDetails(android: androidPlatformChannelSpecifics),
+              payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
+            );
+          } catch (err) {
+            debugPrint("Fehler im Hintergrund-Listener: $err");
+          }
+        }
+      });
+      bgSubscriptions[url] = unsub;
+    } catch (e) {
+      debugPrint("Fehler beim Abonnieren von $url im Hintergrund: $e");
+    }
+  }
+
+  for (final url in bgUniqueServers) {
+    setupBgListener(url);
+  }
+
+  service.on('stopService').listen((event) async {
+    for (final unsub in bgSubscriptions.values) {
+      try { await unsub(); } catch (_) {}
+    }
+    bgSubscriptions.clear();
+    service.stopSelf();
   });
 }
 
