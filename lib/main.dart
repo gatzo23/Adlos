@@ -1160,20 +1160,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             final targetName = parsed['name']?.toString() ?? '';
                             if (targetId.isNotEmpty && targetName.isNotEmpty) {
                               final added = await addContact(targetId, targetName);
-                              if (added) {
-                                await sendContactHandshake(targetId);
-                                _loadContactsAndChats();
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('$targetName zum Telefonbuch hinzugefügt!')),
-                                  );
-                                }
-                              } else {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Kontakt existiert bereits!')),
-                                  );
-                                }
+                              await sendContactHandshake(targetId);
+                              _loadContactsAndChats();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(added 
+                                      ? '$targetName zum Telefonbuch hinzugefügt!' 
+                                      : 'Verbindung mit $targetName aktualisiert!'),
+                                  ),
+                                );
                               }
                             }
                           }
@@ -1232,18 +1228,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
 
               final added = await addContact(targetId, targetName);
-              if (added) {
-                await sendContactHandshake(targetId);
-                _loadContactsAndChats();
-                Navigator.pop(dialogContext);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('$targetName zum Telefonbuch hinzugefügt!')),
-                );
-              } else {
-                ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  const SnackBar(content: Text('Kontakt existiert bereits!')),
-                );
-              }
+              await sendContactHandshake(targetId);
+              _loadContactsAndChats();
+              Navigator.pop(dialogContext);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(added 
+                    ? '$targetName zum Telefonbuch hinzugefügt!' 
+                    : 'Verbindung mit $targetName aktualisiert!'),
+                ),
+              );
             },
             child: const Text('Hinzufügen'),
           ),
