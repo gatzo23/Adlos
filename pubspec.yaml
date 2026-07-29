@@ -26,6 +26,7 @@ dependencies:
   audioplayers: ^6.7.1
   crypto: ^3.0.7
   intl: ^0.20.2              # Datums-Formatierung
+  mobile_scanner: ^7.4.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'encryption_helper.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:http/http.dart' as http;
@@ -190,14 +191,21 @@ class Contact {
   final String id;
   final String name;
   final String serverUrl;
+  final bool isGroup;
 
-  Contact({required this.id, required this.name, required this.serverUrl});
+  Contact({
+    required this.id,
+    required this.name,
+    required this.serverUrl,
+    this.isGroup = false,
+  });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
     return Contact(
       id: json['id'] ?? '',
       name: json['name'] ?? '',
       serverUrl: json['server_url'] ?? '',
+      isGroup: json['is_group'] ?? false,
     );
   }
 
@@ -205,6 +213,7 @@ class Contact {
     'id': id,
     'name': name,
     'server_url': serverUrl,
+    'is_group': isGroup,
   };
 }
 
@@ -226,18 +235,18 @@ Future<void> saveContacts(List<Contact> contacts) async {
   await prefs.setString('contacts_list', jsonStr);
 }
 
-Future<bool> addContact(String id, String name, String sUrl) async {
+Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false}) async {
   final contacts = await getContacts();
   final index = contacts.indexWhere((c) => c.id == id);
   if (index >= 0) {
     final existing = contacts[index];
-    if (existing.name != name || existing.serverUrl != sUrl) {
-      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl);
+    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup) {
+      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup);
       await saveContacts(contacts);
     }
     return false;
   }
-  contacts.add(Contact(id: id, name: name, serverUrl: sUrl));
+  contacts.add(Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup));
   await saveContacts(contacts);
   return true;
 }
@@ -684,11 +693,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList('active_chats', activeIds);
     }
     
-    final derivedRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+    final derivedRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
     
     if (mounted) {
       _loadContactsAndChats();
-      _openRoom(derivedRoomId, contact.name, contact.serverUrl);
+      _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup);
     }
   }
 
@@ -696,7 +705,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     Map<String, int> newCounts = {};
     for (final contact in _contacts) {
-      final roomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final roomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
       final lastReadStr = prefs.getString('last_read_$roomId');
       if (lastReadStr != null) {
         try {
@@ -792,11 +801,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             
             if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
               if (senderId == myContactId) {
-                // This is our own handshake, mark it as processed and delete it from the server!
+                // This is our own handshake, mark it as processed locally so we skip it,
+                // but do NOT delete it from the server so the recipient can still fetch it!
                 await markHandshakeProcessed(record.id);
-                try {
-                  await client.collection('messages').delete(record.id);
-                } catch (_) {}
                 continue;
               }
 
@@ -956,7 +963,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
             // Check if this room belongs to one of our contacts
             final matchedContact = _contacts.firstWhere(
-              (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId,
+              (c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId),
               orElse: () => Contact(id: '', name: '', serverUrl: ''),
             );
 
@@ -990,7 +997,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               // Notification
               final isAndroid = !kIsWeb && Platform.isAndroid;
               if (isAndroid) {
-                _showLocalNotification(incomingRoomId, matchedContact.name, content);
+                final displayTitle = matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name;
+                _showLocalNotification(incomingRoomId, displayTitle, content);
               }
             }
           }
@@ -1027,7 +1035,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _openRoom(String roomId, String roomName, String chatServerUrl) async {
+  void _openRoom(String roomId, String roomName, String chatServerUrl, {bool isGroup = false}) async {
     if (mounted) {
       setState(() {
         unreadCounts[roomId] = 0;
@@ -1042,6 +1050,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             roomId: roomId,
             roomName: roomName,
             serverUrl: chatServerUrl,
+            isGroup: isGroup,
           ),
         ),
       );
@@ -1172,12 +1181,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final serverUrlVal = prefs.getString('server_url') ?? '';
               
               final List<Contact> contacts = await getContacts();
-              final List<Map<String, String>> contactsJson = contacts.map((c) => {'id': c.id, 'name': c.name}).toList();
+              final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
               final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
               
               final Map<String, String> roomKeys = {};
               for (final c in contacts) {
-                final roomId = EncryptionHelper.deriveRoomId(myContactId, c.id);
+                final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
                 final key = prefs.getString('room_key_$roomId');
                 if (key != null) {
                   roomKeys[roomId] = key;
@@ -1369,6 +1378,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               if (targetId.isNotEmpty && targetName.isNotEmpty) {
                                 final added = await addContact(targetId, targetName, targetHomeServer);
                                 final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
+                                
+                                // Add to active chats list so it shows up in Chats tab!
+                                final prefs = await SharedPreferences.getInstance();
+                                final activeIds = prefs.getStringList('active_chats') ?? [];
+                                if (!activeIds.contains(targetId)) {
+                                  activeIds.add(targetId);
+                                  await prefs.setStringList('active_chats', activeIds);
+                                }
+                                
                                 _initPocketBaseConnection();
                                 if (context.mounted) {
                                   if (handshakeSuccess) {
@@ -1453,6 +1471,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
               final added = await addContact(targetId, targetName, targetHomeServer);
               final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
+              
+              // Add to active chats list so it shows up in Chats tab!
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              if (!activeIds.contains(targetId)) {
+                activeIds.add(targetId);
+                await prefs.setStringList('active_chats', activeIds);
+              }
+              
               _initPocketBaseConnection();
               Navigator.pop(dialogContext);
               if (context.mounted) {
@@ -1481,6 +1508,144 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _openScanner() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => QRScannerScreen(
+          onManualAdd: _showAddContactDialog,
+          onScanSuccess: (scannedData) async {
+            try {
+              final parsed = jsonDecode(scannedData);
+              if (parsed['action'] == 'chad_contact') {
+                final targetId = parsed['id']?.toString() ?? '';
+                final targetName = parsed['name']?.toString() ?? '';
+                final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                if (targetId.isNotEmpty && targetName.isNotEmpty) {
+                  final added = await addContact(targetId, targetName, targetHomeServer);
+                  final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
+                  
+                  // Add to active chats list so it shows up in Chats tab!
+                  final prefs = await SharedPreferences.getInstance();
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(targetId)) {
+                    activeIds.add(targetId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+                  
+                  _initPocketBaseConnection();
+                  if (context.mounted) {
+                    if (handshakeSuccess) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(added 
+                            ? '$targetName zum Telefonbuch hinzugefügt!' 
+                            : 'Verbindung mit $targetName aktualisiert!'),
+                        ),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: Colors.redAccent,
+                          content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                        ),
+                      );
+                    }
+                  }
+                }
+              } else if (parsed['action'] == 'chad_group') {
+                final groupId = parsed['id']?.toString() ?? '';
+                final groupName = parsed['name']?.toString() ?? '';
+                final groupKey = parsed['group_key']?.toString() ?? '';
+                final homeServer = parsed['home_server']?.toString() ?? serverUrl;
+                
+                if (groupId.isNotEmpty && groupName.isNotEmpty && groupKey.isNotEmpty) {
+                  final added = await addContact(groupId, groupName, homeServer, isGroup: true);
+                  await EncryptionHelper.saveRoomKey(groupId, groupKey);
+                  
+                  final prefs = await SharedPreferences.getInstance();
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(groupId)) {
+                    activeIds.add(groupId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+                  
+                  _initPocketBaseConnection();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Gruppe "$groupName" erfolgreich beigetreten!')),
+                    );
+                    _openRoom(groupId, groupName, homeServer);
+                  }
+                }
+              }
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Ungültiger QR-Code!')),
+                );
+              }
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  void _showCreateGroupDialog() {
+    final TextEditingController nameController = TextEditingController();
+    
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Gruppe erstellen'),
+        content: TextField(
+          controller: nameController,
+          decoration: const InputDecoration(
+            labelText: 'Gruppenname',
+            border: OutlineInputBorder(),
+          ),
+          autofocus: true,
+          maxLength: 30,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final groupName = nameController.text.trim();
+              if (groupName.isEmpty) return;
+              
+              final random = Random.secure();
+              const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+              final groupId = 'g_' + List.generate(13, (index) => chars[random.nextInt(chars.length)]).join();
+              
+              final groupKey = EncryptionHelper.generateRandomKey();
+              await EncryptionHelper.saveRoomKey(groupId, groupKey);
+              
+              final added = await addContact(groupId, groupName, serverUrl, isGroup: true);
+              
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              if (!activeIds.contains(groupId)) {
+                activeIds.add(groupId);
+                await prefs.setStringList('active_chats', activeIds);
+              }
+              
+              Navigator.pop(dialogContext);
+              
+              _loadContactsAndChats();
+              _openRoom(groupId, groupName, serverUrl);
+            },
+            child: const Text('Erstellen'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildChatsTab() {
     final activeContacts = _contacts.where((c) => _activeChatContactIds.contains(c.id)).toList();
     final itemCount = activeContacts.length;
@@ -1500,7 +1665,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       itemCount: itemCount,
       itemBuilder: (context, index) {
         final contact = activeContacts[index];
-        final derivedRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+        final derivedRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
@@ -1509,7 +1674,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
               backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-              child: const Icon(Icons.person, color: Colors.white),
+              child: Icon(contact.isGroup ? Icons.group : Icons.person, color: Colors.white),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
             trailing: Row(
@@ -1531,7 +1696,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const Icon(Icons.arrow_forward_ios, size: 16),
               ],
             ),
-            onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl),
+            onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup),
           ),
         );
       },
@@ -1561,11 +1726,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                         leading: CircleAvatar(
-                          backgroundColor: const Color(0xFF4CAF50).withOpacity(0.2),
-                          child: const Icon(Icons.person, color: Color(0xFF4CAF50)),
+                          backgroundColor: contact.isGroup 
+                              ? Colors.orange.withOpacity(0.2) 
+                              : const Color(0xFF4CAF50).withOpacity(0.2),
+                          child: Icon(
+                            contact.isGroup ? Icons.group : Icons.person, 
+                            color: contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)
+                          ),
                         ),
                         title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                        subtitle: Text('ID: ${contact.id}', style: const TextStyle(color: Colors.white30, fontSize: 11)),
+                        subtitle: Text(
+                          contact.isGroup ? 'Gruppen-Chat' : 'ID: ${contact.id}', 
+                          style: const TextStyle(color: Colors.white30, fontSize: 11)
+                        ),
                         trailing: const Icon(Icons.chat, color: Colors.white70),
                         onTap: () => _startChatWithContact(contact),
                       ),
@@ -1575,27 +1748,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         SafeArea(
           child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Row(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _showAddContactDialog,
-                    icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('Hinzufügen'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _openScanner,
+                        icon: const Icon(Icons.qr_code_scanner),
+                        label: const Text('Scannen'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _showMyQRDialog,
+                        icon: const Icon(Icons.qr_code),
+                        label: const Text('Mein Code'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _showMyQRDialog,
-                    icon: const Icon(Icons.qr_code),
-                    label: const Text('Mein Code'),
-                    style: FilledButton.styleFrom(
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _showCreateGroupDialog,
+                    icon: const Icon(Icons.group_add),
+                    label: const Text('Gruppe erstellen'),
+                    style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
@@ -1654,12 +1845,14 @@ class ChatRoomScreen extends StatefulWidget {
   final String roomId;
   final String roomName;
   final String serverUrl;
+  final bool isGroup;
 
   const ChatRoomScreen({
     super.key,
     required this.roomId,
     required this.roomName,
     required this.serverUrl,
+    this.isGroup = false,
   });
 
   @override
@@ -1699,6 +1892,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadRoomDetails() async {
+    if (widget.isGroup) return; // Client-side group has no server room record
     try {
       final record = await _pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
@@ -1999,7 +2193,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _showSettings() {
-    final isContactChat = _roomRecord == null;
+    final isContactChat = _roomRecord == null && !widget.isGroup;
 
     showModalBottomSheet(
       context: context,
@@ -2022,9 +2216,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   future: EncryptionHelper.getRoomKey(widget.roomId),
                   builder: (context, snapshot) {
                     final key = snapshot.data;
-                    final shareText = key != null 
-                        ? 'chad://join?room=${widget.roomId}&key=$key'
-                        : widget.roomId;
+                    final shareText = widget.isGroup
+                        ? jsonEncode({
+                            'action': 'chad_group',
+                            'id': widget.roomId,
+                            'name': widget.roomName,
+                            'group_key': key ?? '',
+                            'home_server': widget.serverUrl,
+                          })
+                        : (key != null ? 'chad://join?room=${widget.roomId}&key=$key' : widget.roomId);
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -2065,7 +2265,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
               const SizedBox(height: 24),
-              if (!isContactChat)
+              if (_roomRecord != null)
                 ListTile(
                   leading: const Icon(Icons.image),
                   title: const Text('Raum-Icon ändern'),
@@ -2092,7 +2292,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   _showPinConfigDialog();
                 },
               ),
-              if (!isContactChat) ...[
+              if (!isContactChat && !widget.isGroup) ...[
                 ListTile(
                   leading: const Icon(Icons.exit_to_app, color: Colors.orange),
                   title: const Text('Raum verlassen (Nur für mich entfernen)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
@@ -2154,19 +2354,21 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ] else
                 ListTile(
                   leading: const Icon(Icons.delete_forever, color: Colors.red),
-                  title: const Text('Kontakt entfernen', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                  title: Text(widget.isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
                   onTap: () async {
                     final confirm = await showDialog<bool>(
                       context: this.context,
                       builder: (dialogContext) => AlertDialog(
-                        title: const Text('Kontakt entfernen'),
-                        content: Text('Möchtest du ${widget.roomName} wirklich aus deinen Kontakten und aktiven Chats entfernen?'),
+                        title: Text(widget.isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen'),
+                        content: Text(widget.isGroup 
+                            ? 'Möchtest du die Gruppe "${widget.roomName}" wirklich verlassen und löschen?' 
+                            : 'Möchtest du ${widget.roomName} wirklich aus deinen Kontakten und aktiven Chats entfernen?'),
                         actions: [
                           TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Abbrechen')),
                           FilledButton(
                             onPressed: () => Navigator.pop(dialogContext, true),
                             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                            child: const Text('Entfernen'),
+                            child: Text(widget.isGroup ? 'Verlassen' : 'Entfernen'),
                           ),
                         ],
                       ),
@@ -2175,11 +2377,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     if (confirm == true) {
                       final prefs = await SharedPreferences.getInstance();
                       final contacts = await getContacts();
-                      contacts.removeWhere((c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId);
+                      contacts.removeWhere((c) => (widget.isGroup ? c.id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId));
                       await saveContacts(contacts);
 
                       final activeChats = prefs.getStringList('active_chats') ?? [];
-                      activeChats.removeWhere((id) => EncryptionHelper.deriveRoomId(myContactId, id) == widget.roomId);
+                      activeChats.removeWhere((id) => (widget.isGroup ? id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, id) == widget.roomId));
                       await prefs.setStringList('active_chats', activeChats);
 
                       if (mounted) {
@@ -2557,91 +2759,220 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 }
 
 // --- QR SCANNER ---
-class QRScannerScreen extends StatelessWidget {
+class ScannerOverlayPainter extends CustomPainter {
+  final Rect scanArea;
+  final double borderRadius;
+  final double borderWidth;
+  final Color borderColor;
+
+  ScannerOverlayPainter({
+    required this.scanArea,
+    this.borderRadius = 12.0,
+    this.borderWidth = 4.0,
+    this.borderColor = Colors.yellowAccent,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.black.withOpacity(0.6)
+      ..style = PaintingStyle.fill;
+
+    // Draw background outside scan area
+    final backgroundPath = Path()
+      ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..addRRect(RRect.fromRectAndRadius(scanArea, Radius.circular(borderRadius)))
+      ..fillType = PathFillType.evenOdd;
+    
+    canvas.drawPath(backgroundPath, paint);
+
+    // Draw borders of scan area
+    final borderPaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = borderWidth;
+
+    final rrect = RRect.fromRectAndRadius(scanArea, Radius.circular(borderRadius));
+    canvas.drawRRect(rrect, borderPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class QRScannerScreen extends StatefulWidget {
   final Function(String) onScanSuccess;
-  const QRScannerScreen({super.key, required this.onScanSuccess});
+  final VoidCallback? onManualAdd;
 
-  void _scanFromMedia(BuildContext context, ImageSource source) async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? pickedFile = await picker.pickImage(source: source, maxWidth: 800, maxHeight: 800);
+  const QRScannerScreen({
+    super.key,
+    required this.onScanSuccess,
+    this.onManualAdd,
+  });
 
-    if (pickedFile == null) return;
+  @override
+  State<QRScannerScreen> createState() => _QRScannerScreenState();
+}
 
-    try {
-      final Uint8List bytes = await pickedFile.readAsBytes();
-      
-      final img.Image? decodedImage = img.decodeImage(bytes);
-      if (decodedImage == null) throw Exception("Bild konnte nicht gelesen werden.");
+class _QRScannerScreenState extends State<QRScannerScreen> {
+  final MobileScannerController controller = MobileScannerController(
+    detectionSpeed: DetectionSpeed.normal,
+    facing: CameraFacing.back,
+  );
+  bool _hasScanned = false;
 
-      final RGBLuminanceSource luminanceSource = RGBLuminanceSource(
-        decodedImage.width,
-        decodedImage.height,
-        decodedImage.getBytes(order: img.ChannelOrder.rgba).buffer.asInt32List(),
-      );
-      
-      final BinaryBitmap bitmap = BinaryBitmap(HybridBinarizer(luminanceSource));
-      
-      final MultiFormatReader reader = MultiFormatReader();
-      final Result result = reader.decode(bitmap);
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
 
-      final String scannedId = result.text;
-      
-      if (scannedId.isNotEmpty) {
-        onScanSuccess(scannedId);
-        if (context.mounted) Navigator.pop(context);
-      } else {
-        throw Exception("Code leer.");
+  void _onDetect(BarcodeCapture capture) {
+    if (_hasScanned) return;
+    final List<Barcode> barcodes = capture.barcodes;
+    for (final barcode in barcodes) {
+      final String scannedValue = barcode.rawValue ?? '';
+      if (scannedValue.isNotEmpty) {
+        setState(() {
+          _hasScanned = true;
+        });
+        widget.onScanSuccess(scannedValue);
+        Navigator.pop(context);
+        break;
       }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('QR-Code nicht erkannt. Bitte nah, flach und scharf abfotografieren!'),
-            duration: Duration(seconds: 4),
-          ),
+    }
+  }
+
+  void _scanFromGallery() async {
+    final ImagePicker picker = ImagePicker();
+    final XFile? pickedFile = await picker.pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800);
+    if (pickedFile == null) return;
+    
+    try {
+      final BarcodeCapture? capture = await controller.analyzeImage(pickedFile.path);
+      if (capture != null && capture.barcodes.isNotEmpty) {
+        final code = capture.barcodes.first.rawValue ?? '';
+        if (code.isNotEmpty && !_hasScanned) {
+          setState(() {
+            _hasScanned = true;
+          });
+          widget.onScanSuccess(code);
+          if (mounted) Navigator.pop(context);
+          return;
+        }
+      }
+      throw Exception("Code nicht im Bild gefunden");
+    } catch (_) {
+      try {
+        final Uint8List bytes = await pickedFile.readAsBytes();
+        final img.Image? decodedImage = img.decodeImage(bytes);
+        if (decodedImage == null) throw Exception("Bild fehlerhaft.");
+        final RGBLuminanceSource luminanceSource = RGBLuminanceSource(
+          decodedImage.width,
+          decodedImage.height,
+          decodedImage.getBytes(order: img.ChannelOrder.rgba).buffer.asInt32List(),
         );
+        final BinaryBitmap bitmap = BinaryBitmap(HybridBinarizer(luminanceSource));
+        final MultiFormatReader reader = MultiFormatReader();
+        final Result result = reader.decode(bitmap);
+        final String scannedId = result.text;
+        if (scannedId.isNotEmpty && !_hasScanned) {
+          setState(() {
+            _hasScanned = true;
+          });
+          widget.onScanSuccess(scannedId);
+          if (mounted) Navigator.pop(context);
+        } else {
+          throw Exception("Code leer.");
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('QR-Code nicht erkannt. Bitte nah, flach und scharf abfotografieren!'),
+              duration: Duration(seconds: 4),
+            ),
+          );
+        }
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    final scanAreaSize = size.width * 0.65;
+    final scanArea = Rect.fromLTWH(
+      (size.width - scanAreaSize) / 2,
+      (size.height - scanAreaSize) / 2 - 40,
+      scanAreaSize,
+      scanAreaSize,
+    );
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Einladung hinzufügen')),
-      body: Padding(
-        padding: const EdgeInsets.all(32.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Icon(Icons.qr_code_2, size: 100, color: Colors.yellowAccent),
-            const SizedBox(height: 24),
-            const Text(
-              'Wähle eine Option, um den Raum freizuschalten:',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 16, color: Colors.white70),
+      appBar: AppBar(
+        title: const Text('Einladung scannen'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.flash_on, color: Colors.white70),
+            onPressed: () => controller.toggleTorch(),
+          ),
+          IconButton(
+            icon: const Icon(Icons.switch_camera, color: Colors.white70),
+            onPressed: () => controller.switchCamera(),
+          ),
+          if (widget.onManualAdd != null)
+            IconButton(
+              icon: const Icon(Icons.keyboard, color: Colors.white),
+              onPressed: () {
+                Navigator.pop(context);
+                widget.onManualAdd!();
+              },
             ),
-            const SizedBox(height: 40),
-            FilledButton.icon(
-              icon: const Icon(Icons.camera_alt),
-              label: const Text('QR-Code abfotografieren'),
-              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-              onPressed: () => _scanFromMedia(context, ImageSource.camera),
+        ],
+      ),
+      body: Stack(
+        children: [
+          MobileScanner(
+            controller: controller,
+            onDetect: _onDetect,
+          ),
+          Positioned.fill(
+            child: CustomPaint(
+              painter: ScannerOverlayPainter(scanArea: scanArea),
             ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.photo_library),
-              label: const Text('QR-Code aus Galerie wählen'),
-              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-              onPressed: () => _scanFromMedia(context, ImageSource.gallery),
+          ),
+          Positioned(
+            bottom: 40,
+            left: 20,
+            right: 20,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'QR-Code im Kasten positionieren',
+                  style: TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w500),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  icon: const Icon(Icons.photo_library),
+                  label: const Text('QR-Code aus Galerie wählen'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                    backgroundColor: Colors.deepPurpleAccent,
+                  ),
+                  onPressed: _scanFromGallery,
+                ),
+                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Abbrechen', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                ),
+              ],
             ),
-            const SizedBox(height: 40),
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Abbrechen', style: TextStyle(color: Colors.grey)),
-            )
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -2889,7 +3220,17 @@ void onStart(ServiceInstance service) async {
               final prefs = await SharedPreferences.getInstance();
               final contactsJson = prefs.getString('contacts_list') ?? '[]';
               final List<dynamic> decoded = jsonDecode(contactsJson);
-              final matched = decoded.firstWhere((c) => c['id'] == sender, orElse: () => null);
+              final bgMyContactId = prefs.getString('my_contact_id') ?? '';
+              final matched = decoded.firstWhere((c) {
+                final cId = c['id']?.toString() ?? '';
+                final isGroup = c['is_group'] == true;
+                if (isGroup) {
+                  return cId == roomId;
+                } else {
+                  final expectedRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, cId);
+                  return expectedRoomId == roomId;
+                }
+              }, orElse: () => null);
               if (matched != null) {
                 roomName = matched['name'] ?? sender;
               } else {
