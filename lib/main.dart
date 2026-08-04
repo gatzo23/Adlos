@@ -1136,7 +1136,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _showSettingsDialog() async {
     final TextEditingController urlController = TextEditingController(text: serverUrl);
-    final TextEditingController usernameController = TextEditingController(text: myUsername);
 
     if (!mounted) return;
 
@@ -1159,8 +1158,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const Text('Mein Name (Benutzername)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 8),
               TextField(
-                controller: usernameController,
-                decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder()),
+                controller: TextEditingController(text: myUsername),
+                enabled: false,
+                readOnly: true,
+                decoration: const InputDecoration(labelText: 'Dein Name (nicht veränderbar)', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 16),
               const Divider(),
@@ -1186,19 +1187,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           FilledButton(
             onPressed: () async {
               final newUrl = urlController.text.trim();
-              final newUsername = usernameController.text.trim();
 
               final prefs = await SharedPreferences.getInstance();
-
-              if (newUsername.isNotEmpty && newUsername != myUsername) {
-                if (myUsername.isNotEmpty && !myUsernameHistory.contains(myUsername)) {
-                  myUsernameHistory.add(myUsername);
-                  await prefs.setStringList('username_history', myUsernameHistory);
-                }
-                await prefs.setString('username', newUsername);
-                myUsername = newUsername;
-                if (mounted) setState(() {});
-              }
 
               if (newUrl.isNotEmpty && newUrl != serverUrl) {
                 await prefs.setString('server_url', newUrl);
