@@ -1068,6 +1068,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
         });
         _activeSubscriptions[url] = unsub;
+        debugPrint("DEBUG_NOTIF: Abonniert auf $url. ClientId: ${client.realtime.clientId}");
       } catch (e) {
         debugPrint("Global listener setup error on server $url: $e");
       }
@@ -1075,29 +1076,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _showLocalNotification(String roomId, String title, String body) async {
-    const AndroidNotificationDetails androidPlatformChannelSpecifics =
-        AndroidNotificationDetails(
-      'adlos_chat_notifications_v4',
-      'Adlos',
-      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
-      importance: Importance.max,
-      priority: Priority.high,
-      showWhen: true,
-      playSound: true,
-      enableVibration: true,
-    );
-    const NotificationDetails platformChannelSpecifics =
-        NotificationDetails(android: androidPlatformChannelSpecifics);
+    debugPrint("DEBUG_NOTIF: _showLocalNotification aufgerufen für Raum $roomId, Titel: $title");
+    try {
+      const AndroidNotificationDetails androidPlatformChannelSpecifics =
+          AndroidNotificationDetails(
+        'adlos_chat_notifications_v4',
+        'Adlos',
+        channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+        importance: Importance.max,
+        priority: Priority.high,
+        showWhen: true,
+        playSound: true,
+        enableVibration: true,
+      );
+      const NotificationDetails platformChannelSpecifics =
+          NotificationDetails(android: androidPlatformChannelSpecifics);
 
-    final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
+      final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
 
-    await flutterLocalNotificationsPlugin.show(
-      roomId.hashCode,
-      title,
-      displayBody,
-      platformChannelSpecifics,
-      payload: jsonEncode({'roomId': roomId, 'roomName': title}),
-    );
+      debugPrint("DEBUG_NOTIF: Rufe flutterLocalNotificationsPlugin.show auf...");
+      await flutterLocalNotificationsPlugin.show(
+        roomId.hashCode,
+        title,
+        displayBody,
+        platformChannelSpecifics,
+        payload: jsonEncode({'roomId': roomId, 'roomName': title}),
+      );
+      debugPrint("DEBUG_NOTIF: flutterLocalNotificationsPlugin.show erfolgreich ausgeführt.");
+    } catch (e, stack) {
+      debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");
+      debugPrint("DEBUG_NOTIF STACK: $stack");
+    }
   }
 
   void _openRoom(String roomId, String roomName, String chatServerUrl, {bool isGroup = false}) async {
@@ -3611,12 +3620,13 @@ void onStart(ServiceInstance service) async {
       final client = PocketBaseManager.getClient(url);
       final unsub = await client.collection('messages').subscribe('*', (e) async {
         if (e.action == 'create' && e.record != null) {
+          final sender = e.record!.getStringValue('sender');
+          debugPrint("DEBUG_NOTIF_BG: SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Sender: $sender");
           // Reload SharedPreferences in the background isolate to get latest keys/contacts
           final prefs = await SharedPreferences.getInstance();
           await prefs.reload();
           
           final currentBgUsername = prefs.getString('username') ?? "";
-          final sender = e.record!.getStringValue('sender');
           if (sender == currentBgUsername) return;
 
           try {
@@ -3720,29 +3730,36 @@ void onStart(ServiceInstance service) async {
             if (typeVal == 'video') content = '🎥 Video';
             if (typeVal == 'audio') content = '🎤 Sprachnachricht';
 
-            const AndroidNotificationDetails androidPlatformChannelSpecifics =
-                AndroidNotificationDetails(
-              'adlos_chat_notifications_v4',
-              'Adlos',
-              importance: Importance.max,
-              priority: Priority.high,
-              playSound: true,
-              enableVibration: true,
-            );
-            
-            await bgNotifications.show(
-              DateTime.now().millisecondsSinceEpoch ~/ 1000,
-              'Adlos: $roomName ($sender)',
-              content,
-              const NotificationDetails(android: androidPlatformChannelSpecifics),
-              payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
-            );
+            debugPrint("DEBUG_NOTIF_BG: Versuche bgNotifications.show für Raum $roomId, Name: $roomName...");
+            try {
+              const AndroidNotificationDetails androidPlatformChannelSpecifics =
+                  AndroidNotificationDetails(
+                'adlos_chat_notifications_v4',
+                'Adlos',
+                importance: Importance.max,
+                priority: Priority.high,
+                playSound: true,
+                enableVibration: true,
+              );
+              
+              await bgNotifications.show(
+                DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                'Adlos: $roomName ($sender)',
+                content,
+                const NotificationDetails(android: androidPlatformChannelSpecifics),
+                payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
+              );
+              debugPrint("DEBUG_NOTIF_BG: bgNotifications.show erfolgreich ausgeführt.");
+            } catch (errShow) {
+              debugPrint("DEBUG_NOTIF_BG ERROR: Fehler bei bgNotifications.show: $errShow");
+            }
           } catch (err) {
             debugPrint("Fehler im Hintergrund-Listener: $err");
           }
         }
       });
       bgSubscriptions[url] = unsub;
+      debugPrint("DEBUG_NOTIF_BG: Abonniert auf $url im Hintergrund. ClientId: ${client.realtime.clientId}");
     } catch (e) {
       debugPrint("Fehler beim Abonnieren von $url im Hintergrund: $e");
     }
