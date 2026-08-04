@@ -1,8 +1,8 @@
-# Chad 💬🤖🏠
+# Adlos 💬🤖🏠
 
-Chad ist ein moderner, performanter und privatsphäre-fokussierter Messenger, der vollständig ohne Drittanbieter-Dienste auskommt. Die Datenhaltung läuft selbstgehostet auf deiner eigenen **PocketBase**-Instanz. 
+Adlos ist ein moderner, performanter und privatsphäre-fokussierter Messenger, der vollständig ohne Drittanbieter-Dienste auskommt. Die Datenhaltung läuft selbstgehostet auf deiner eigenen **PocketBase**-Instanz. 
 
-Zusätzlich bietet Chad eine native Steuerung deines lokalen **Home Assistant**-Servers inklusive intelligentem Gemini-Kontext, lokalem Sprachassistenten und gerätebasierter **Ende-zu-Ende-Verschlüsselung (E2EE)**.
+Zusätzlich bietet Adlos eine native Steuerung deines lokalen **Home Assistant**-Servers inklusive intelligentem Gemini-Kontext, lokalem Sprachassistenten und gerätebasierter **Ende-zu-Ende-Verschlüsselung (E2EE)**.
 
 ---
 
@@ -22,7 +22,7 @@ Hier kannst du Screenshots deiner App platzieren (erstelle dazu einen Ordner `do
 
 ### 1. Ende-zu-Ende-Verschlüsselung (E2EE) 🔒🔑
 * **AES-256 Verschlüsselung:** Nachrichten werden lokal auf dem Gerät ver- und entschlüsselt. Auf deinem PocketBase-Server liegt nur unleserlicher Zeichensalat.
-* **Sicherer QR-Schlüsselaustausch:** Neue Räume erzeugen einen lokalen Schlüssel. Andere Teilnehmer scannen einfach den Einladungs-QR-Code (`chad://join?room=...&key=...`), um dem verschlüsselten Chat beizutreten. Der Schlüssel verlässt die Geräte nie über das Internet.
+* **Sicherer QR-Schlüsselaustausch:** Neue Räume erzeugen einen lokalen Schlüssel. Andere Teilnehmer scannen einfach den Einladungs-QR-Code (`adlos://join?room=...&key=...`), um dem verschlüsselten Chat beizutreten. Der Schlüssel verlässt die Geräte nie über das Internet.
 
 ### 2. PIN-Schutz & Diskrete Notfall-Löschung (Duress PIN) 🛡️🤫
 * **Individueller Raumschutz:** Sichere sensible Chats mit einer gerätelokalen 4-stelligen PIN ab.
@@ -66,8 +66,8 @@ Hier kannst du Screenshots deiner App platzieren (erstelle dazu einen Ordner `do
 ### Installation der App
 1. Lade dir das Repository herunter:
    ```bash
-   git clone https://github.com/gatzo23/chad.git
-   cd chad
+   git clone https://github.com/gatzo23/chad.git adlos
+   cd adlos
    ```
 2. Baue die APK für dein Android-Gerät:
    ```bash

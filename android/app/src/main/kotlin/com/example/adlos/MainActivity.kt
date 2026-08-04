@@ -1,4 +1,4 @@
-package com.example.chad
+package com.example.adlos
 
 import io.flutter.embedding.android.FlutterActivity
 

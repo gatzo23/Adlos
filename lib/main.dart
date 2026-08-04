@@ -149,16 +149,16 @@ void main() async {
       }
 
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'chad_chat_notifications_v3',
-        'CHAD Message',
+        'adlos_chat_notifications_v3',
+        'Adlos',
         description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
       );
 
       const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
-        'chad_foreground_service',
-        'CHAD Hintergrunddienst',
+        'adlos_foreground_service',
+        'Adlos Hintergrunddienst',
         description: 'Hintergrund-Synchronisation für neue Nachrichten',
         importance: Importance.low,
         playSound: false,
@@ -384,7 +384,7 @@ class _FamilyChatAppState extends State<FamilyChatApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: navigatorKey,
-      title: 'CHAD Message',
+      title: 'Adlos',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -455,7 +455,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                   maxLines: 3,
                   decoration: const InputDecoration(
                     labelText: 'Synchronisations-Code',
-                    hintText: 'CHAD_SYNC:iv_base64:ciphertext_base64',
+                    hintText: 'ADLOS_SYNC:iv_base64:ciphertext_base64',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -504,14 +504,16 @@ class _UsernameScreenState extends State<UsernameScreen> {
               final password = passwordController.text.trim();
               
               if (payload.isEmpty || password.isEmpty) return;
-              if (!payload.startsWith('CHAD_SYNC:')) {
+              if (!payload.startsWith('ADLOS_SYNC:') && !payload.startsWith('CHAD_SYNC:')) {
                 ScaffoldMessenger.of(dialogContext).showSnackBar(
                   const SnackBar(content: Text('Ungültiger Code-Typ!')),
                 );
                 return;
               }
               
-              final encryptedData = payload.substring('CHAD_SYNC:'.length);
+              final isChadSync = payload.startsWith('CHAD_SYNC:');
+              final prefixLength = isChadSync ? 'CHAD_SYNC:'.length : 'ADLOS_SYNC:'.length;
+              final encryptedData = payload.substring(prefixLength);
               final decryptedJson = EncryptionHelper.decryptWithPassword(encryptedData, password);
               
               if (decryptedJson == null) {
@@ -630,7 +632,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const ChadLogo(fontSize: 40),
+            const AdlosLogo(fontSize: 40),
             const SizedBox(height: 24),
             const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
             const SizedBox(height: 16),
@@ -664,29 +666,21 @@ class _UsernameScreenState extends State<UsernameScreen> {
   }
 }
 
-// --- CHAD 3D LOGO ---
-class ChadLogo extends StatelessWidget {
+// --- ADLOS 3D LOGO ---
+class AdlosLogo extends StatelessWidget {
   final double fontSize;
-  const ChadLogo({super.key, this.fontSize = 28});
+  const AdlosLogo({super.key, this.fontSize = 28});
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _build3DLetter('C'),
-        _build3DLetter('H'),
         _buildALetter(),
         _build3DLetter('D'),
-        const SizedBox(width: 8),
-        Text(
-          'Message',
-          style: TextStyle(
-            color: Colors.white70,
-            fontSize: fontSize * 0.8,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
+        _build3DLetter('L'),
+        _build3DLetter('O'),
+        _build3DLetter('S'),
       ],
     );
   }
@@ -1082,8 +1076,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showLocalNotification(String roomId, String title, String body) async {
     const AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
-      'chad_chat_notifications_v3',
-      'CHAD Message',
+      'adlos_chat_notifications_v3',
+      'Adlos',
       channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       priority: Priority.high,
@@ -1304,7 +1298,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               
               final jsonStr = jsonEncode(accountData);
               final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
-              final syncPayload = 'CHAD_SYNC:$encryptedData';
+              final syncPayload = 'ADLOS_SYNC:$encryptedData';
               
               if (context.mounted) {
                 _showExportQRCodeDialog(context, syncPayload);
@@ -1329,7 +1323,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'Scanne diesen QR-Code mit der Chad-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
+                  'Scanne diesen QR-Code mit der Adlos-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
                   style: TextStyle(fontSize: 14, color: Colors.white70),
                 ),
                 const SizedBox(height: 16),
@@ -1473,7 +1467,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         onScanSuccess: (scannedData) async {
                           try {
                             final parsed = jsonDecode(scannedData);
-                            if (parsed['action'] == 'chad_invite') {
+                            if (parsed['action'] == 'adlos_invite' || parsed['action'] == 'chad_invite') {
                               final inviteId = parsed['invite_id']?.toString() ?? '';
                               final inviteHomeServer = parsed['home_server']?.toString() ?? serverUrl;
                               if (inviteId.isNotEmpty) {
@@ -1496,7 +1490,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   }
                                 }
                               }
-                            } else if (parsed['action'] == 'chad_contact') {
+                            } else if (parsed['action'] == 'adlos_contact' || parsed['action'] == 'chad_contact') {
                               final targetId = parsed['id']?.toString() ?? '';
                               final targetName = parsed['name']?.toString() ?? '';
                               final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
@@ -1613,7 +1607,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onScanSuccess: (scannedData) async {
             try {
               final parsed = jsonDecode(scannedData);
-              if (parsed['action'] == 'chad_invite') {
+              if (parsed['action'] == 'adlos_invite' || parsed['action'] == 'chad_invite') {
                 final inviteId = parsed['invite_id']?.toString() ?? '';
                 final inviteHomeServer = parsed['home_server']?.toString() ?? serverUrl;
                 if (inviteId.isNotEmpty) {
@@ -1636,14 +1630,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     }
                   }
                 }
-              } else if (parsed['action'] == 'chad_contact') {
+              } else if (parsed['action'] == 'adlos_contact' || parsed['action'] == 'chad_contact') {
                 final targetId = parsed['id']?.toString() ?? '';
                 final targetName = parsed['name']?.toString() ?? '';
                 final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
                 if (targetId.isNotEmpty && targetName.isNotEmpty) {
                   await _handleContactScanSuccess(targetId, targetName, targetHomeServer);
                 }
-              } else if (parsed['action'] == 'chad_group') {
+              } else if (parsed['action'] == 'adlos_group' || parsed['action'] == 'chad_group') {
                 final groupId = parsed['id']?.toString() ?? '';
                 final groupName = parsed['name']?.toString() ?? '';
                 final groupKey = parsed['group_key']?.toString() ?? '';
@@ -1899,7 +1893,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const ChadLogo(fontSize: 32),
+        title: const AdlosLogo(fontSize: 32),
         centerTitle: true,
         backgroundColor: Colors.transparent,
         elevation: 0,
@@ -2501,13 +2495,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     final key = snapshot.data;
                     final shareText = widget.isGroup
                         ? jsonEncode({
-                            'action': 'chad_group',
+                            'action': 'adlos_group',
                             'id': widget.roomId,
                             'name': widget.roomName,
                             'group_key': key ?? '',
                             'home_server': widget.serverUrl,
                           })
-                        : (key != null ? 'chad://join?room=${widget.roomId}&key=$key' : widget.roomId);
+                        : (key != null ? 'adlos://join?room=${widget.roomId}&key=$key' : widget.roomId);
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -3540,8 +3534,8 @@ Future<void> initializeBackgroundService() async {
       autoStart: false, // Fix für Android 14+ Watchdog Crash
       autoStartOnBoot: false, // Wichtig für Android 14+, sonst crasht der Watchdog
       isForegroundMode: true,
-      notificationChannelId: 'chad_foreground_service',
-      initialNotificationTitle: 'CHAD Message aktiv',
+      notificationChannelId: 'adlos_foreground_service',
+      initialNotificationTitle: 'Adlos aktiv',
       initialNotificationContent: 'Läuft im Hintergrund...',
       foregroundServiceTypes: [AndroidForegroundType.remoteMessaging],
     ),
@@ -3572,16 +3566,16 @@ void onStart(ServiceInstance service) async {
   
   if (androidImplementation != null) {
     const AndroidNotificationChannel channel = AndroidNotificationChannel(
-      'chad_chat_notifications_v3',
-      'CHAD Message',
+      'adlos_chat_notifications_v3',
+      'Adlos',
       description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       playSound: true,
     );
 
     const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
-      'chad_foreground_service',
-      'CHAD Hintergrunddienst',
+      'adlos_foreground_service',
+      'Adlos Hintergrunddienst',
       description: 'Hintergrund-Synchronisation für neue Nachrichten',
       importance: Importance.low,
       playSound: false,
@@ -3726,8 +3720,8 @@ void onStart(ServiceInstance service) async {
 
             const AndroidNotificationDetails androidPlatformChannelSpecifics =
                 AndroidNotificationDetails(
-              'chad_chat_notifications_v3',
-              'CHAD Message',
+              'adlos_chat_notifications_v3',
+              'Adlos',
               importance: Importance.max,
               priority: Priority.high,
               playSound: true,
@@ -3736,7 +3730,7 @@ void onStart(ServiceInstance service) async {
             
             await bgNotifications.show(
               DateTime.now().millisecondsSinceEpoch ~/ 1000,
-              'CHAD Message: $roomName ($sender)',
+              'Adlos: $roomName ($sender)',
               content,
               const NotificationDetails(android: androidPlatformChannelSpecifics),
               payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
@@ -4393,7 +4387,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
       );
     } else {
       final payload = jsonEncode({
-        'action': 'chad_invite',
+        'action': 'adlos_invite',
         'invite_id': _inviteId,
         'home_server': widget.serverUrl,
       });
