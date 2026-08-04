@@ -732,6 +732,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Contact> _contacts = [];
   List<String> _activeChatContactIds = [];
   final Map<String, Future<void> Function()> _activeSubscriptions = {};
+  final Set<String> _notifiedMessageIds = {};
   StreamSubscription? _roomStreamSubscription;
   Timer? _handshakePollTimer;
 
@@ -982,7 +983,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
             globalMessageStream.add(e.record!);
 
-            if (e.action == 'update') return;
+            if (_notifiedMessageIds.contains(e.record!.id)) return;
+            _notifiedMessageIds.add(e.record!.id);
 
             if (isMeSender(sender)) return;
 
@@ -2205,6 +2207,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         'sender': myUsername,
       });
       globalMessageStream.add(newRecord);
+      try {
+        await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+      } catch (_) {}
     }
   }
 
@@ -2259,6 +2264,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           files: [multipartFile],
         );
         globalMessageStream.add(newRecord);
+        try {
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+        } catch (_) {}
       } catch (e) {
         debugPrint("Fehler beim Senden der Sprachnachricht: $e");
       } finally {
@@ -2318,6 +2326,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         files: [multipartFile],
       );
       globalMessageStream.add(newRecord);
+      try {
+        await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+      } catch (_) {}
     } catch (e) {
       debugPrint("Fehler beim Senden von Medium: $e");
     } finally {
@@ -3614,12 +3625,17 @@ void onStart(ServiceInstance service) async {
   } catch (_) {}
 
   final Map<String, Future<void> Function()> bgSubscriptions = {};
+  final Set<String> bgNotifiedMessageIds = {};
 
   void setupBgListener(String url) async {
     try {
       final client = PocketBaseManager.getClient(url);
       final unsub = await client.collection('messages').subscribe('*', (e) async {
-        if (e.action == 'create' && e.record != null) {
+        if ((e.action == 'create' || e.action == 'update') && e.record != null) {
+          final msgId = e.record!.id;
+          if (bgNotifiedMessageIds.contains(msgId)) return;
+          bgNotifiedMessageIds.add(msgId);
+
           final sender = e.record!.getStringValue('sender');
           debugPrint("DEBUG_NOTIF_BG: SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Sender: $sender");
           // Reload SharedPreferences in the background isolate to get latest keys/contacts
