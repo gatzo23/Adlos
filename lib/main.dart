@@ -149,11 +149,12 @@ void main() async {
       }
 
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'adlos_chat_notifications_v3',
+        'adlos_chat_notifications_v4',
         'Adlos',
         description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
+        enableVibration: true,
       );
 
       const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -1076,7 +1077,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showLocalNotification(String roomId, String title, String body) async {
     const AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
-      'adlos_chat_notifications_v3',
+      'adlos_chat_notifications_v4',
       'Adlos',
       channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
@@ -3566,11 +3567,12 @@ void onStart(ServiceInstance service) async {
   
   if (androidImplementation != null) {
     const AndroidNotificationChannel channel = AndroidNotificationChannel(
-      'adlos_chat_notifications_v3',
+      'adlos_chat_notifications_v4',
       'Adlos',
       description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       playSound: true,
+      enableVibration: true,
     );
 
     const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -3720,7 +3722,7 @@ void onStart(ServiceInstance service) async {
 
             const AndroidNotificationDetails androidPlatformChannelSpecifics =
                 AndroidNotificationDetails(
-              'adlos_chat_notifications_v3',
+              'adlos_chat_notifications_v4',
               'Adlos',
               importance: Importance.max,
               priority: Priority.high,
