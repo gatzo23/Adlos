@@ -51,8 +51,7 @@
             android:foregroundServiceType="remoteMessaging"
             android:exported="true"
             tools:replace="android:exported,android:foregroundServiceType" />    
-        <receiver android:name="id.flutter.flutter_background_service.WatchdogReceiver" tools:node="remove" />
-        <receiver android:name="id.flutter.flutter_background_service.BootReceiver" tools:node="remove" />
+
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

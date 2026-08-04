@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'encryption_helper.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:crypto/crypto.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:image_picker/image_picker.dart';
@@ -55,7 +57,7 @@ void _handleNotificationTap(String payload) async {
   }
 }
 
-String serverUrl = 'https://beetec.org';
+String serverUrl = 'https://pocket.nextbee.org';
 
 PocketBase pb = PocketBase(
   serverUrl,
@@ -88,13 +90,15 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
 
 String myUsername = "";
+List<String> myUsernameHistory = [];
+bool isMeSender(String sender) => sender == myUsername || myUsernameHistory.contains(sender);
 String myContactId = "";
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
   final prefs = await SharedPreferences.getInstance();
-  serverUrl = prefs.getString('server_url') ?? 'https://beetec.org';
+  serverUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
   pb = PocketBase(
     serverUrl,
     httpClientFactory: () {
@@ -145,11 +149,20 @@ void main() async {
       }
 
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'chad_chat_notifications_v2',
+        'chad_chat_notifications_v3',
         'CHAD Message',
         description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
+      );
+
+      const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
+        'chad_foreground_service',
+        'CHAD Hintergrunddienst',
+        description: 'Hintergrund-Synchronisation für neue Nachrichten',
+        importance: Importance.low,
+        playSound: false,
+        enableVibration: false,
       );
 
       final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
@@ -158,6 +171,7 @@ void main() async {
       
       if (androidImplementation != null) {
         await androidImplementation.createNotificationChannel(channel);
+        await androidImplementation.createNotificationChannel(foregroundChannel);
         await androidImplementation.requestNotificationsPermission();
       }
     } catch (e) {
@@ -166,6 +180,7 @@ void main() async {
   }
 
   myUsername = prefs.getString('username') ?? "";
+  myUsernameHistory = prefs.getStringList('username_history') ?? [];
   myContactId = prefs.getString('my_contact_id') ?? "";
   
   if (myUsername.isNotEmpty && myContactId.isEmpty) {
@@ -192,12 +207,14 @@ class Contact {
   final String name;
   final String serverUrl;
   final bool isGroup;
+  final String? avatarBase64;
 
   Contact({
     required this.id,
     required this.name,
     required this.serverUrl,
     this.isGroup = false,
+    this.avatarBase64,
   });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
@@ -206,6 +223,7 @@ class Contact {
       name: json['name'] ?? '',
       serverUrl: json['server_url'] ?? '',
       isGroup: json['is_group'] ?? false,
+      avatarBase64: json['avatar_base64'],
     );
   }
 
@@ -214,6 +232,7 @@ class Contact {
     'name': name,
     'server_url': serverUrl,
     'is_group': isGroup,
+    if (avatarBase64 != null) 'avatar_base64': avatarBase64,
   };
 }
 
@@ -235,21 +254,65 @@ Future<void> saveContacts(List<Contact> contacts) async {
   await prefs.setString('contacts_list', jsonStr);
 }
 
-Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false}) async {
+Future<Contact?> getContactById(String id) async {
+  final contacts = await getContacts();
+  for (final c in contacts) {
+    if (c.id == id) return c;
+  }
+  return null;
+}
+
+ImageProvider? getAvatarProvider(Contact contact) {
+  if (contact.avatarBase64 != null && contact.avatarBase64!.isNotEmpty) {
+    try {
+      return MemoryImage(base64Decode(contact.avatarBase64!));
+    } catch (e) {
+      debugPrint("Error decoding base64 avatar: $e");
+    }
+  }
+  return null;
+}
+
+Future<String?> _pickAvatarAsBase64() async {
+  try {
+    final picker = ImagePicker();
+    final XFile? image = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 256,
+      maxHeight: 256,
+      imageQuality: 70,
+    );
+    if (image == null) return null;
+    final bytes = await image.readAsBytes();
+    return base64Encode(bytes);
+  } catch (e) {
+    debugPrint("Fehler beim Auswählen des Gruppenfotos: $e");
+    return null;
+  }
+}
+
+Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false, String? avatarBase64}) async {
   final contacts = await getContacts();
   final index = contacts.indexWhere((c) => c.id == id);
   if (index >= 0) {
     final existing = contacts[index];
-    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup) {
-      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup);
+    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup || existing.avatarBase64 != avatarBase64) {
+      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup, avatarBase64: avatarBase64 ?? existing.avatarBase64);
       await saveContacts(contacts);
+      if (!kIsWeb && Platform.isAndroid) {
+        FlutterBackgroundService().invoke('reloadListeners');
+      }
     }
     return false;
   }
-  contacts.add(Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup));
+  contacts.add(Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup, avatarBase64: avatarBase64));
   await saveContacts(contacts);
+  if (!kIsWeb && Platform.isAndroid) {
+    FlutterBackgroundService().invoke('reloadListeners');
+  }
   return true;
 }
+
 
 Future<bool> isHandshakeProcessed(String messageId) async {
   final prefs = await SharedPreferences.getInstance();
@@ -528,6 +591,10 @@ class _UsernameScreenState extends State<UsernameScreen> {
                 await prefs.setBool('ha_chat_enabled', haChatEnabled);
                 
                 myUsername = username;
+                
+                if (!kIsWeb && Platform.isAndroid) {
+                  FlutterBackgroundService().invoke('reloadListeners');
+                }
                 
                 if (dialogContext.mounted) {
                   Navigator.pop(dialogContext);
@@ -914,13 +981,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final client = PocketBaseManager.getClient(url);
         final unsub = await client.collection('messages').subscribe('*', (e) async {
           debugPrint("SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Type: ${e.record?.getStringValue('type')}");
-          if (e.action == 'create' && e.record != null) {
+          if ((e.action == 'create' || e.action == 'update') && e.record != null) {
             final incomingRoomId = e.record!.getStringValue('room');
             final sender = e.record!.getStringValue('sender');
 
             globalMessageStream.add(e.record!);
 
-            if (sender == myUsername) return;
+            if (e.action == 'update') return;
+
+            if (isMeSender(sender)) return;
 
             // Check if this is a handshake message!
             final msgType = e.record!.getStringValue('type');
@@ -1013,13 +1082,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showLocalNotification(String roomId, String title, String body) async {
     const AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
-      'chad_chat_notifications_v2',
+      'chad_chat_notifications_v3',
       'CHAD Message',
       channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       priority: Priority.high,
       showWhen: true,
       playSound: true,
+      enableVibration: true,
     );
     const NotificationDetails platformChannelSpecifics =
         NotificationDetails(android: androidPlatformChannelSpecifics);
@@ -1060,6 +1130,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _showSettingsDialog() async {
     final TextEditingController urlController = TextEditingController(text: serverUrl);
+    final TextEditingController usernameController = TextEditingController(text: myUsername);
 
     if (!mounted) return;
 
@@ -1076,7 +1147,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               TextField(
                 controller: urlController,
-                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://beetec.org)', border: OutlineInputBorder()),
+                decoration: const InputDecoration(labelText: 'Server URL (z.B. https://pocket.nextbee.org)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 16),
+              const Text('Mein Name (Benutzername)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: usernameController,
+                decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 16),
               const Divider(),
@@ -1102,8 +1180,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           FilledButton(
             onPressed: () async {
               final newUrl = urlController.text.trim();
+              final newUsername = usernameController.text.trim();
 
               final prefs = await SharedPreferences.getInstance();
+
+              if (newUsername.isNotEmpty && newUsername != myUsername) {
+                if (myUsername.isNotEmpty && !myUsernameHistory.contains(myUsername)) {
+                  myUsernameHistory.add(myUsername);
+                  await prefs.setStringList('username_history', myUsernameHistory);
+                }
+                await prefs.setString('username', newUsername);
+                myUsername = newUsername;
+                if (mounted) setState(() {});
+              }
 
               if (newUrl.isNotEmpty && newUrl != serverUrl) {
                 await prefs.setString('server_url', newUrl);
@@ -1289,58 +1378,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _showMyQRDialog() {
-    final payload = jsonEncode({
-      'action': 'chad_contact',
-      'id': myContactId,
-      'name': myUsername,
-      'home_server': serverUrl,
-    });
+  Future<Map<String, String>?> _redeemInvite(String inviteId, String homeServer) async {
+    try {
+      final client = PocketBaseManager.getClient(homeServer);
+      final record = await client.collection('invites').getOne(inviteId);
+      final creatorId = record.getStringValue('creator_id');
+      final creatorName = record.getStringValue('creator_name');
+      final sUrl = record.getStringValue('server_url');
 
+      if (creatorId.isNotEmpty && creatorName.isNotEmpty && sUrl.isNotEmpty) {
+        try {
+          await client.collection('invites').delete(inviteId);
+        } catch (e) {
+          debugPrint('Fehler beim Löschen der Einladung: $e');
+        }
+        return {
+          'id': creatorId,
+          'name': creatorName,
+          'home_server': sUrl,
+        };
+      }
+    } catch (e) {
+      debugPrint('Fehler beim Einlösen des Tickets: $e');
+    }
+    return null;
+  }
+
+  Future<void> _handleContactScanSuccess(String targetId, String targetName, String targetHomeServer) async {
+    final added = await addContact(targetId, targetName, targetHomeServer);
+    final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
+    
+    final prefs = await SharedPreferences.getInstance();
+    final activeIds = prefs.getStringList('active_chats') ?? [];
+    if (!activeIds.contains(targetId)) {
+      activeIds.add(targetId);
+      await prefs.setStringList('active_chats', activeIds);
+    }
+    
+    _initPocketBaseConnection();
+    if (mounted) {
+      if (handshakeSuccess) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(added 
+              ? '$targetName zum Telefonbuch hinzugefügt!' 
+              : 'Verbindung mit $targetName aktualisiert!'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.redAccent,
+            content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+          ),
+        );
+      }
+    }
+  }
+
+  void _showMyQRDialog() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Mein Kontakt-QR-Code'),
-        content: SizedBox(
-          width: 320,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Lass diesen Code von einem Familienmitglied scannen, um euch im Telefonbuch zu verbinden:',
-                style: TextStyle(fontSize: 14, color: Colors.white70),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              Container(
-                color: Colors.white,
-                padding: const EdgeInsets.all(12),
-                child: QrImageView(
-                  data: payload,
-                  version: QrVersions.auto,
-                  size: 200.0,
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Dein Kontakt-Code:',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              SelectableText(
-                myContactId,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 16, color: Colors.yellowAccent),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Schließen'),
-          ),
-        ],
+      builder: (context) => MyQRDialog(
+        myContactId: myContactId,
+        myUsername: myUsername,
+        serverUrl: serverUrl,
       ),
     );
   }
@@ -1371,41 +1473,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         onScanSuccess: (scannedData) async {
                           try {
                             final parsed = jsonDecode(scannedData);
-                            if (parsed['action'] == 'chad_contact') {
-                              final targetId = parsed['id']?.toString() ?? '';
-                              final targetName = parsed['name']?.toString() ?? '';
-                              final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
-                              if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                                final added = await addContact(targetId, targetName, targetHomeServer);
-                                final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
-                                
-                                // Add to active chats list so it shows up in Chats tab!
-                                final prefs = await SharedPreferences.getInstance();
-                                final activeIds = prefs.getStringList('active_chats') ?? [];
-                                if (!activeIds.contains(targetId)) {
-                                  activeIds.add(targetId);
-                                  await prefs.setStringList('active_chats', activeIds);
-                                }
-                                
-                                _initPocketBaseConnection();
+                            if (parsed['action'] == 'chad_invite') {
+                              final inviteId = parsed['invite_id']?.toString() ?? '';
+                              final inviteHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                              if (inviteId.isNotEmpty) {
                                 if (context.mounted) {
-                                  if (handshakeSuccess) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Löse Einladungstoken ein...'), duration: Duration(seconds: 1)),
+                                  );
+                                }
+                                final resolved = await _redeemInvite(inviteId, inviteHomeServer);
+                                if (resolved != null) {
+                                  await _handleContactScanSuccess(resolved['id']!, resolved['name']!, resolved['home_server']!);
+                                } else {
+                                  if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(added 
-                                          ? '$targetName zum Telefonbuch hinzugefügt!' 
-                                          : 'Verbindung mit $targetName aktualisiert!'),
-                                      ),
-                                    );
-                                  } else {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
+                                      const SnackBar(
                                         backgroundColor: Colors.redAccent,
-                                        content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                                        content: Text('Einladungstoken ist ungültig oder abgelaufen!'),
                                       ),
                                     );
                                   }
                                 }
+                              }
+                            } else if (parsed['action'] == 'chad_contact') {
+                              final targetId = parsed['id']?.toString() ?? '';
+                              final targetName = parsed['name']?.toString() ?? '';
+                              final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                              if (targetId.isNotEmpty && targetName.isNotEmpty) {
+                                await _handleContactScanSuccess(targetId, targetName, targetHomeServer);
                               }
                             }
                           } catch (e) {
@@ -1517,50 +1613,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onScanSuccess: (scannedData) async {
             try {
               final parsed = jsonDecode(scannedData);
-              if (parsed['action'] == 'chad_contact') {
-                final targetId = parsed['id']?.toString() ?? '';
-                final targetName = parsed['name']?.toString() ?? '';
-                final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
-                if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                  final added = await addContact(targetId, targetName, targetHomeServer);
-                  final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
-                  
-                  // Add to active chats list so it shows up in Chats tab!
-                  final prefs = await SharedPreferences.getInstance();
-                  final activeIds = prefs.getStringList('active_chats') ?? [];
-                  if (!activeIds.contains(targetId)) {
-                    activeIds.add(targetId);
-                    await prefs.setStringList('active_chats', activeIds);
-                  }
-                  
-                  _initPocketBaseConnection();
+              if (parsed['action'] == 'chad_invite') {
+                final inviteId = parsed['invite_id']?.toString() ?? '';
+                final inviteHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                if (inviteId.isNotEmpty) {
                   if (context.mounted) {
-                    if (handshakeSuccess) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Löse Einladungstoken ein...'), duration: Duration(seconds: 1)),
+                    );
+                  }
+                  final resolved = await _redeemInvite(inviteId, inviteHomeServer);
+                  if (resolved != null) {
+                    await _handleContactScanSuccess(resolved['id']!, resolved['name']!, resolved['home_server']!);
+                  } else {
+                    if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(added 
-                            ? '$targetName zum Telefonbuch hinzugefügt!' 
-                            : 'Verbindung mit $targetName aktualisiert!'),
-                        ),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
+                        const SnackBar(
                           backgroundColor: Colors.redAccent,
-                          content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                          content: Text('Einladungstoken ist ungültig oder abgelaufen!'),
                         ),
                       );
                     }
                   }
+                }
+              } else if (parsed['action'] == 'chad_contact') {
+                final targetId = parsed['id']?.toString() ?? '';
+                final targetName = parsed['name']?.toString() ?? '';
+                final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                if (targetId.isNotEmpty && targetName.isNotEmpty) {
+                  await _handleContactScanSuccess(targetId, targetName, targetHomeServer);
                 }
               } else if (parsed['action'] == 'chad_group') {
                 final groupId = parsed['id']?.toString() ?? '';
                 final groupName = parsed['name']?.toString() ?? '';
                 final groupKey = parsed['group_key']?.toString() ?? '';
                 final homeServer = parsed['home_server']?.toString() ?? serverUrl;
+                final groupPhoto = parsed['group_photo']?.toString();
                 
                 if (groupId.isNotEmpty && groupName.isNotEmpty && groupKey.isNotEmpty) {
-                  final added = await addContact(groupId, groupName, homeServer, isGroup: true);
+                  final added = await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
                   await EncryptionHelper.saveRoomKey(groupId, groupKey);
                   
                   final prefs = await SharedPreferences.getInstance();
@@ -1674,7 +1765,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
               backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-              child: Icon(contact.isGroup ? Icons.group : Icons.person, color: Colors.white),
+              backgroundImage: getAvatarProvider(contact),
+              child: getAvatarProvider(contact) != null ? null : Icon(contact.isGroup ? Icons.group : Icons.person, color: Colors.white),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
             trailing: Row(
@@ -1729,10 +1821,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           backgroundColor: contact.isGroup 
                               ? Colors.orange.withOpacity(0.2) 
                               : const Color(0xFF4CAF50).withOpacity(0.2),
-                          child: Icon(
-                            contact.isGroup ? Icons.group : Icons.person, 
-                            color: contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)
-                          ),
+                          backgroundImage: getAvatarProvider(contact),
+                          child: getAvatarProvider(contact) != null 
+                              ? null 
+                              : Icon(
+                                  contact.isGroup ? Icons.group : Icons.person, 
+                                  color: contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)
+                                ),
                         ),
                         title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
                         subtitle: Text(
@@ -1869,8 +1964,20 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   StreamSubscription<RecordModel>? _roomSubscription;
   Timer? _pollingTimer;
   String? _roomKey;
+  RecordModel? _editingMessage;
   bool _isUnlocked = true;
   final _pinInputController = TextEditingController();
+
+  Contact? _localContact;
+
+  void _loadLocalContact() async {
+    final contact = await getContactById(widget.roomId);
+    if (mounted) {
+      setState(() {
+        _localContact = contact;
+      });
+    }
+  }
 
   void _checkPinProtection() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1904,6 +2011,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void initState() {
     super.initState();
+    _loadLocalContact();
     _checkPinProtection();
     _loadRoomKey();
     _loadMessages();
@@ -1921,8 +2029,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (record.getStringValue('room') == widget.roomId) {
         if (mounted) {
           setState(() {
-            if (!messages.any((m) => m.id == record.id)) {
+            final index = messages.indexWhere((m) => m.id == record.id);
+            if (index == -1) {
               messages.insert(0, record);
+            } else {
+              messages[index] = record;
             }
           });
         }
@@ -1946,6 +2057,60 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     super.dispose();
   }
 
+  bool _canEditMessage(RecordModel message) {
+    final type = message.getStringValue('type');
+    if (type != 'text' && type != 'link') return false;
+    if (!isMeSender(message.getStringValue('sender'))) return false;
+
+    final index = messages.indexOf(message);
+    if (index == -1) return false;
+
+    // messages is sorted newest first.
+    // If any message in index 0 to index - 1 is sent by a different sender, someone has replied.
+    for (int i = 0; i < index; i++) {
+      if (!isMeSender(messages[i].getStringValue('sender'))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _showEditDeleteBottomSheet(RecordModel message, String decryptedText) {
+    final canEdit = _canEditMessage(message);
+    showModalBottomSheet(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            if (canEdit)
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: const Text('Bearbeiten'),
+                onTap: () {
+                  Navigator.pop(context);
+                  setState(() {
+                    _editingMessage = message;
+                    _messageController.text = decryptedText;
+                  });
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.copy),
+              title: const Text('Kopieren'),
+              onTap: () {
+                Navigator.pop(context);
+                Clipboard.setData(ClipboardData(text: decryptedText));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('In Zwischenablage kopiert')),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _loadMessages() async {
     try {
       final result = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
@@ -1963,6 +2128,45 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Future<void> _playEncryptedVideo(String url) async {
+    if (_roomKey == null) return;
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+      );
+    }
+
+    try {
+      final urlBytes = utf8.encode(url);
+      final urlHash = sha256.convert(urlBytes).toString();
+      final tempDir = await getTemporaryDirectory();
+      final localFile = File('${tempDir.path}/decrypted_video_$urlHash.mp4');
+
+      if (!await localFile.exists()) {
+        final response = await http.get(Uri.parse(url));
+        if (response.statusCode == 200) {
+          final decrypted = EncryptionHelper.decryptBytes(response.bodyBytes, _roomKey!);
+          await localFile.writeAsBytes(decrypted);
+        } else {
+          throw Exception('Download fehlgeschlagen (Status: ${response.statusCode})');
+        }
+      }
+
+      await launchUrl(
+        Uri.file(localFile.path),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      debugPrint("Fehler beim Abspielen des Videos: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Video konnte nicht geladen werden: $e')),
+        );
+      }
+    }
+  }
+
   void _sendTextMessage() async {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
@@ -1975,13 +2179,29 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       textToSend = EncryptionHelper.encryptText(text, _roomKey!);
     }
 
-    final newRecord = await _pb.collection('messages').create(body: {
-      'room': widget.roomId,
-      'text': textToSend,
-      'type': isLink ? 'link' : 'text',
-      'sender': myUsername,
-    });
-    globalMessageStream.add(newRecord);
+    if (_editingMessage != null) {
+      final msgToUpdate = _editingMessage!;
+      setState(() {
+        _editingMessage = null;
+      });
+      try {
+        final updatedRecord = await _pb.collection('messages').update(msgToUpdate.id, body: {
+          'text': textToSend,
+          'type': isLink ? 'link' : 'text',
+        });
+        globalMessageStream.add(updatedRecord);
+      } catch (e) {
+        debugPrint("Fehler beim Bearbeiten der Nachricht: $e");
+      }
+    } else {
+      final newRecord = await _pb.collection('messages').create(body: {
+        'room': widget.roomId,
+        'text': textToSend,
+        'type': isLink ? 'link' : 'text',
+        'sender': myUsername,
+      });
+      globalMessageStream.add(newRecord);
+    }
   }
 
   bool _isRecording = false;
@@ -1994,21 +2214,56 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       if (path == null) return;
       
-      final multipartFile = await http.MultipartFile.fromPath(
-        'file', 
-        path,
-        contentType: MediaType('audio', 'wav'),
-      );
+      http.MultipartFile multipartFile;
+      File? tempFile;
       
-      final newRecord = await _pb.collection('messages').create(
-        body: {
-          'room': widget.roomId,
-          'type': 'audio',
-          'sender': myUsername,
-        },
-        files: [multipartFile],
-      );
-      globalMessageStream.add(newRecord);
+      if (_roomKey != null) {
+        try {
+          final bytes = await File(path).readAsBytes();
+          final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
+          final tempDir = await getTemporaryDirectory();
+          tempFile = File('${tempDir.path}/encrypted_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
+          await tempFile.writeAsBytes(encryptedBytes);
+          multipartFile = await http.MultipartFile.fromPath(
+            'file',
+            tempFile.path,
+            contentType: MediaType('audio', 'wav'),
+          );
+        } catch (e) {
+          debugPrint("Fehler bei Audio-Verschlüsselung: $e");
+          multipartFile = await http.MultipartFile.fromPath(
+            'file',
+            path,
+            contentType: MediaType('audio', 'wav'),
+          );
+        }
+      } else {
+        multipartFile = await http.MultipartFile.fromPath(
+          'file', 
+          path,
+          contentType: MediaType('audio', 'wav'),
+        );
+      }
+      
+      try {
+        final newRecord = await _pb.collection('messages').create(
+          body: {
+            'room': widget.roomId,
+            'type': 'audio',
+            'sender': myUsername,
+          },
+          files: [multipartFile],
+        );
+        globalMessageStream.add(newRecord);
+      } catch (e) {
+        debugPrint("Fehler beim Senden der Sprachnachricht: $e");
+      } finally {
+        if (tempFile != null) {
+          try {
+            await tempFile.delete();
+          } catch (_) {}
+        }
+      }
     } else {
       if (await _audioRecorder.hasPermission()) {
         final Directory tempDir = Directory.systemTemp;
@@ -2030,16 +2285,44 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
     if (file == null) return;
 
-    final multipartFile = await http.MultipartFile.fromPath('file', file.path);
+    http.MultipartFile multipartFile;
+    File? tempFile;
 
-    await _pb.collection('messages').create(
-      body: {
-        'room': widget.roomId,
-        'type': isVideo ? 'video' : 'image',
-        'sender': myUsername,
-      },
-      files: [multipartFile],
-    );
+    if (_roomKey != null) {
+      try {
+        final bytes = await File(file.path).readAsBytes();
+        final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
+        final tempDir = await getTemporaryDirectory();
+        tempFile = File('${tempDir.path}/encrypted_media_${DateTime.now().millisecondsSinceEpoch}');
+        await tempFile.writeAsBytes(encryptedBytes);
+        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
+      } catch (e) {
+        debugPrint("Fehler bei Medien-Verschlüsselung: $e");
+        multipartFile = await http.MultipartFile.fromPath('file', file.path);
+      }
+    } else {
+      multipartFile = await http.MultipartFile.fromPath('file', file.path);
+    }
+
+    try {
+      final newRecord = await _pb.collection('messages').create(
+        body: {
+          'room': widget.roomId,
+          'type': isVideo ? 'video' : 'image',
+          'sender': myUsername,
+        },
+        files: [multipartFile],
+      );
+      globalMessageStream.add(newRecord);
+    } catch (e) {
+      debugPrint("Fehler beim Senden von Medium: $e");
+    } finally {
+      if (tempFile != null) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   void _showMediaOptions() {
@@ -2495,23 +2778,51 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(right: 12.0),
-                child: CircleAvatar(
-                  radius: 16,
-                  backgroundImage: NetworkImage(_pb.files.getUrl(_roomRecord!, _roomRecord!.getStringValue('icon')).toString()),
+        title: InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => MediaGalleryScreen(
+                  roomId: widget.roomId,
+                  roomName: widget.roomName,
+                  serverUrl: widget.serverUrl,
+                  roomKey: _roomKey,
                 ),
-              )
-            else
-              const ChadLogo(fontSize: 22),
-            if (_roomRecord == null || _roomRecord!.getStringValue('icon').isEmpty)
-              const SizedBox(width: 12),
-            Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
-          ],
+              ),
+            );
+          },
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_roomRecord != null && _roomRecord!.getStringValue('icon').isNotEmpty)
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundImage: NetworkImage(_pb.files.getUrl(_roomRecord!, _roomRecord!.getStringValue('icon')).toString()),
+                  )
+                else if (_localContact != null && getAvatarProvider(_localContact!) != null)
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundImage: getAvatarProvider(_localContact!),
+                  )
+                else
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: Colors.blueAccent.withOpacity(0.2),
+                    child: Icon(
+                      widget.isGroup ? Icons.group_outlined : Icons.person_outline,
+                      size: 18,
+                      color: Colors.blueAccent,
+                    ),
+                  ),
+                const SizedBox(width: 12),
+                Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
+              ],
+            ),
+          ),
         ),
         actions: [
           IconButton(
@@ -2556,13 +2867,19 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
                 final sender = message.getStringValue('sender');
                 
-                final isMe = sender == myUsername;
+                final isMe = isMeSender(sender);
 
                 final createdStr = message.created;
+                final updatedStr = message.updated;
                 final createdDate = DateTime.tryParse(createdStr)?.toLocal();
+                final updatedDate = DateTime.tryParse(updatedStr)?.toLocal();
                 String timeText = '';
                 if (createdDate != null) {
                   timeText = ' • ${createdDate.day.toString().padLeft(2, '0')}.${createdDate.month.toString().padLeft(2, '0')}. ${createdDate.hour.toString().padLeft(2, '0')}:${createdDate.minute.toString().padLeft(2, '0')}';
+                }
+                final isEdited = createdDate != null && updatedDate != null && updatedDate.difference(createdDate).inSeconds > 1;
+                if (isEdited) {
+                  timeText += ' (bearbeitet)';
                 }
 
                 String fileUrl = message.getStringValue('file').isEmpty 
@@ -2571,46 +2888,56 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
                 Widget messageWidget;
 
-                if (type == 'image') {
-                  messageWidget = GestureDetector(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => FullScreenImageScreen(
-                            imageUrl: fileUrl,
+                 if (type == 'image') {
+                  messageWidget = ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: _roomKey != null
+                        ? EncryptedImage(
+                            fileUrl: fileUrl,
+                            roomKey: _roomKey!,
+                            height: 200,
+                          )
+                        : GestureDetector(
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullScreenImageScreen(
+                                    imageUrl: fileUrl,
+                                  ),
+                                ),
+                              );
+                            },
+                            child: Image.network(
+                              fileUrl,
+                              height: 200,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) => Container(
+                                height: 200,
+                                width: 200,
+                                color: Colors.black26,
+                                child: const Center(
+                                  child: Icon(Icons.broken_image, color: Colors.white30, size: 40),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
-                        fileUrl,
-                        height: 200,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => Container(
-                          height: 200,
-                          width: 200,
-                          color: Colors.black26,
-                          child: const Center(
-                            child: Icon(Icons.broken_image, color: Colors.white30, size: 40),
-                          ),
-                        ),
-                      ),
-                    ),
                   );
                 } else if (type == 'video') {
                   messageWidget = InkWell(
                     onTap: () async {
                       if (fileUrl.isNotEmpty) {
-                        try {
-                          await launchUrl(
-                            Uri.parse(fileUrl),
-                            mode: LaunchMode.externalApplication,
-                          );
-                        } catch (e) {
-                          debugPrint("Fehler beim Abspielen des Videos: $e");
+                        if (_roomKey != null) {
+                          _playEncryptedVideo(fileUrl);
+                        } else {
+                          try {
+                            await launchUrl(
+                              Uri.parse(fileUrl),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          } catch (e) {
+                            debugPrint("Fehler beim Abspielen des Videos: $e");
+                          }
                         }
                       }
                     },
@@ -2628,7 +2955,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: Text(text, style: const TextStyle(color: Colors.lightBlue, decoration: TextDecoration.underline, fontSize: 16)),
                   );
                 } else if (type == 'audio') {
-                  messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl);
+                  messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl, roomKey: _roomKey);
                 } else {
                   messageWidget = _buildLinkifiedText(text);
                 }
@@ -2646,19 +2973,24 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           style: const TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ),
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isMe ? Theme.of(context).colorScheme.primaryContainer : const Color(0xFF2A2A3A),
-                          borderRadius: BorderRadius.only(
-                            topLeft: const Radius.circular(16),
-                            topRight: const Radius.circular(16),
-                            bottomLeft: Radius.circular(isMe ? 16 : 0),
-                            bottomRight: Radius.circular(isMe ? 0 : 16),
+                      GestureDetector(
+                        onLongPress: (type == 'text' || type == 'link')
+                            ? () => _showEditDeleteBottomSheet(message, text)
+                            : null,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: isMe ? Theme.of(context).colorScheme.primaryContainer : const Color(0xFF2A2A3A),
+                            borderRadius: BorderRadius.only(
+                              topLeft: const Radius.circular(16),
+                              topRight: const Radius.circular(16),
+                              bottomLeft: Radius.circular(isMe ? 16 : 0),
+                              bottomRight: Radius.circular(isMe ? 0 : 16),
+                            ),
                           ),
+                          child: messageWidget,
                         ),
-                        child: messageWidget,
                       ),
                     ],
                   ),
@@ -2666,38 +2998,69 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               },
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Row(
-              children: [
-                IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _messageController,
-                    decoration: InputDecoration(
-                      hintText: 'Nachricht oder Link...',
-                      filled: true,
-                      fillColor: const Color(0xFF1E1E2E),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
-                    ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_editingMessage != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.3),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.edit, size: 16, color: Colors.grey),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Nachricht bearbeiten',
+                          style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            _editingMessage = null;
+                            _messageController.clear();
+                          });
+                        },
+                        child: const Icon(Icons.close, size: 20, color: Colors.grey),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                _messageController.text.trim().isEmpty
-                    ? IconButton.filled(
-                        onPressed: _toggleRecording,
-                        icon: Icon(_isRecording ? Icons.stop : Icons.mic),
-                        style: IconButton.styleFrom(
-                          backgroundColor: _isRecording ? Colors.red : Theme.of(context).colorScheme.primary,
+              Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Row(
+                  children: [
+                    IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _messageController,
+                        decoration: InputDecoration(
+                          hintText: 'Nachricht oder Link...',
+                          filled: true,
+                          fillColor: const Color(0xFF1E1E2E),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
                         ),
-                      )
-                    : IconButton.filled(
-                        onPressed: _sendTextMessage,
-                        icon: const Icon(Icons.send),
                       ),
-              ],
-            ),
+                    ),
+                    const SizedBox(width: 8),
+                    _messageController.text.trim().isEmpty && _editingMessage == null
+                        ? IconButton.filled(
+                            onPressed: _toggleRecording,
+                            icon: Icon(_isRecording ? Icons.stop : Icons.mic),
+                            style: IconButton.styleFrom(
+                              backgroundColor: _isRecording ? Colors.red : Theme.of(context).colorScheme.primary,
+                            ),
+                          )
+                        : IconButton.filled(
+                            onPressed: _sendTextMessage,
+                            icon: Icon(_editingMessage != null ? Icons.check : Icons.send),
+                          ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -2981,7 +3344,8 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
 // --- AUDIO BUBBLE ---
 class AudioBubble extends StatefulWidget {
   final String fileUrl;
-  const AudioBubble({super.key, required this.fileUrl});
+  final String? roomKey;
+  const AudioBubble({super.key, required this.fileUrl, this.roomKey});
 
   @override
   State<AudioBubble> createState() => _AudioBubbleState();
@@ -2992,8 +3356,15 @@ class _AudioBubbleState extends State<AudioBubble> {
   bool _isPlaying = false;
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
+  
+  File? _decryptedFile;
+  bool _isDecrypting = false;
+  String? _decryptError;
 
   Source _getSource() {
+    if (widget.roomKey != null && _decryptedFile != null) {
+      return DeviceFileSource(_decryptedFile!.path);
+    }
     if (widget.fileUrl.startsWith('http://') || widget.fileUrl.startsWith('https://')) {
       return UrlSource(widget.fileUrl);
     } else {
@@ -3005,7 +3376,12 @@ class _AudioBubbleState extends State<AudioBubble> {
   void initState() {
     super.initState();
     _audioPlayer = AudioPlayer();
-    _audioPlayer.setSource(_getSource()).catchError((_) {});
+    
+    if (widget.roomKey != null) {
+      _loadAndDecrypt();
+    } else {
+      _audioPlayer.setSource(_getSource()).catchError((_) {});
+    }
 
     _audioPlayer.onPlayerStateChanged.listen((state) {
       if (mounted) {
@@ -3033,6 +3409,55 @@ class _AudioBubbleState extends State<AudioBubble> {
     });
   }
 
+  Future<void> _loadAndDecrypt() async {
+    if (widget.roomKey == null) return;
+    setState(() {
+      _isDecrypting = true;
+      _decryptError = null;
+    });
+
+    try {
+      final urlBytes = utf8.encode(widget.fileUrl);
+      final urlHash = sha256.convert(urlBytes).toString();
+      final tempDir = await getTemporaryDirectory();
+      final localFile = File('${tempDir.path}/decrypted_audio_$urlHash.wav');
+
+      if (await localFile.exists()) {
+        if (mounted) {
+          setState(() {
+            _decryptedFile = localFile;
+            _isDecrypting = false;
+          });
+          _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+        }
+        return;
+      }
+
+      final response = await http.get(Uri.parse(widget.fileUrl));
+      if (response.statusCode != 200) {
+        throw Exception('Download failed: ${response.statusCode}');
+      }
+
+      final decryptedBytes = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey!);
+      await localFile.writeAsBytes(decryptedBytes);
+
+      if (mounted) {
+        setState(() {
+          _decryptedFile = localFile;
+          _isDecrypting = false;
+        });
+        _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _decryptError = e.toString();
+          _isDecrypting = false;
+        });
+      }
+    }
+  }
+
   @override
   void dispose() {
     _audioPlayer.dispose();
@@ -3040,6 +3465,7 @@ class _AudioBubbleState extends State<AudioBubble> {
   }
 
   void _playPause() async {
+    if (_isDecrypting) return;
     if (_isPlaying) {
       await _audioPlayer.pause();
     } else {
@@ -3053,14 +3479,25 @@ class _AudioBubbleState extends State<AudioBubble> {
 
   @override
   Widget build(BuildContext context) {
+    Widget playIcon = _isDecrypting
+        ? const SizedBox(
+            width: 36,
+            height: 36,
+            child: Padding(
+              padding: EdgeInsets.all(8.0),
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.yellowAccent),
+            ),
+          )
+        : IconButton(
+            icon: Icon(_isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 36),
+            color: _decryptError != null ? Colors.redAccent : Colors.yellowAccent,
+            onPressed: _playPause,
+          );
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          icon: Icon(_isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 36),
-          color: Colors.yellowAccent,
-          onPressed: _playPause,
-        ),
+        playIcon,
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3103,7 +3540,7 @@ Future<void> initializeBackgroundService() async {
       autoStart: false, // Fix für Android 14+ Watchdog Crash
       autoStartOnBoot: false, // Wichtig für Android 14+, sonst crasht der Watchdog
       isForegroundMode: true,
-      notificationChannelId: 'chad_chat_notifications_v2',
+      notificationChannelId: 'chad_foreground_service',
       initialNotificationTitle: 'CHAD Message aktiv',
       initialNotificationContent: 'Läuft im Hintergrund...',
       foregroundServiceTypes: [AndroidForegroundType.remoteMessaging],
@@ -3113,6 +3550,8 @@ Future<void> initializeBackgroundService() async {
 
   if (!await service.isRunning()) {
     await service.startService();
+  } else {
+    service.invoke('reloadListeners');
   }
 }
 
@@ -3127,8 +3566,34 @@ void onStart(ServiceInstance service) async {
       InitializationSettings(android: initializationSettingsAndroid);
   await bgNotifications.initialize(initializationSettings);
 
+  final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+      bgNotifications.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+  
+  if (androidImplementation != null) {
+    const AndroidNotificationChannel channel = AndroidNotificationChannel(
+      'chad_chat_notifications_v3',
+      'CHAD Message',
+      description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+      importance: Importance.max,
+      playSound: true,
+    );
+
+    const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
+      'chad_foreground_service',
+      'CHAD Hintergrunddienst',
+      description: 'Hintergrund-Synchronisation für neue Nachrichten',
+      importance: Importance.low,
+      playSound: false,
+      enableVibration: false,
+    );
+
+    await androidImplementation.createNotificationChannel(channel);
+    await androidImplementation.createNotificationChannel(foregroundChannel);
+  }
+
   final prefs = await SharedPreferences.getInstance();
-  final bgServerUrl = prefs.getString('server_url') ?? 'https://beetec.org';
+  final bgServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
   final bgUsername = prefs.getString('username') ?? "";
 
   final Set<String> bgUniqueServers = { bgServerUrl };
@@ -3150,8 +3615,13 @@ void onStart(ServiceInstance service) async {
       final client = PocketBaseManager.getClient(url);
       final unsub = await client.collection('messages').subscribe('*', (e) async {
         if (e.action == 'create' && e.record != null) {
+          // Reload SharedPreferences in the background isolate to get latest keys/contacts
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.reload();
+          
+          final currentBgUsername = prefs.getString('username') ?? "";
           final sender = e.record!.getStringValue('sender');
-          if (sender == bgUsername) return;
+          if (sender == currentBgUsername) return;
 
           try {
             final roomId = e.record!.getStringValue('room');
@@ -3256,7 +3726,7 @@ void onStart(ServiceInstance service) async {
 
             const AndroidNotificationDetails androidPlatformChannelSpecifics =
                 AndroidNotificationDetails(
-              'chad_chat_notifications_v2',
+              'chad_chat_notifications_v3',
               'CHAD Message',
               importance: Importance.max,
               priority: Priority.high,
@@ -3286,6 +3756,34 @@ void onStart(ServiceInstance service) async {
     setupBgListener(url);
   }
 
+  // Listen for reload event to refresh connections and SharedPreferences
+  service.on('reloadListeners').listen((event) async {
+    await prefs.reload();
+    final updatedServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+    final Set<String> updatedServers = { updatedServerUrl };
+    try {
+      final contactsJson = prefs.getString('contacts_list') ?? '[]';
+      final List<dynamic> decoded = jsonDecode(contactsJson);
+      for (final c in decoded) {
+        final sUrl = c['server_url']?.toString() ?? '';
+        if (sUrl.isNotEmpty) {
+          updatedServers.add(sUrl);
+        }
+      }
+    } catch (_) {}
+
+    // Unsubscribe from existing listeners
+    for (final unsub in bgSubscriptions.values) {
+      try { await unsub(); } catch (_) {}
+    }
+    bgSubscriptions.clear();
+
+    // Setup new listeners
+    for (final url in updatedServers) {
+      setupBgListener(url);
+    }
+  });
+
   service.on('stopService').listen((event) async {
     for (final unsub in bgSubscriptions.values) {
       try { await unsub(); } catch (_) {}
@@ -3297,8 +3795,9 @@ void onStart(ServiceInstance service) async {
 
 // --- FULL SCREEN IMAGE SCREEN ---
 class FullScreenImageScreen extends StatelessWidget {
-  final String imageUrl;
-  const FullScreenImageScreen({super.key, required this.imageUrl});
+  final String? imageUrl;
+  final File? imageFile;
+  const FullScreenImageScreen({super.key, this.imageUrl, this.imageFile});
 
   @override
   Widget build(BuildContext context) {
@@ -3315,24 +3814,635 @@ class FullScreenImageScreen extends StatelessWidget {
           boundaryMargin: const EdgeInsets.all(20),
           minScale: 0.5,
           maxScale: 4.0,
-          child: Image.network(
-            imageUrl,
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return Center(
-                child: CircularProgressIndicator(
-                  value: loadingProgress.expectedTotalBytes != null
-                      ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
-                      : null,
+          child: imageFile != null
+              ? Image.file(imageFile!)
+              : Image.network(
+                  imageUrl!,
+                  loadingBuilder: (context, child, loadingProgress) {
+                    if (loadingProgress == null) return child;
+                    return Center(
+                      child: CircularProgressIndicator(
+                        value: loadingProgress.expectedTotalBytes != null
+                            ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
+                            : null,
+                      ),
+                    );
+                  },
+                  errorBuilder: (context, error, stackTrace) => const Center(
+                    child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
+                  ),
                 ),
-              );
-            },
-            errorBuilder: (context, error, stackTrace) => const Center(
-              child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
-            ),
-          ),
         ),
       ),
+    );
+  }
+}
+
+// --- MEDIA GALLERY SCREEN ---
+class MediaGalleryScreen extends StatefulWidget {
+  final String roomId;
+  final String roomName;
+  final String serverUrl;
+  final String? roomKey;
+
+  const MediaGalleryScreen({
+    super.key,
+    required this.roomId,
+    required this.roomName,
+    required this.serverUrl,
+    required this.roomKey,
+  });
+
+  @override
+  State<MediaGalleryScreen> createState() => _MediaGalleryScreenState();
+}
+
+class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
+  List<RecordModel> _mediaMessages = [];
+  bool _isLoading = true;
+  String? _error;
+
+  PocketBase get _pb => PocketBaseManager.getClient(widget.serverUrl);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMedia();
+  }
+
+  void _loadMedia() async {
+    try {
+      final result = await _pb.collection('messages').getFullList(
+        filter: 'room = "${widget.roomId}" && (type = "image" || type = "video")',
+        sort: '-created',
+      );
+      if (mounted) {
+        setState(() {
+          _mediaMessages = result;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Laden der Galerie: $e");
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _playEncryptedVideo(String url) async {
+    if (widget.roomKey == null) {
+      try {
+        await launchUrl(
+          Uri.parse(url),
+          mode: LaunchMode.externalApplication,
+        );
+      } catch (e) {
+        debugPrint("Fehler beim Abspielen des Videos: $e");
+      }
+      return;
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+      );
+    }
+
+    try {
+      final urlBytes = utf8.encode(url);
+      final urlHash = sha256.convert(urlBytes).toString();
+      final tempDir = await getTemporaryDirectory();
+      final localFile = File('${tempDir.path}/decrypted_video_$urlHash.mp4');
+
+      if (!await localFile.exists()) {
+        final response = await http.get(Uri.parse(url));
+        if (response.statusCode == 200) {
+          final decrypted = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey!);
+          await localFile.writeAsBytes(decrypted);
+        } else {
+          throw Exception('Download failed: ${response.statusCode}');
+        }
+      }
+
+      await launchUrl(
+        Uri.file(localFile.path),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      debugPrint("Fehler beim Entschlüsseln/Abspielen des Videos: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Fehler: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF13131A),
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.roomName,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+            ),
+            Text(
+              'Geteilte Medien',
+              style: TextStyle(fontSize: 12, color: Colors.blueAccent.withOpacity(0.8)),
+            ),
+          ],
+        ),
+        backgroundColor: const Color(0xFF1E1E2E),
+        elevation: 0,
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Text(
+                      'Fehler beim Laden: $_error',
+                      style: const TextStyle(color: Colors.redAccent),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : _mediaMessages.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.perm_media_outlined,
+                            size: 64,
+                            color: Colors.white24,
+                          ),
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Keine geteilten Medien',
+                            style: TextStyle(fontSize: 16, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                    )
+                  : GridView.builder(
+                      padding: const EdgeInsets.all(12),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                        childAspectRatio: 1.0,
+                      ),
+                      itemCount: _mediaMessages.length,
+                      itemBuilder: (context, index) {
+                        final message = _mediaMessages[index];
+                        final type = message.getStringValue('type');
+                        final file = message.getStringValue('file');
+                        
+                        if (file.isEmpty) return const SizedBox.shrink();
+                        
+                        final fileUrl = _pb.files.getUrl(message, file).toString();
+
+                        if (type == 'image') {
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              color: Colors.black26,
+                              child: widget.roomKey != null
+                                  ? EncryptedImage(
+                                      fileUrl: fileUrl,
+                                      roomKey: widget.roomKey!,
+                                      fit: BoxFit.cover,
+                                    )
+                                  : GestureDetector(
+                                      onTap: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (context) => FullScreenImageScreen(
+                                              imageUrl: fileUrl,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      child: Image.network(
+                                        fileUrl,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (context, error, stackTrace) => const Center(
+                                          child: Icon(Icons.broken_image, color: Colors.white30),
+                                        ),
+                                      ),
+                                    ),
+                            ),
+                          );
+                        } else if (type == 'video') {
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () => _playEncryptedVideo(fileUrl),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Container(
+                                      color: const Color(0xFF1E1E2E),
+                                      child: const Icon(
+                                        Icons.videocam,
+                                        size: 40,
+                                        color: Colors.white24,
+                                      ),
+                                    ),
+                                    Center(
+                                      child: Container(
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black45,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: Colors.white70, width: 1.5),
+                                        ),
+                                        child: const Icon(
+                                          Icons.play_arrow,
+                                          size: 24,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      bottom: 6,
+                                      right: 6,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black87,
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.play_circle_fill, size: 10, color: Colors.blueAccent),
+                                            SizedBox(width: 4),
+                                            Text(
+                                              'VIDEO',
+                                              style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.white),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                        
+                        return const SizedBox.shrink();
+                      },
+                    ),
+    );
+  }
+}
+
+// --- ENCRYPTED IMAGE WIDGET ---
+class EncryptedImage extends StatefulWidget {
+  final String fileUrl;
+  final String roomKey;
+  final double? height;
+  final BoxFit fit;
+
+  const EncryptedImage({
+    super.key,
+    required this.fileUrl,
+    required this.roomKey,
+    this.height,
+    this.fit = BoxFit.cover,
+  });
+
+  @override
+  State<EncryptedImage> createState() => _EncryptedImageState();
+}
+
+class _EncryptedImageState extends State<EncryptedImage> {
+  File? _decryptedFile;
+  bool _isLoading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAndDecrypt();
+  }
+
+  @override
+  void didUpdateWidget(EncryptedImage oldWidget) {
+     super.didUpdateWidget(oldWidget);
+     if (oldWidget.fileUrl != widget.fileUrl || oldWidget.roomKey != widget.roomKey) {
+       _loadAndDecrypt();
+     }
+  }
+
+  Future<void> _loadAndDecrypt() async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      final urlBytes = utf8.encode(widget.fileUrl);
+      final urlHash = sha256.convert(urlBytes).toString();
+      final tempDir = await getTemporaryDirectory();
+      final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
+
+      if (await localFile.exists()) {
+        if (mounted) {
+          setState(() {
+            _decryptedFile = localFile;
+            _isLoading = false;
+          });
+        }
+        return;
+      }
+
+      final response = await http.get(Uri.parse(widget.fileUrl));
+      if (response.statusCode != 200) {
+        throw Exception('Download failed: ${response.statusCode}');
+      }
+
+      final decryptedBytes = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey);
+      await localFile.writeAsBytes(decryptedBytes);
+
+      if (mounted) {
+        setState(() {
+          _decryptedFile = localFile;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return SizedBox(
+        height: widget.height ?? 200,
+        width: 200,
+        child: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_error != null) {
+      return Container(
+        height: widget.height ?? 200,
+        width: 200,
+        color: Colors.black26,
+        child: const Center(
+          child: Icon(Icons.broken_image, color: Colors.white30, size: 40),
+        ),
+      );
+    }
+
+    if (_decryptedFile != null) {
+      return GestureDetector(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => FullScreenImageScreen(
+                imageFile: _decryptedFile,
+              ),
+            ),
+          );
+        },
+        child: Image.file(
+          _decryptedFile!,
+          height: widget.height,
+          fit: widget.fit,
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
+}
+
+// --- MY QR DIALOG ---
+class MyQRDialog extends StatefulWidget {
+  final String myContactId;
+  final String myUsername;
+  final String serverUrl;
+
+  const MyQRDialog({
+    super.key,
+    required this.myContactId,
+    required this.myUsername,
+    required this.serverUrl,
+  });
+
+  @override
+  State<MyQRDialog> createState() => _MyQRDialogState();
+}
+
+class _MyQRDialogState extends State<MyQRDialog> {
+  String? _inviteId;
+  bool _isLoading = true;
+  String? _error;
+  PocketBase? _pbClient;
+  UnsubscribeFunc? _unsubscribeInvite;
+
+  @override
+  void initState() {
+    super.initState();
+    _pbClient = PocketBaseManager.getClient(widget.serverUrl);
+    _generateInvite();
+  }
+
+  Future<void> _generateInvite() async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      if (_unsubscribeInvite != null) {
+        try {
+          await _unsubscribeInvite!();
+        } catch (_) {}
+        _unsubscribeInvite = null;
+      }
+
+      final random = Random.secure();
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      final customId = List.generate(15, (index) => chars[random.nextInt(chars.length)]).join();
+
+      final record = await _pbClient!.collection('invites').create(body: {
+        'id': customId,
+        'creator_id': widget.myContactId,
+        'creator_name': widget.myUsername,
+        'server_url': widget.serverUrl,
+      });
+
+      if (!mounted) {
+        try {
+          await _pbClient!.collection('invites').delete(record.id);
+        } catch (_) {}
+        return;
+      }
+
+      setState(() {
+        _inviteId = record.id;
+        _isLoading = false;
+      });
+
+      _unsubscribeInvite = await _pbClient!.collection('invites').subscribe(record.id, (e) async {
+        if (e.action == 'delete') {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Kontakt erfolgreich verbunden!')),
+          );
+          _generateInvite();
+        }
+      });
+    } catch (e) {
+      debugPrint('Fehler beim Erstellen des QR-Codes: $e');
+      if (e is ClientException) {
+        debugPrint('PocketBase ClientException Response: ${e.response}');
+      }
+      if (mounted) {
+        setState(() {
+          _error = 'Fehler beim Erstellen des QR-Codes: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _cleanupInvite() async {
+    if (_unsubscribeInvite != null) {
+      try {
+        await _unsubscribeInvite!();
+      } catch (_) {}
+      _unsubscribeInvite = null;
+    }
+    if (_inviteId != null && _pbClient != null) {
+      final idToDelete = _inviteId!;
+      _inviteId = null;
+      try {
+        await _pbClient!.collection('invites').delete(idToDelete);
+      } catch (e) {
+        debugPrint('Fehler beim Löschen des unbenutzten Tickets: $e');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _cleanupInvite();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget content;
+
+    if (_isLoading) {
+      content = const SizedBox(
+        height: 200,
+        child: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    } else if (_error != null) {
+      content = SizedBox(
+        height: 200,
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                child: Text(_error!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: _generateInvite,
+                child: const Text('Erneut versuchen'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      final payload = jsonEncode({
+        'action': 'chad_invite',
+        'invite_id': _inviteId,
+        'home_server': widget.serverUrl,
+      });
+
+      content = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Lass diesen Code von einem Kontakt scannen, um euch anonym und sicher zu verbinden:',
+            style: TextStyle(fontSize: 14, color: Colors.white70),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 16),
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.all(12),
+            child: QrImageView(
+              data: payload,
+              version: QrVersions.auto,
+              size: 200.0,
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'Einweg-Code (wird nach Scan entwertet):',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            _inviteId ?? '',
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 16, color: Colors.yellowAccent),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      );
+    }
+
+    return AlertDialog(
+      title: const Text('Mein Kontakt-QR-Code'),
+      content: SizedBox(
+        width: 320,
+        child: content,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Schließen'),
+        ),
+      ],
     );
   }
 }

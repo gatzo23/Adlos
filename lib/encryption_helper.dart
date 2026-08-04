@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
@@ -113,6 +114,48 @@ class EncryptionHelper {
     } catch (e) {
       debugPrint("Fehler bei Passwort-Entschlüsselung: $e");
       return null;
+    }
+  }
+
+  /// Verschlüsselt eine Datei (Bytes) mit dem übergebenen Base64-Schlüssel.
+  /// Das Ergebnis enthält die ersten 16 Bytes als IV gefolgt von den verschlüsselten Daten.
+  static Uint8List encryptBytes(Uint8List fileBytes, String keyBase64) {
+    try {
+      final decodedKey = base64Url.decode(keyBase64);
+      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final iv = enc.IV.fromSecureRandom(16);
+      final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+      
+      final encrypted = encrypter.encryptBytes(fileBytes, iv: iv);
+      
+      final builder = BytesBuilder();
+      builder.add(iv.bytes);
+      builder.add(encrypted.bytes);
+      return builder.toBytes();
+    } catch (e) {
+      debugPrint("Fehler bei der Dateiverschlüsselung: $e");
+      return fileBytes;
+    }
+  }
+
+  /// Entschlüsselt eine Datei (Bytes) mit dem übergebenen Base64-Schlüssel.
+  /// Erwartet, dass die ersten 16 Bytes der IV entsprechen.
+  static Uint8List decryptBytes(Uint8List encryptedFileBytes, String keyBase64) {
+    if (encryptedFileBytes.length <= 16) return encryptedFileBytes;
+    try {
+      final ivBytes = encryptedFileBytes.sublist(0, 16);
+      final cipherBytes = encryptedFileBytes.sublist(16);
+      
+      final iv = enc.IV(ivBytes);
+      final decodedKey = base64Url.decode(keyBase64);
+      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+      
+      final decrypted = encrypter.decryptBytes(enc.Encrypted(cipherBytes), iv: iv);
+      return Uint8List.fromList(decrypted);
+    } catch (e) {
+      debugPrint("Fehler bei der Dateientschlüsselung: $e");
+      return encryptedFileBytes;
     }
   }
 }
