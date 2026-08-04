@@ -2923,6 +2923,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                                 ),
                               );
                             },
+                            onLongPress: () {
+                              _showSharePhotoModal(context, imageUrl: fileUrl);
+                            },
                             child: Image.network(
                               fileUrl,
                               height: 200,
@@ -3836,9 +3839,18 @@ class FullScreenImageScreen extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.share, color: Colors.white),
+            tooltip: 'Foto teilen',
+            onPressed: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile),
+          ),
+        ],
       ),
-      body: Center(
-        child: InteractiveViewer(
+      body: GestureDetector(
+        onLongPress: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile),
+        child: Center(
+          child: InteractiveViewer(
           panEnabled: true,
           boundaryMargin: const EdgeInsets.all(20),
           minScale: 0.5,
@@ -3861,6 +3873,7 @@ class FullScreenImageScreen extends StatelessWidget {
                     child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
                   ),
                 ),
+          ),
         ),
       ),
     );
@@ -4064,6 +4077,9 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                                           ),
                                         );
                                       },
+                                      onLongPress: () {
+                                        _showSharePhotoModal(context, imageUrl: fileUrl, roomKey: widget.roomKey);
+                                      },
                                       child: Image.network(
                                         fileUrl,
                                         fit: BoxFit.cover,
@@ -4143,12 +4159,237 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
   }
 }
 
+// --- PHOTO SHARING & FORWARDING HELPER ---
+void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFile, String? roomKey}) async {
+  final contacts = await getContacts();
+  if (contacts.isEmpty) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Keine Kontakte zum Teilen vorhanden.')),
+      );
+    }
+    return;
+  }
+
+  final prefs = await SharedPreferences.getInstance();
+  final myContactId = prefs.getString('contact_id') ?? '';
+  final myUsername = prefs.getString('username') ?? '';
+  final myServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+
+  final Set<String> selectedContactIds = {};
+
+  if (!context.mounted) return;
+
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: const Color(0xFF1E1E2E),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (modalContext) {
+      return StatefulBuilder(
+        builder: (context, setModalState) {
+          return Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Foto teilen mit...',
+                      style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white70),
+                      onPressed: () => Navigator.pop(modalContext),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.4,
+                  ),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: contacts.length,
+                    itemBuilder: (context, index) {
+                      final contact = contacts[index];
+                      final isSelected = selectedContactIds.contains(contact.id);
+                      return CheckboxListTile(
+                        activeColor: Colors.deepPurpleAccent,
+                        checkColor: Colors.white,
+                        title: Text(contact.name, style: const TextStyle(color: Colors.white)),
+                        value: isSelected,
+                        onChanged: (val) {
+                          setModalState(() {
+                            if (val == true) {
+                              selectedContactIds.add(contact.id);
+                            } else {
+                              selectedContactIds.remove(contact.id);
+                            }
+                          });
+                        },
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.send),
+                    label: Text(
+                      selectedContactIds.isEmpty
+                          ? 'Wähle einen Kontakt'
+                          : 'Teilen (${selectedContactIds.length})',
+                    ),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      backgroundColor: Colors.deepPurpleAccent,
+                    ),
+                    onPressed: selectedContactIds.isEmpty
+                        ? null
+                        : () async {
+                            Navigator.pop(modalContext);
+                            _processSharePhoto(
+                              context,
+                              selectedContactIds: selectedContactIds,
+                              contacts: contacts,
+                              myContactId: myContactId,
+                              myUsername: myUsername,
+                              myServerUrl: myServerUrl,
+                              imageUrl: imageUrl,
+                              imageFile: imageFile,
+                              roomKey: roomKey,
+                            );
+                          },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+Future<void> _processSharePhoto(
+  BuildContext context, {
+  required Set<String> selectedContactIds,
+  required List<Contact> contacts,
+  required String myContactId,
+  required String myUsername,
+  required String myServerUrl,
+  String? imageUrl,
+  File? imageFile,
+  String? roomKey,
+}) async {
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Foto wird geteilt...')),
+    );
+  }
+
+  try {
+    Uint8List? rawBytes;
+    if (imageFile != null && await imageFile.exists()) {
+      rawBytes = await imageFile.readAsBytes();
+    } else if (imageUrl != null && imageUrl.isNotEmpty) {
+      final resp = await http.get(Uri.parse(imageUrl));
+      if (resp.statusCode == 200) {
+        if (roomKey != null && roomKey.isNotEmpty) {
+          rawBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey);
+        } else {
+          rawBytes = resp.bodyBytes;
+        }
+      }
+    }
+
+    if (rawBytes == null || rawBytes.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Fehler beim Laden des Fotos.')),
+        );
+      }
+      return;
+    }
+
+    int successCount = 0;
+    final tempDir = await getTemporaryDirectory();
+
+    for (final contactId in selectedContactIds) {
+      final contact = contacts.firstWhere((c) => c.id == contactId, orElse: () => Contact(id: '', name: '', serverUrl: ''));
+      if (contact.id.isEmpty) continue;
+
+      final targetRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final targetRoomKey = await EncryptionHelper.getRoomKey(targetRoomId);
+
+      File? tempFile;
+      http.MultipartFile multipartFile;
+
+      if (targetRoomKey != null) {
+        final encryptedBytes = EncryptionHelper.encryptBytes(rawBytes, targetRoomKey);
+        tempFile = File('${tempDir.path}/share_enc_${DateTime.now().millisecondsSinceEpoch}.jpg');
+        await tempFile.writeAsBytes(encryptedBytes);
+        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
+      } else {
+        tempFile = File('${tempDir.path}/share_raw_${DateTime.now().millisecondsSinceEpoch}.jpg');
+        await tempFile.writeAsBytes(rawBytes);
+        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
+      }
+
+      try {
+        final targetServer = contact.serverUrl.isNotEmpty ? contact.serverUrl : myServerUrl;
+        final targetPb = PocketBaseManager.getClient(targetServer);
+        final newRecord = await targetPb.collection('messages').create(
+          body: {
+            'room': targetRoomId,
+            'type': 'image',
+            'sender': myUsername,
+          },
+          files: [multipartFile],
+        );
+        try {
+          await targetPb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+        } catch (_) {}
+        successCount++;
+      } catch (err) {
+        debugPrint("Fehler beim Teilen an ${contact.name}: $err");
+      } finally {
+        if (tempFile != null) {
+          try { await tempFile.delete(); } catch (_) {}
+        }
+      }
+    }
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Foto erfolgreich an $successCount Kontakt(e) geteilt!')),
+      );
+    }
+  } catch (e) {
+    debugPrint("Fehler beim Teilen des Fotos: $e");
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Fehler beim Teilen: $e')),
+      );
+    }
+  }
+}
+
 // --- ENCRYPTED IMAGE WIDGET ---
 class EncryptedImage extends StatefulWidget {
   final String fileUrl;
   final String roomKey;
   final double? height;
   final BoxFit fit;
+  final VoidCallback? onLongPress;
 
   const EncryptedImage({
     super.key,
@@ -4156,6 +4397,7 @@ class EncryptedImage extends StatefulWidget {
     required this.roomKey,
     this.height,
     this.fit = BoxFit.cover,
+    this.onLongPress,
   });
 
   @override
@@ -4260,6 +4502,9 @@ class _EncryptedImageState extends State<EncryptedImage> {
               ),
             ),
           );
+        },
+        onLongPress: widget.onLongPress ?? () {
+          _showSharePhotoModal(context, imageFile: _decryptedFile, imageUrl: widget.fileUrl, roomKey: widget.roomKey);
         },
         child: Image.file(
           _decryptedFile!,
