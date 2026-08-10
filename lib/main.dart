@@ -224,6 +224,7 @@ class Contact {
   final String serverUrl;
   final bool isGroup;
   final String? avatarBase64;
+  final bool isSelf;
 
   Contact({
     required this.id,
@@ -231,6 +232,7 @@ class Contact {
     required this.serverUrl,
     this.isGroup = false,
     this.avatarBase64,
+    this.isSelf = false,
   });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
@@ -240,6 +242,7 @@ class Contact {
       serverUrl: json['server_url'] ?? '',
       isGroup: json['is_group'] ?? false,
       avatarBase64: json['avatar_base64'],
+      isSelf: json['is_self'] ?? false,
     );
   }
 
@@ -249,19 +252,45 @@ class Contact {
     'server_url': serverUrl,
     'is_group': isGroup,
     if (avatarBase64 != null) 'avatar_base64': avatarBase64,
+    'is_self': isSelf,
   };
 }
 
 Future<List<Contact>> getContacts() async {
   final prefs = await SharedPreferences.getInstance();
   final String? jsonStr = prefs.getString('contacts_list');
-  if (jsonStr == null) return [];
-  try {
-    final List decoded = jsonDecode(jsonStr);
-    return decoded.map((e) => Contact.fromJson(e)).toList();
-  } catch (_) {
-    return [];
+  List<Contact> list = [];
+  if (jsonStr != null && jsonStr.isNotEmpty) {
+    try {
+      final List decoded = jsonDecode(jsonStr);
+      list = decoded.map((e) => Contact.fromJson(e)).toList();
+    } catch (_) {}
   }
+
+  final savedMyId = prefs.getString('my_contact_id') ?? myContactId;
+  final savedMyName = prefs.getString('username') ?? myUsername;
+  final currentServer = prefs.getString('server_url') ?? serverUrl;
+
+  if (savedMyId.isNotEmpty) {
+    final selfName = savedMyName.isNotEmpty ? '$savedMyName (Du)' : 'Notizen (Du)';
+    final selfIndex = list.indexWhere((c) => c.id == savedMyId || c.isSelf);
+    final selfContact = Contact(
+      id: savedMyId,
+      name: selfName,
+      serverUrl: currentServer,
+      isGroup: false,
+      avatarBase64: selfIndex >= 0 ? list[selfIndex].avatarBase64 : null,
+      isSelf: true,
+    );
+
+    if (selfIndex >= 0) {
+      list[selfIndex] = selfContact;
+    } else {
+      list.insert(0, selfContact);
+    }
+  }
+
+  return list;
 }
 
 Future<void> saveContacts(List<Contact> contacts) async {
@@ -873,9 +902,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final list = await getContacts();
     final activeIds = prefs.getStringList('active_chats') ?? [];
+    if (myContactId.isNotEmpty && !activeIds.contains(myContactId)) {
+      activeIds.insert(0, myContactId);
+      await prefs.setStringList('active_chats', activeIds);
+    }
     
     setState(() {
-      _contacts = list..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      _contacts = list..sort((a, b) {
+        if (a.isSelf) return -1;
+        if (b.isSelf) return 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
       _activeChatContactIds = activeIds;
     });
     _loadUnreadCounts();
@@ -1911,11 +1948,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
-              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+              backgroundColor: contact.isSelf 
+                  ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                  : (contact.isGroup 
+                      ? Colors.orange.withValues(alpha: 0.2) 
+                      : Theme.of(context).colorScheme.primaryContainer),
               backgroundImage: getAvatarProvider(contact),
-              child: getAvatarProvider(contact) != null ? null : Icon(contact.isGroup ? Icons.group : Icons.person, color: Colors.white),
+              child: getAvatarProvider(contact) != null 
+                  ? null 
+                  : Icon(
+                      contact.isSelf 
+                          ? Icons.bookmark_rounded 
+                          : (contact.isGroup ? Icons.group : Icons.person), 
+                      color: contact.isSelf 
+                          ? const Color(0xFF818cf8) 
+                          : (contact.isGroup ? Colors.orange : Colors.white),
+                    ),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            subtitle: contact.isSelf 
+                ? const Text('Notizen & Nachrichten an dich selbst', style: TextStyle(color: Colors.white54, fontSize: 12))
+                : null,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1965,21 +2018,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                         leading: CircleAvatar(
-                          backgroundColor: contact.isGroup 
-                              ? Colors.orange.withOpacity(0.2) 
-                              : const Color(0xFF4CAF50).withOpacity(0.2),
+                          backgroundColor: contact.isSelf
+                              ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                              : (contact.isGroup 
+                                  ? Colors.orange.withValues(alpha: 0.2) 
+                                  : const Color(0xFF4CAF50).withValues(alpha: 0.2)),
                           backgroundImage: getAvatarProvider(contact),
                           child: getAvatarProvider(contact) != null 
                               ? null 
                               : Icon(
-                                  contact.isGroup ? Icons.group : Icons.person, 
-                                  color: contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)
+                                  contact.isSelf
+                                      ? Icons.bookmark_rounded
+                                      : (contact.isGroup ? Icons.group : Icons.person), 
+                                  color: contact.isSelf
+                                      ? const Color(0xFF818cf8)
+                                      : (contact.isGroup ? Colors.orange : const Color(0xFF4CAF50))
                                 ),
                         ),
                         title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
                         subtitle: Text(
-                          contact.isGroup ? 'Gruppen-Chat' : 'ID: ${contact.id}', 
-                          style: const TextStyle(color: Colors.white30, fontSize: 11)
+                          contact.isSelf 
+                              ? 'Notizen & Nachrichten an dich selbst'
+                              : (contact.isGroup ? 'Gruppen-Chat' : 'ID: ${contact.id}'), 
+                          style: TextStyle(color: contact.isSelf ? Colors.white54 : Colors.white30, fontSize: 11)
                         ),
                         trailing: const Icon(Icons.chat, color: Colors.white70),
                         onTap: () => _startChatWithContact(contact),
@@ -2988,15 +3049,29 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 else
                   CircleAvatar(
                     radius: 16,
-                    backgroundColor: Colors.blueAccent.withOpacity(0.2),
+                    backgroundColor: (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                        ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                        : Colors.blueAccent.withValues(alpha: 0.2),
                     child: Icon(
-                      widget.isGroup ? Icons.group_outlined : Icons.person_outline,
+                      (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                          ? Icons.bookmark_rounded
+                          : (widget.isGroup ? Icons.group_outlined : Icons.person_outline),
                       size: 18,
-                      color: Colors.blueAccent,
+                      color: (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                          ? const Color(0xFF818cf8)
+                          : Colors.blueAccent,
                     ),
                   ),
                 const SizedBox(width: 12),
-                Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
+                    if (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                      const Text('Notizen an mich', style: TextStyle(fontSize: 11, color: Colors.white38)),
+                  ],
+                ),
               ],
             ),
           ),
