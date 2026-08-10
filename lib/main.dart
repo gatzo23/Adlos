@@ -2495,91 +2495,251 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
 
   void _pickAndSendMedia(ImageSource source, bool isVideo) async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? file = isVideo
-        ? await picker.pickVideo(source: source)
-        : await picker.pickImage(source: source, imageQuality: 80);
+    try {
+      if (!kIsWeb && Platform.isAndroid) {
+        if (source == ImageSource.camera) {
+          var status = await Permission.camera.request();
+          if (status.isDenied || status.isPermanentlyDenied) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
+              );
+            }
+            return;
+          }
+        } else {
+          await Permission.photos.request();
+          await Permission.storage.request();
+        }
+      }
 
-    if (file == null) return;
+      final ImagePicker picker = ImagePicker();
+      final XFile? file = isVideo
+          ? await picker.pickVideo(source: source)
+          : await picker.pickImage(source: source, imageQuality: 80);
 
-    http.MultipartFile multipartFile;
-    File? tempFile;
+      if (file == null) return;
 
-    if (_roomKey != null) {
-      try {
-        final bytes = await File(file.path).readAsBytes();
-        final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
-        final tempDir = await getTemporaryDirectory();
-        tempFile = File('${tempDir.path}/encrypted_media_${DateTime.now().millisecondsSinceEpoch}');
-        await tempFile.writeAsBytes(encryptedBytes);
-        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
-      } catch (e) {
-        debugPrint("Fehler bei Medien-Verschlüsselung: $e");
+      http.MultipartFile multipartFile;
+      File? tempFile;
+
+      if (_roomKey != null) {
+        try {
+          final bytes = await File(file.path).readAsBytes();
+          final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
+          final tempDir = await getTemporaryDirectory();
+          tempFile = File('${tempDir.path}/encrypted_media_${DateTime.now().millisecondsSinceEpoch}');
+          await tempFile.writeAsBytes(encryptedBytes);
+          multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
+        } catch (e) {
+          debugPrint("Fehler bei Medien-Verschlüsselung: $e");
+          multipartFile = await http.MultipartFile.fromPath('file', file.path);
+        }
+      } else {
         multipartFile = await http.MultipartFile.fromPath('file', file.path);
       }
-    } else {
-      multipartFile = await http.MultipartFile.fromPath('file', file.path);
-    }
 
-    try {
-      final newRecord = await _pb.collection('messages').create(
-        body: {
-          'room': widget.roomId,
-          'type': isVideo ? 'video' : 'image',
-          'sender': myUsername,
-        },
-        files: [multipartFile],
-      );
-      globalMessageStream.add(newRecord);
       try {
-        await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
-      } catch (_) {}
-    } catch (e) {
-      debugPrint("Fehler beim Senden von Medium: $e");
-    } finally {
-      if (tempFile != null) {
+        final newRecord = await _pb.collection('messages').create(
+          body: {
+            'room': widget.roomId,
+            'type': isVideo ? 'video' : 'image',
+            'sender': myUsername,
+          },
+          files: [multipartFile],
+        );
+        globalMessageStream.add(newRecord);
         try {
-          await tempFile.delete();
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
         } catch (_) {}
+      } catch (e) {
+        debugPrint("Fehler beim Senden von Medium: $e");
+      } finally {
+        if (tempFile != null) {
+          try {
+            await tempFile.delete();
+          } catch (_) {}
+        }
       }
+    } catch (e) {
+      debugPrint("Fehler beim Auswählen von Medium: $e");
     }
   }
 
   void _showMediaOptions() {
     showModalBottomSheet(
       context: context,
-      builder: (context) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.event_available, color: Colors.blueAccent),
-              title: const Text('Aufgabe / Termin zuweisen'),
-              onTap: () {
-                Navigator.pop(context);
-                showDialog(
-                  context: context,
-                  builder: (context) => TaskAssignmentDialog(
-                    roomId: widget.roomId,
-                    roomName: widget.roomName,
-                    serverUrl: widget.serverUrl,
-                    roomKey: _roomKey,
-                    pb: _pb,
-                    currentContact: _localContact,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (context) => Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFF1E1E2E),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 20),
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Row(
+                children: [
+                  Icon(Icons.attach_file_rounded, color: Color(0xFF6366F1), size: 22),
+                  SizedBox(width: 10),
+                  Text(
+                    'Anhang hinzufügen',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                );
-              },
+                ],
+              ),
+              const SizedBox(height: 16),
+              _buildAttachmentOptionTile(
+                icon: Icons.event_available_rounded,
+                gradient: const [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+                title: 'Termin / Aufgabe zuweisen',
+                subtitle: 'Neuen Kalendereintrag oder Aufgabe erstellen',
+                onTap: () {
+                  Navigator.pop(context);
+                  showDialog(
+                    context: context,
+                    builder: (context) => TaskAssignmentDialog(
+                      roomId: widget.roomId,
+                      roomName: widget.roomName,
+                      serverUrl: widget.serverUrl,
+                      roomKey: _roomKey,
+                      pb: _pb,
+                      currentContact: _localContact,
+                    ),
+                  );
+                },
+              ),
+              _buildAttachmentOptionTile(
+                icon: Icons.photo_library_rounded,
+                gradient: const [Color(0xFF10B981), Color(0xFF059669)],
+                title: 'Foto aus Galerie',
+                subtitle: 'Bild aus deinen Medien auswählen',
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendMedia(ImageSource.gallery, false);
+                },
+              ),
+              _buildAttachmentOptionTile(
+                icon: Icons.video_library_rounded,
+                gradient: const [Color(0xFF06B6D4), Color(0xFF0284C7)],
+                title: 'Video aus Galerie',
+                subtitle: 'Video aus deinen Medien auswählen',
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendMedia(ImageSource.gallery, true);
+                },
+              ),
+              _buildAttachmentOptionTile(
+                icon: Icons.camera_alt_rounded,
+                gradient: const [Color(0xFFF59E0B), Color(0xFFD97706)],
+                title: 'Foto aufnehmen',
+                subtitle: 'Neues Foto direkt mit Kamera knipsen',
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendMedia(ImageSource.camera, false);
+                },
+              ),
+              _buildAttachmentOptionTile(
+                icon: Icons.videocam_rounded,
+                gradient: const [Color(0xFFEF4444), Color(0xFFEC4899)],
+                title: 'Video aufnehmen',
+                subtitle: 'Neues Video direkt mit Kamera drehen',
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendMedia(ImageSource.camera, true);
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAttachmentOptionTile({
+    required IconData icon,
+    required List<Color> gradient,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: gradient,
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: gradient.first.withValues(alpha: 0.3),
+                        blurRadius: 8,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Icon(icon, color: Colors.white, size: 24),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white30, size: 16),
+              ],
             ),
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: const Text('Foto aus Galerie'),
-              onTap: () { Navigator.pop(context); _pickAndSendMedia(ImageSource.gallery, false); },
-            ),
-            ListTile(
-              leading: const Icon(Icons.video_collection),
-              title: const Text('Video aus Galerie'),
-              onTap: () { Navigator.pop(context); _pickAndSendMedia(ImageSource.gallery, true); },
-            ),
-          ],
+          ),
         ),
       ),
     );
