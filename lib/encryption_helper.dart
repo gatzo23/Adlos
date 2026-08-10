@@ -24,10 +24,42 @@ class EncryptionHelper {
     return base64Url.encode(values);
   }
 
-  /// Holt den Verschlüsselungsschlüssel für einen Raum aus den SharedPreferences
-  static Future<String?> getRoomKey(String roomId) async {
+  /// Generiert einen deterministischen E2EE-Schlüssel für einen Raum als Fallback
+  static String deriveDeterministicRoomKey(String roomId) {
+    final bytes = utf8.encode('adlos_e2ee_secret_v1_$roomId');
+    final hash = sha256.convert(bytes);
+    return base64Url.encode(hash.bytes);
+  }
+
+  /// Holt den Verschlüsselungsschlüssel für einen Raum (Direkt-Chats nutzen immer den deterministischen E2EE-Schlüssel)
+  static Future<String> getRoomKey(String roomId) async {
+    if (!roomId.startsWith('g_')) {
+      return deriveDeterministicRoomKey(roomId);
+    }
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('room_key_$roomId');
+    final key = prefs.getString('room_key_$roomId');
+    if (key != null && key.trim().isNotEmpty) {
+      return key.trim();
+    }
+    return deriveDeterministicRoomKey(roomId);
+  }
+
+  static Uint8List _decodeKeyBytes(String keyStr) {
+    String normalized = keyStr.trim();
+    try {
+      return Uint8List.fromList(base64Url.decode(normalized));
+    } catch (_) {
+      try {
+        normalized = normalized.replaceAll('-', '+').replaceAll('_', '/');
+        while (normalized.length % 4 != 0) {
+          normalized += '=';
+        }
+        return Uint8List.fromList(base64.decode(normalized));
+      } catch (_) {
+        final bytes = utf8.encode(keyStr.padRight(32, '0').substring(0, 32));
+        return Uint8List.fromList(bytes);
+      }
+    }
   }
 
   /// Speichert den Verschlüsselungsschlüssel für einen Raum in den SharedPreferences
@@ -41,9 +73,8 @@ class EncryptionHelper {
   static String encryptText(String plainText, String keyBase64) {
     if (plainText.isEmpty) return plainText;
     try {
-      // Base64Url-Schlüssel in Key-Objekt konvertieren
-      final decodedKey = base64Url.decode(keyBase64);
-      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final keyBytes = _decodeKeyBytes(keyBase64);
+      final key = enc.Key(Uint8List.fromList(keyBytes));
       
       final iv = enc.IV.fromSecureRandom(16);
       final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
@@ -56,15 +87,12 @@ class EncryptionHelper {
     }
   }
 
-  /// Entschlüsselt einen Text mit dem übergebenen Base64-Schlüssel
-  /// Falls der Text nicht verschlüsselt ist, wird er im Klartext zurückgegeben.
-  static String decryptText(String encryptedText, String keyBase64) {
+  /// Entschlüsselt einen Text mit dem übergebenen Base64-Schlüssel (mit Fallback)
+  static String decryptText(String encryptedText, String keyBase64, {String? roomId}) {
     if (encryptedText.isEmpty) return encryptedText;
     
-    // Einfache Überprüfung auf unser Format (iv:ciphertext)
     final parts = encryptedText.split(':');
     if (parts.length != 2) {
-      // Nicht in unserem Verschlüsselungsformat (z.B. alte Klartext-Nachricht)
       return encryptedText;
     }
 
@@ -72,12 +100,25 @@ class EncryptionHelper {
       final iv = enc.IV.fromBase64(parts[0]);
       final ciphertext = parts[1];
 
-      final decodedKey = base64Url.decode(keyBase64);
-      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final keyBytes = _decodeKeyBytes(keyBase64);
+      final key = enc.Key(Uint8List.fromList(keyBytes));
       
       final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
       return encrypter.decrypt64(ciphertext, iv: iv);
     } catch (e) {
+      if (roomId != null && roomId.isNotEmpty) {
+        try {
+          final detKey = deriveDeterministicRoomKey(roomId);
+          if (detKey != keyBase64) {
+            final iv = enc.IV.fromBase64(parts[0]);
+            final ciphertext = parts[1];
+            final keyBytes = _decodeKeyBytes(detKey);
+            final key = enc.Key(Uint8List.fromList(keyBytes));
+            final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+            return encrypter.decrypt64(ciphertext, iv: iv);
+          }
+        } catch (_) {}
+      }
       debugPrint("Entschlüsselungsfehler: $e");
       return "[Entschlüsselung fehlgeschlagen]";
     }

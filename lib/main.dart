@@ -39,12 +39,27 @@ void _handleNotificationTap(String payload) async {
     final roomId = data['roomId'];
     final roomName = data['roomName'];
     if (roomId != null && roomName != null) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final bgMyId = prefs.getString('my_contact_id') ?? myContactId;
+      if (bgMyId.isNotEmpty) {
+        myContactId = bgMyId;
+      }
       final list = await getContacts();
       final contact = list.firstWhere(
-        (c) => EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId,
+        (c) => c.isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(bgMyId, c.id) == roomId,
         orElse: () => Contact(id: '', name: '', serverUrl: ''),
       );
       final roomServerUrl = contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl;
+
+      // Füge den Kontakt/Raum zu active_chats hinzu, damit er beim Zurückgehen im Chat-Tab erscheint
+      if (contact.id.isNotEmpty) {
+        final activeIds = prefs.getStringList('active_chats') ?? [];
+        if (!activeIds.contains(contact.id)) {
+          activeIds.add(contact.id);
+          await prefs.setStringList('active_chats', activeIds);
+        }
+      }
 
       navigatorKey.currentState?.push(
         MaterialPageRoute(
@@ -127,7 +142,7 @@ void main() async {
 
     try {
       const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('@mipmap/launcher_icon');
+          AndroidInitializationSettings('launcher_icon');
       const InitializationSettings initializationSettings = InitializationSettings(
         android: initializationSettingsAndroid,
       );
@@ -330,6 +345,39 @@ Future<void> markHandshakeProcessed(String messageId) async {
   }
 }
 
+Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String recordId, String senderName) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final String existingTasksJson = prefs.getString('scheduled_tasks') ?? '[]';
+    List<dynamic> scheduledTasks = [];
+    try {
+      scheduledTasks = jsonDecode(existingTasksJson);
+    } catch (_) {}
+
+    final title = taskMap['title']?.toString() ?? taskMap['name']?.toString() ?? 'Aufgabe / Termin';
+    final dateStr = taskMap['date']?.toString() ?? taskMap['due']?.toString() ?? '';
+    final timeStr = taskMap['time']?.toString() ?? '12:00';
+    final due = (dateStr.isNotEmpty) ? (dateStr.contains(' ') ? dateStr : '$dateStr $timeStr:00') : DateTime.now().toIso8601String();
+
+    final newTaskMap = {
+      'id': 'task_$recordId',
+      'title': title,
+      'description': taskMap['description']?.toString() ?? 'Aus Adlos Chat von $senderName',
+      'due': due,
+      'creator': senderName,
+      'assignedTo': taskMap['assignedTo'] ?? [senderName],
+    };
+
+    bool exists = scheduledTasks.any((t) => t is Map && (t['id'] == newTaskMap['id'] || (t['title'] == title && t['due'] == due)));
+    if (!exists) {
+      scheduledTasks.add(newTaskMap);
+      await prefs.setString('scheduled_tasks', jsonEncode(scheduledTasks));
+    }
+  } catch (e) {
+    debugPrint("Fehler beim Speichern der Aufgabe in scheduled_tasks: $e");
+  }
+}
+
 Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer) async {
   final roomId = EncryptionHelper.deriveRoomId(myContactId, targetContactId);
   
@@ -412,12 +460,87 @@ class UsernameScreen extends StatefulWidget {
 class _UsernameScreenState extends State<UsernameScreen> {
   final _nameController = TextEditingController();
 
+  @override
+  void initState() {
+    super.initState();
+    _checkSiblingProfile();
+  }
+
+  void _checkSiblingProfile() async {
+    try {
+      const channel = MethodChannel('com.example.adlos/interlocking');
+      final result = await channel.invokeMethod('getSiblingProfile');
+      if (result is Map) {
+        final siblingName = result['username']?.toString().trim() ?? '';
+        final siblingId = result['my_contact_id']?.toString().trim() ?? '';
+        if (siblingName.isNotEmpty && mounted) {
+          showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: const Color(0xFF1E1E2E),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              title: const Row(
+                children: [
+                  Icon(Icons.link, color: Color(0xFF6366F1)),
+                  SizedBox(width: 10),
+                  Text('AdlosCal-Profil gefunden', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Im Adlos Kalender wurde der Name "$siblingName" gefunden.',
+                    style: const TextStyle(color: Colors.white70, fontSize: 14),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Möchtest du diesen Namen für die Adlos App übernehmen?',
+                    style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Nein, anderer Name', style: TextStyle(color: Colors.white54)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6366F1),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () async {
+                    _nameController.text = siblingName;
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('username', siblingName);
+                    await prefs.setString('my_username', siblingName);
+                    myUsername = siblingName;
+                    if (siblingId.isNotEmpty) {
+                      await prefs.setString('my_contact_id', siblingId);
+                      myContactId = siblingId;
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    _saveName();
+                  },
+                  child: const Text('Namen übernehmen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
   void _saveName() async {
     final name = _nameController.text.trim();
     if (name.isEmpty) return;
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('username', name);
+    await prefs.setString('my_username', name);
     myUsername = name;
     
     final random = Random.secure();
@@ -737,8 +860,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _handshakePollTimer;
 
   Future<void> _loadContactsAndChats() async {
-    final list = await getContacts();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final savedMyId = prefs.getString('my_contact_id');
+    if (savedMyId != null && savedMyId.trim().isNotEmpty) {
+      myContactId = savedMyId.trim();
+    }
+    final savedMyName = prefs.getString('username');
+    if (savedMyName != null && savedMyName.trim().isNotEmpty) {
+      myUsername = savedMyName.trim();
+    }
+
+    final list = await getContacts();
     final activeIds = prefs.getStringList('active_chats') ?? [];
     
     setState(() {
@@ -750,6 +883,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _startChatWithContact(Contact contact) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final savedMyId = prefs.getString('my_contact_id');
+    if (savedMyId != null && savedMyId.trim().isNotEmpty) {
+      myContactId = savedMyId.trim();
+    }
     final activeIds = prefs.getStringList('active_chats') ?? [];
     if (!activeIds.contains(contact.id)) {
       activeIds.add(contact.id);
@@ -1052,6 +1190,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 } else {
                   content = encryptedText;
                 }
+              } else if (type == 'task') {
+                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+                final encryptedText = e.record!.getStringValue('text');
+                String taskTitle = 'Aufgabe / Termin';
+                if (key != null) {
+                  try {
+                    final decrypted = EncryptionHelper.decryptText(encryptedText, key);
+                    final taskMap = jsonDecode(decrypted);
+                    taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
+                    await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
+                  } catch (_) {}
+                }
+                content = '📌 Aufgabe: $taskTitle';
               } else if (type == 'image') {
                 content = '📷 Foto';
               } else if (type == 'video') {
@@ -1087,6 +1238,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         priority: Priority.high,
+        icon: 'launcher_icon',
         showWhen: true,
         playSound: true,
         enableVibration: true,
@@ -1647,7 +1799,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final groupPhoto = parsed['group_photo']?.toString();
                 
                 if (groupId.isNotEmpty && groupName.isNotEmpty && groupKey.isNotEmpty) {
-                  final added = await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
+                  await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
                   await EncryptionHelper.saveRoomKey(groupId, groupKey);
                   
                   final prefs = await SharedPreferences.getInstance();
@@ -1711,8 +1863,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               
               final groupKey = EncryptionHelper.generateRandomKey();
               await EncryptionHelper.saveRoomKey(groupId, groupKey);
-              
-              final added = await addContact(groupId, groupName, serverUrl, isGroup: true);
+              await addContact(groupId, groupName, serverUrl, isGroup: true);
               
               final prefs = await SharedPreferences.getInstance();
               final activeIds = prefs.getStringList('active_chats') ?? [];
@@ -2108,6 +2259,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadMessages() async {
+    if (_roomKey == null) {
+      _roomKey = await EncryptionHelper.getRoomKey(widget.roomId);
+    }
     try {
       final result = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
       if (mounted) {
@@ -2336,6 +2490,24 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       builder: (context) => SafeArea(
         child: Wrap(
           children: [
+            ListTile(
+              leading: const Icon(Icons.event_available, color: Colors.blueAccent),
+              title: const Text('Aufgabe / Termin zuweisen'),
+              onTap: () {
+                Navigator.pop(context);
+                showDialog(
+                  context: context,
+                  builder: (context) => TaskAssignmentDialog(
+                    roomId: widget.roomId,
+                    roomName: widget.roomName,
+                    serverUrl: widget.serverUrl,
+                    roomKey: _roomKey,
+                    pb: _pb,
+                    currentContact: _localContact,
+                  ),
+                );
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.photo_library),
               title: const Text('Foto aus Galerie'),
@@ -2867,8 +3039,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
 
                 String text = message.getStringValue('text');
-                if (_roomKey != null && text.isNotEmpty) {
-                  text = EncryptionHelper.decryptText(text, _roomKey!);
+                if (text.isNotEmpty) {
+                  final keyToUse = _roomKey ?? EncryptionHelper.deriveDeterministicRoomKey(widget.roomId);
+                  text = EncryptionHelper.decryptText(text, keyToUse, roomId: widget.roomId);
                 }
                 final sender = message.getStringValue('sender');
                 
@@ -2964,6 +3137,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   );
                 } else if (type == 'audio') {
                   messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl, roomKey: _roomKey);
+                } else if (type == 'task') {
+                  messageWidget = TaskCardWidget(textPayload: text, fileUrl: fileUrl, roomKey: _roomKey);
                 } else {
                   messageWidget = _buildLinkifiedText(text);
                 }
@@ -3603,7 +3778,6 @@ void onStart(ServiceInstance service) async {
 
   final prefs = await SharedPreferences.getInstance();
   final bgServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
-  final bgUsername = prefs.getString('username') ?? "";
 
   final Set<String> bgUniqueServers = { bgServerUrl };
   try {
@@ -3718,6 +3892,14 @@ void onStart(ServiceInstance service) async {
               }, orElse: () => null);
               if (matched != null) {
                 roomName = matched['name'] ?? sender;
+                final contactId = matched['id']?.toString();
+                if (contactId != null && contactId.isNotEmpty) {
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(contactId)) {
+                    activeIds.add(contactId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+                }
               } else {
                 roomName = sender;
               }
@@ -3727,13 +3909,23 @@ void onStart(ServiceInstance service) async {
             String content = 'Neue Nachricht';
             if (typeVal == 'text' || typeVal == 'link') {
               final rawText = e.record!.getStringValue('text');
-              final prefs = await SharedPreferences.getInstance();
-              final roomKey = prefs.getString('room_key_$roomId');
-              if (roomKey != null && rawText.isNotEmpty) {
+              final roomKey = await EncryptionHelper.getRoomKey(roomId);
+              if (rawText.isNotEmpty) {
                 content = EncryptionHelper.decryptText(rawText, roomKey);
-              } else {
-                content = rawText;
               }
+            } else if (typeVal == 'task') {
+              final rawText = e.record!.getStringValue('text');
+              final roomKey = await EncryptionHelper.getRoomKey(roomId);
+              String taskTitle = 'Aufgabe / Termin';
+              if (rawText.isNotEmpty) {
+                try {
+                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey);
+                  final taskMap = jsonDecode(decrypted);
+                  taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
+                  await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
+                } catch (_) {}
+              }
+              content = '📌 Aufgabe: $taskTitle';
             }
             if (typeVal == 'image') content = '📷 Foto';
             if (typeVal == 'video') content = '🎥 Video';
@@ -3741,21 +3933,24 @@ void onStart(ServiceInstance service) async {
 
             debugPrint("DEBUG_NOTIF_BG: Versuche bgNotifications.show für Raum $roomId, Name: $roomName...");
             try {
-              const AndroidNotificationDetails androidPlatformChannelSpecifics =
+              final AndroidNotificationDetails androidPlatformChannelSpecifics =
                   AndroidNotificationDetails(
-                'adlos_chat_notifications_v4',
-                'Adlos',
+                'adlos_chat_notifications_v5',
+                'Adlos Nachrichten',
+                channelDescription: 'Benachrichtigungen für neue Adlos Nachrichten und Termine',
                 importance: Importance.max,
                 priority: Priority.high,
+                icon: 'launcher_icon',
                 playSound: true,
                 enableVibration: true,
+                vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
               );
               
               await bgNotifications.show(
                 DateTime.now().millisecondsSinceEpoch ~/ 1000,
                 'Adlos: $roomName ($sender)',
                 content,
-                const NotificationDetails(android: androidPlatformChannelSpecifics),
+                NotificationDetails(android: androidPlatformChannelSpecifics),
                 payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
               );
               debugPrint("DEBUG_NOTIF_BG: bgNotifications.show erfolgreich ausgeführt.");
@@ -4707,6 +4902,557 @@ class _MyQRDialogState extends State<MyQRDialog> {
           child: const Text('Schließen'),
         ),
       ],
+    );
+  }
+}
+
+// --- COLOR HELPER ---
+Color getDistinctPersonColor(String name) {
+  if (name.isEmpty) return Colors.blueAccent;
+  final palette = [
+    const Color(0xFFE57373), // Soft Red
+    const Color(0xFF81C784), // Soft Green
+    const Color(0xFF64B5F6), // Soft Blue
+    const Color(0xFFFFB74D), // Soft Orange
+    const Color(0xFFBA68C8), // Soft Purple
+    const Color(0xFF4DD0E1), // Soft Cyan
+    const Color(0xFFFFD54F), // Soft Amber
+    const Color(0xFFF06292), // Soft Pink
+    const Color(0xFFAED581), // Light Green
+    const Color(0xFF4DB6AC), // Teal
+  ];
+  int hash = 0;
+  for (int i = 0; i < name.length; i++) {
+    hash = name.codeUnitAt(i) + ((hash << 5) - hash);
+  }
+  return palette[hash.abs() % palette.length];
+}
+
+// --- TASK ASSIGNMENT DIALOG ---
+class TaskAssignmentDialog extends StatefulWidget {
+  final String roomId;
+  final String roomName;
+  final String serverUrl;
+  final String? roomKey;
+  final PocketBase pb;
+  final Contact? currentContact;
+
+  const TaskAssignmentDialog({
+    super.key,
+    required this.roomId,
+    required this.roomName,
+    required this.serverUrl,
+    required this.roomKey,
+    required this.pb,
+    this.currentContact,
+  });
+
+  @override
+  State<TaskAssignmentDialog> createState() => _TaskAssignmentDialogState();
+}
+
+class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
+  final _titleController = TextEditingController();
+  DateTime? _selectedDate;
+  TimeOfDay? _selectedTime;
+  List<Contact> _availableContacts = [];
+  final Set<String> _selectedContactIds = {};
+  File? _selectedPhoto;
+  bool _isSending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadContacts();
+  }
+
+  void _loadContacts() async {
+    final contacts = await getContacts();
+    if (mounted) {
+      setState(() {
+        _availableContacts = contacts;
+        if (widget.currentContact != null) {
+          if (!_availableContacts.any((c) => c.id == widget.currentContact!.id)) {
+            _availableContacts.insert(0, widget.currentContact!);
+          }
+          _selectedContactIds.add(widget.currentContact!.id);
+        } else if (_availableContacts.isNotEmpty) {
+          _selectedContactIds.add(_availableContacts.first.id);
+        }
+      });
+    }
+  }
+
+  Future<void> _pickPhoto(ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      final XFile? file = await picker.pickImage(source: source, imageQuality: 80);
+      if (file != null) {
+        final photoFile = File(file.path);
+        if (await photoFile.exists()) {
+          if (mounted) {
+            setState(() {
+              _selectedPhoto = photoFile;
+            });
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Auswählen des Fotos: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Foto konnte nicht geladen werden: $e')),
+        );
+      }
+    }
+  }
+
+  void _submitTask() async {
+    final title = _titleController.text.trim();
+
+    final List<String> missingFields = [];
+    if (_selectedContactIds.isEmpty) missingFields.add('Person(en)');
+    if (_selectedDate == null) missingFields.add('Datum');
+    if (_selectedTime == null) missingFields.add('Uhrzeit');
+    if (title.isEmpty) missingFields.add('Name der Aufgabe / des Termins');
+
+    if (missingFields.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Bitte fülle folgende Pflichtfelder aus: ${missingFields.join(', ')}'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSending = true);
+
+    try {
+      final selectedContacts = _availableContacts.where((c) => _selectedContactIds.contains(c.id)).toList();
+      final assignedNames = selectedContacts.map((c) => c.name).toList();
+
+      final dateStr = '${_selectedDate!.year}-${_selectedDate!.month.toString().padLeft(2, '0')}-${_selectedDate!.day.toString().padLeft(2, '0')}';
+      final timeStr = '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')}';
+
+      final Map<String, dynamic> taskPayload = {
+        'type': 'task',
+        'title': title,
+        'date': dateStr,
+        'time': timeStr,
+        'assignedTo': assignedNames,
+        'assignedToIds': _selectedContactIds.toList(),
+        'hasPhoto': _selectedPhoto != null,
+      };
+
+      final jsonString = jsonEncode(taskPayload);
+      String textToSend = jsonString;
+      if (widget.roomKey != null) {
+        textToSend = EncryptionHelper.encryptText(jsonString, widget.roomKey!);
+      }
+
+      http.MultipartFile? multipartFile;
+      File? tempEncryptedFile;
+
+      if (_selectedPhoto != null) {
+        try {
+          final timestamp = DateTime.now().millisecondsSinceEpoch;
+          if (widget.roomKey != null) {
+            final bytes = await _selectedPhoto!.readAsBytes();
+            final encryptedBytes = EncryptionHelper.encryptBytes(bytes, widget.roomKey!);
+            final tempDir = await getTemporaryDirectory();
+            tempEncryptedFile = File('${tempDir.path}/encrypted_task_photo_$timestamp.jpg');
+            await tempEncryptedFile.writeAsBytes(encryptedBytes);
+            multipartFile = await http.MultipartFile.fromPath('file', tempEncryptedFile.path, filename: 'task_photo_$timestamp.jpg');
+          } else {
+            multipartFile = await http.MultipartFile.fromPath('file', _selectedPhoto!.path, filename: 'task_photo_$timestamp.jpg');
+          }
+        } catch (e) {
+          debugPrint("Fehler bei Foto-Verschlüsselung: $e");
+          multipartFile = await http.MultipartFile.fromPath('file', _selectedPhoto!.path, filename: 'task_photo_${DateTime.now().millisecondsSinceEpoch}.jpg');
+        }
+      }
+
+      final newRecord = await widget.pb.collection('messages').create(
+        body: {
+          'room': widget.roomId,
+          'type': 'task',
+          'text': textToSend,
+          'sender': myUsername,
+        },
+        files: multipartFile != null ? [multipartFile] : [],
+      );
+
+      globalMessageStream.add(newRecord);
+      try {
+        await widget.pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+      } catch (_) {}
+
+      if (tempEncryptedFile != null) {
+        try { await tempEncryptedFile.delete(); } catch (_) {}
+      }
+
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Aufgabe / Termin erfolgreich zugewiesen!')),
+        );
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Erstellen der Aufgabe: $e");
+      if (mounted) {
+        setState(() => _isSending = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Fehler beim Zuweisen der Aufgabe: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dateDisplay = _selectedDate == null
+        ? 'Datum auswählen *'
+        : '${_selectedDate!.day.toString().padLeft(2, '0')}.${_selectedDate!.month.toString().padLeft(2, '0')}.${_selectedDate!.year}';
+    final timeDisplay = _selectedTime == null
+        ? 'Uhrzeit auswählen *'
+        : '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')} Uhr';
+
+    return AlertDialog(
+      backgroundColor: const Color(0xFF1E1E2E),
+      title: const Row(
+        children: [
+          Icon(Icons.event_available, color: Colors.blueAccent),
+          SizedBox(width: 8),
+          Text('Aufgabe / Termin zuweisen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Person(en) zuweisen *',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+            ),
+            const SizedBox(height: 6),
+            if (_availableContacts.isEmpty)
+              const Text('Keine Kontakte vorhanden', style: TextStyle(color: Colors.grey, fontSize: 13))
+            else
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _availableContacts.map((contact) {
+                  final isSelected = _selectedContactIds.contains(contact.id);
+                  final color = getDistinctPersonColor(contact.name);
+                  return FilterChip(
+                    label: Text(contact.name),
+                    selected: isSelected,
+                    selectedColor: color.withValues(alpha: 0.3),
+                    checkmarkColor: color,
+                    labelStyle: TextStyle(
+                      color: isSelected ? color : Colors.white70,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                    onSelected: (selected) {
+                      setState(() {
+                        if (selected) {
+                          _selectedContactIds.add(contact.id);
+                        } else {
+                          _selectedContactIds.remove(contact.id);
+                        }
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _titleController,
+              decoration: const InputDecoration(
+                labelText: 'Name der Aufgabe / des Termins *',
+                hintText: 'z.B. Einkaufen, Zahnarzt...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.calendar_today, size: 18),
+                    label: Text(dateDisplay, style: const TextStyle(fontSize: 12)),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _selectedDate ?? DateTime.now(),
+                        firstDate: DateTime.now().subtract(const Duration(days: 365)),
+                        lastDate: DateTime.now().add(const Duration(days: 3650)),
+                      );
+                      if (picked != null) {
+                        setState(() => _selectedDate = picked);
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.access_time, size: 18),
+                    label: Text(timeDisplay, style: const TextStyle(fontSize: 12)),
+                    onPressed: () async {
+                      final picked = await showTimePicker(
+                        context: context,
+                        initialTime: _selectedTime ?? TimeOfDay.now(),
+                      );
+                      if (picked != null) {
+                        setState(() => _selectedTime = picked);
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Foto hinzufügen (optional)',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+            ),
+            const SizedBox(height: 6),
+            if (_selectedPhoto != null)
+              Stack(
+                alignment: Alignment.topRight,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(
+                      _selectedPhoto!,
+                      height: 120,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) => Container(
+                        height: 120,
+                        width: double.infinity,
+                        color: Colors.black26,
+                        child: const Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.broken_image, color: Colors.white30, size: 32),
+                              SizedBox(height: 4),
+                              Text('Vorschau nicht verfügbar', style: TextStyle(color: Colors.white30, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const CircleAvatar(
+                      backgroundColor: Colors.black54,
+                      child: Icon(Icons.close, color: Colors.white, size: 18),
+                    ),
+                    onPressed: () => setState(() => _selectedPhoto = null),
+                  ),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.photo_library, size: 18),
+                    label: const Text('Galerie'),
+                    onPressed: () => _pickPhoto(ImageSource.gallery),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.camera_alt, size: 18),
+                    label: const Text('Kamera'),
+                    onPressed: () => _pickPhoto(ImageSource.camera),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSending ? null : () => Navigator.pop(context),
+          child: const Text('Abbrechen'),
+        ),
+        FilledButton.icon(
+          icon: _isSending
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.send),
+          label: const Text('Zuweisen'),
+          onPressed: _isSending ? null : _submitTask,
+        ),
+      ],
+    );
+  }
+}
+
+// --- TASK CARD WIDGET ---
+class TaskCardWidget extends StatelessWidget {
+  final String textPayload;
+  final String fileUrl;
+  final String? roomKey;
+
+  const TaskCardWidget({
+    super.key,
+    required this.textPayload,
+    required this.fileUrl,
+    required this.roomKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Map<String, dynamic> taskData = {};
+    try {
+      taskData = jsonDecode(textPayload);
+    } catch (_) {
+      taskData = {'title': textPayload, 'date': '', 'time': '', 'assignedTo': []};
+    }
+
+    final title = taskData['title'] ?? 'Aufgabe / Termin';
+    final date = taskData['date'] ?? '';
+    final time = taskData['time'] ?? '';
+    final List assignedTo = taskData['assignedTo'] is List ? taskData['assignedTo'] : [];
+
+    String dateFormatted = date;
+    if (date.isNotEmpty) {
+      final parts = date.split('-');
+      if (parts.length == 3) {
+        dateFormatted = '${parts[2]}.${parts[1]}.${parts[0]}';
+      }
+    }
+
+    return Container(
+      width: 260,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E2E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.5), width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: Colors.blueAccent.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.event_available, color: Colors.blueAccent, size: 20),
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'AUFGABE / TERMIN',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueAccent, letterSpacing: 1),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+          ),
+          const SizedBox(height: 8),
+          if (dateFormatted.isNotEmpty || time.isNotEmpty)
+            Row(
+              children: [
+                const Icon(Icons.calendar_today, size: 14, color: Colors.grey),
+                const SizedBox(width: 4),
+                Text(
+                  '$dateFormatted ${time.isNotEmpty ? '• $time Uhr' : ''}',
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                ),
+              ],
+            ),
+          if (assignedTo.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: assignedTo.map<Widget>((name) {
+                final nameStr = name.toString();
+                final personColor = getDistinctPersonColor(nameStr);
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: personColor.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: personColor.withValues(alpha: 0.6)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.person, size: 12, color: personColor),
+                      const SizedBox(width: 4),
+                      Text(nameStr, style: TextStyle(fontSize: 11, color: personColor, fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+          if (fileUrl.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: roomKey != null
+                  ? EncryptedImage(fileUrl: fileUrl, roomKey: roomKey!, height: 140)
+                  : Image.network(fileUrl, height: 140, width: double.infinity, fit: BoxFit.cover),
+            ),
+          ],
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.blueAccent,
+                side: const BorderSide(color: Colors.blueAccent),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              icon: const Icon(Icons.calendar_month, size: 16),
+              label: const Text('In AdlosCal öffnen', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              onPressed: () async {
+                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}';
+                final uri = Uri.parse(uriStr);
+                try {
+                  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  if (!launched) {
+                    Clipboard.setData(ClipboardData(text: uriStr));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('AdlosCal Link in Zwischenablage kopiert')),
+                      );
+                    }
+                  }
+                } catch (_) {
+                  Clipboard.setData(ClipboardData(text: uriStr));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('AdlosCal Link in Zwischenablage kopiert')),
+                    );
+                  }
+                }
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
