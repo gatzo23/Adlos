@@ -1449,50 +1449,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (password.isEmpty) return;
               Navigator.pop(dialogContext);
               
-              final prefs = await SharedPreferences.getInstance();
-              final username = prefs.getString('username') ?? '';
-              final contactIdVal = prefs.getString('my_contact_id') ?? '';
-              final serverUrlVal = prefs.getString('server_url') ?? '';
-              
-              final List<Contact> contacts = await getContacts();
-              final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
-              final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
-              
-              final Map<String, String> roomKeys = {};
-              for (final c in contacts) {
-                final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
-                final key = prefs.getString('room_key_$roomId');
-                if (key != null) {
-                  roomKeys[roomId] = key;
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                final username = prefs.getString('username') ?? '';
+                final contactIdVal = prefs.getString('my_contact_id') ?? '';
+                final serverUrlVal = prefs.getString('server_url') ?? '';
+                
+                final List<Contact> contacts = await getContacts();
+                final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
+                  final map = c.toJson();
+                  map.remove('avatar_base64');
+                  return map;
+                }).toList();
+                final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
+                
+                final Map<String, String> roomKeys = {};
+                for (final c in contacts) {
+                  final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+                  final key = prefs.getString('room_key_$roomId');
+                  if (key != null && key.isNotEmpty) {
+                    roomKeys[roomId] = key;
+                  }
                 }
-              }
-              
-              final haUrl = prefs.getString('ha_url') ?? '';
-              final haToken = prefs.getString('ha_token') ?? '';
-              final haAgentId = prefs.getString('ha_agent_id') ?? '';
-              final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
-              final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
-              
-              final accountData = {
-                'username': username,
-                'my_contact_id': contactIdVal,
-                'server_url': serverUrlVal,
-                'contacts_list': contactsJson,
-                'active_chats': activeChats,
-                'room_keys': roomKeys,
-                'ha_url': haUrl,
-                'ha_token': haToken,
-                'ha_agent_id': haAgentId,
-                'ha_stt_engine_id': haSttEngineId,
-                'ha_chat_enabled': haChatEnabled,
-              };
-              
-              final jsonStr = jsonEncode(accountData);
-              final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
-              final syncPayload = 'ADLOS_SYNC:$encryptedData';
-              
-              if (context.mounted) {
-                _showExportQRCodeDialog(context, syncPayload);
+                
+                final haUrl = prefs.getString('ha_url') ?? '';
+                final haToken = prefs.getString('ha_token') ?? '';
+                final haAgentId = prefs.getString('ha_agent_id') ?? '';
+                final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
+                final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+                
+                final accountData = {
+                  'username': username,
+                  'my_contact_id': contactIdVal,
+                  'server_url': serverUrlVal,
+                  'contacts_list': contactsJson,
+                  'active_chats': activeChats,
+                  'room_keys': roomKeys,
+                  'ha_url': haUrl,
+                  'ha_token': haToken,
+                  'ha_agent_id': haAgentId,
+                  'ha_stt_engine_id': haSttEngineId,
+                  'ha_chat_enabled': haChatEnabled,
+                };
+                
+                final jsonStr = jsonEncode(accountData);
+                final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
+                final syncPayload = 'ADLOS_SYNC:$encryptedData';
+                
+                if (context.mounted) {
+                  _showExportQRCodeDialog(context, syncPayload);
+                }
+              } catch (e) {
+                debugPrint("Fehler beim Exportieren des Kontos: $e");
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Export fehlgeschlagen: $e')),
+                  );
+                }
               }
             },
             child: const Text('QR-Code generieren'),
@@ -1525,6 +1538,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     data: payload,
                     version: QrVersions.auto,
                     size: 200.0,
+                    errorStateBuilder: (ctx, err) {
+                      return const Padding(
+                        padding: EdgeInsets.all(12.0),
+                        child: Text(
+                          'QR-Code ist zu groß für das Display.\nNutze bitte die Schaltfläche "In Zwischenablage kopieren".',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.black87, fontSize: 12),
+                        ),
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 16),
