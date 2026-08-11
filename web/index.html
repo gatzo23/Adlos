@@ -23,7 +23,7 @@
   <link rel="manifest" href="manifest.json">
 
   <script>
-    // Force unregister stale Flutter service workers
+    // Unregister any old service worker
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(function(registrations) {
         for (let registration of registrations) {
@@ -34,6 +34,12 @@
   </script>
 </head>
 <body>
-  <script src="flutter_bootstrap.js?v=20260811_1126" async></script>
+  <script>
+    // Dynamically load flutter_bootstrap.js with unique timestamp to force browser & CDN cache refresh
+    var script = document.createElement('script');
+    script.src = 'flutter_bootstrap.js?v=' + Date.now();
+    script.async = true;
+    document.body.appendChild(script);
+  </script>
 </body>
 </html>

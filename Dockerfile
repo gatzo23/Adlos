@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
-# Force Docker layer cache busting for Cloudflare subdomain cache buster
-ARG BUILD_DATE=2026-08-11_11:26:00
+# Force Docker layer cache busting for dynamic Date.now() timestamp script loader
+ARG BUILD_DATE=2026-08-11_11:35:00
 LABEL build_date="${BUILD_DATE}"
 
 COPY build/web /usr/share/nginx/html

@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.0 (Build: 2026-08-11_11:30:00 - QR Pairing Workflow)
+Adlos Web Version 2.0.0 (Build: 2026-08-11_11:35:00 - Dynamic Timestamp Cache Buster)
