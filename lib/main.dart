@@ -1582,6 +1582,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                 ),
               ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.logout, color: Colors.redAccent),
+                  label: const Text('Konto abmelden / Gerät entkoppeln', style: TextStyle(color: Colors.redAccent)),
+                  onPressed: () async {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.clear();
+                    myUsername = "";
+                    myContactId = "";
+                    if (mounted) {
+                      Navigator.pop(context);
+                      Navigator.pushReplacement(
+                        context,
+                        MaterialPageRoute(builder: (context) => const UsernameScreen()),
+                      );
+                    }
+                  },
+                ),
+              ),
             ],
           ),
         ),
