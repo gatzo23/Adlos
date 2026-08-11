@@ -5,8 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: adlos-web:latest
     container_name: adlos_web_app
     restart: always
     ports:
-      - "8190:80"
+      - "8080:80"
