@@ -488,11 +488,106 @@ class UsernameScreen extends StatefulWidget {
 
 class _UsernameScreenState extends State<UsernameScreen> {
   final _nameController = TextEditingController();
+  bool _showManualCreate = !kIsWeb;
+  String _pairingSessionId = '';
+  UnsubscribeFunc? _pairingUnsubscribe;
+  bool _receivedPairingData = false;
+  String? _encryptedPairingPayload;
 
   @override
   void initState() {
     super.initState();
     _checkSiblingProfile();
+    if (kIsWeb) {
+      _initWebPairingSession();
+    }
+  }
+
+  void _initWebPairingSession() {
+    final random = Random.secure();
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    _pairingSessionId = 'pair_' + List.generate(12, (index) => chars[random.nextInt(chars.length)]).join();
+
+    try {
+      pb.collection('messages').subscribe('*', (e) {
+        if (e.action == 'create' && e.record != null) {
+          final recordRoom = e.record!.getStringValue('room');
+          final recordType = e.record!.getStringValue('type');
+          if (recordRoom == _pairingSessionId && recordType == 'pairing_data') {
+            final payload = e.record!.getStringValue('text');
+            if (payload.isNotEmpty && mounted) {
+              setState(() {
+                _receivedPairingData = true;
+                _encryptedPairingPayload = payload;
+              });
+              _promptPasswordForReceivedPairing(payload);
+            }
+          }
+        }
+      }).then((unsub) {
+        _pairingUnsubscribe = unsub;
+      }).catchError((err) {
+        debugPrint("Fehler bei Pairing-Subscription: $err");
+      });
+    } catch (e) {
+      debugPrint("Fehler bei Pairing-Subscription: $e");
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_pairingUnsubscribe != null) {
+      _pairingUnsubscribe!();
+    }
+    super.dispose();
+  }
+
+  void _promptPasswordForReceivedPairing(String payload) {
+    final TextEditingController passwordController = TextEditingController();
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E2E),
+        title: const Text('Konto-Daten empfangen', style: TextStyle(color: Colors.white)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Dein Smartphone hat die Kontodaten übertragen. Gib bitte dein Synchronisations-Passwort ein:',
+              style: TextStyle(color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Passwort',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Abbrechen', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6366F1)),
+            onPressed: () {
+              final password = passwordController.text.trim();
+              if (password.isEmpty) return;
+              Navigator.pop(ctx);
+              _processImportPayload(payload, password, context);
+            },
+            child: const Text('Entschlüsseln & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _checkSiblingProfile() async {
@@ -586,6 +681,120 @@ class _UsernameScreenState extends State<UsernameScreen> {
     }
   }
 
+  Future<bool> _processImportPayload(String payload, String password, BuildContext targetContext) async {
+    if (!payload.startsWith('ADLOS_SYNC:') && !payload.startsWith('CHAD_SYNC:')) {
+      ScaffoldMessenger.of(targetContext).showSnackBar(
+        const SnackBar(content: Text('Ungültiger Code-Typ!')),
+      );
+      return false;
+    }
+    
+    final isChadSync = payload.startsWith('CHAD_SYNC:');
+    final prefixLength = isChadSync ? 'CHAD_SYNC:'.length : 'ADLOS_SYNC:'.length;
+    final encryptedData = payload.substring(prefixLength);
+    final decryptedJson = EncryptionHelper.decryptWithPassword(encryptedData, password);
+    
+    if (decryptedJson == null) {
+      ScaffoldMessenger.of(targetContext).showSnackBar(
+        const SnackBar(content: Text('Falsches Passwort oder beschädigter Code!')),
+      );
+      return false;
+    }
+    
+    try {
+      final Map<String, dynamic> data = jsonDecode(decryptedJson);
+      final String username = data['username'] ?? '';
+      final String contactIdVal = data['my_contact_id'] ?? '';
+      final String serverUrlVal = data['server_url'] ?? '';
+      final List<dynamic> roomIds = data['room_ids'] ?? [];
+      final List<dynamic> contactsJson = data['contacts_list'] ?? [];
+      final List<dynamic> activeChats = data['active_chats'] ?? [];
+      final Map<String, dynamic> roomKeys = data['room_keys'] ?? {};
+      
+      final String haUrl = data['ha_url'] ?? '';
+      final String haToken = data['ha_token'] ?? '';
+      final String haAgentId = data['ha_agent_id'] ?? '';
+      final String haSttEngineId = data['ha_stt_engine_id'] ?? '';
+      final bool haChatEnabled = data['ha_chat_enabled'] ?? false;
+      
+      if (username.isEmpty) throw Exception("Username leer.");
+      
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('username', username);
+      
+      if (contactIdVal.isNotEmpty) {
+        await prefs.setString('my_contact_id', contactIdVal);
+        myContactId = contactIdVal;
+      }
+      
+      if (serverUrlVal.isNotEmpty) {
+        await prefs.setString('server_url', serverUrlVal);
+        serverUrl = serverUrlVal;
+        
+        pb = PocketBase(
+          serverUrl,
+          httpClientFactory: () {
+            final innerClient = HttpClient()
+              ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+            return IOClient(innerClient);
+          },
+        );
+      }
+      
+      if (contactsJson.isNotEmpty) {
+        final List<Contact> importedContacts = contactsJson.map((e) {
+          final map = Map<String, dynamic>.from(e);
+          return Contact.fromJson(map);
+        }).toList();
+        final jsonStr = jsonEncode(importedContacts.map((e) => e.toJson()).toList());
+        await prefs.setString('contacts_list', jsonStr);
+      }
+      
+      if (activeChats.isNotEmpty) {
+        await prefs.setStringList('active_chats', activeChats.map((e) => e.toString()).toList());
+      }
+      
+      if (roomIds.isNotEmpty) {
+        final List<String> castedRoomIds = roomIds.map((e) => e.toString()).toList();
+        await prefs.setStringList('my_rooms', castedRoomIds);
+      }
+      
+      for (final entry in roomKeys.entries) {
+        await prefs.setString('room_key_${entry.key}', entry.value.toString());
+      }
+      
+      await prefs.setString('ha_url', haUrl);
+      await prefs.setString('ha_token', haToken);
+      await prefs.setString('ha_agent_id', haAgentId);
+      await prefs.setString('ha_stt_engine_id', haSttEngineId);
+      await prefs.setBool('ha_chat_enabled', haChatEnabled);
+      
+      myUsername = username;
+      
+      if (!kIsWeb && Platform.isAndroid) {
+        FlutterBackgroundService().invoke('reloadListeners');
+      }
+      
+      if (targetContext.mounted) {
+        ScaffoldMessenger.of(targetContext).showSnackBar(
+          const SnackBar(content: Text('Konto erfolgreich verknüpft & importiert!')),
+        );
+        Navigator.pushReplacement(
+          targetContext,
+          MaterialPageRoute(builder: (context) => const HomeScreen()),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (targetContext.mounted) {
+        ScaffoldMessenger.of(targetContext).showSnackBar(
+          SnackBar(content: Text('Fehler beim Importieren: $e')),
+        );
+      }
+      return false;
+    }
+  }
+
   void _importAccount(BuildContext context) async {
     final TextEditingController codeController = TextEditingController();
     final TextEditingController passwordController = TextEditingController();
@@ -657,118 +866,8 @@ class _UsernameScreenState extends State<UsernameScreen> {
               final password = passwordController.text.trim();
               
               if (payload.isEmpty || password.isEmpty) return;
-              if (!payload.startsWith('ADLOS_SYNC:') && !payload.startsWith('CHAD_SYNC:')) {
-                ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  const SnackBar(content: Text('Ungültiger Code-Typ!')),
-                );
-                return;
-              }
-              
-              final isChadSync = payload.startsWith('CHAD_SYNC:');
-              final prefixLength = isChadSync ? 'CHAD_SYNC:'.length : 'ADLOS_SYNC:'.length;
-              final encryptedData = payload.substring(prefixLength);
-              final decryptedJson = EncryptionHelper.decryptWithPassword(encryptedData, password);
-              
-              if (decryptedJson == null) {
-                ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  const SnackBar(content: Text('Falsches Passwort oder beschädigter Code!')),
-                );
-                return;
-              }
-              
-              try {
-                final Map<String, dynamic> data = jsonDecode(decryptedJson);
-                final String username = data['username'] ?? '';
-                final String contactIdVal = data['my_contact_id'] ?? '';
-                final String serverUrlVal = data['server_url'] ?? '';
-                final List<dynamic> roomIds = data['room_ids'] ?? [];
-                final List<dynamic> contactsJson = data['contacts_list'] ?? [];
-                final List<dynamic> activeChats = data['active_chats'] ?? [];
-                final Map<String, dynamic> roomKeys = data['room_keys'] ?? {};
-                
-                final String haUrl = data['ha_url'] ?? '';
-                final String haToken = data['ha_token'] ?? '';
-                final String haAgentId = data['ha_agent_id'] ?? '';
-                final String haSttEngineId = data['ha_stt_engine_id'] ?? '';
-                final bool haChatEnabled = data['ha_chat_enabled'] ?? false;
-                
-                if (username.isEmpty) throw Exception("Username leer.");
-                
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('username', username);
-                
-                if (contactIdVal.isNotEmpty) {
-                  await prefs.setString('my_contact_id', contactIdVal);
-                  myContactId = contactIdVal;
-                }
-                
-                if (serverUrlVal.isNotEmpty) {
-                  await prefs.setString('server_url', serverUrlVal);
-                  serverUrl = serverUrlVal;
-                  
-                  // Re-initialize PocketBase immediately with the imported server URL
-                  pb = PocketBase(
-                    serverUrl,
-                    httpClientFactory: () {
-                      final innerClient = HttpClient()
-                        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-                      return IOClient(innerClient);
-                    },
-                  );
-                }
-                
-                if (contactsJson.isNotEmpty) {
-                  final List<Contact> importedContacts = contactsJson.map((e) {
-                    final map = Map<String, dynamic>.from(e);
-                    return Contact.fromJson(map);
-                  }).toList();
-                  final jsonStr = jsonEncode(importedContacts.map((e) => e.toJson()).toList());
-                  await prefs.setString('contacts_list', jsonStr);
-                }
-                
-                if (activeChats.isNotEmpty) {
-                  await prefs.setStringList('active_chats', activeChats.map((e) => e.toString()).toList());
-                }
-                
-                if (roomIds.isNotEmpty) {
-                  final List<String> castedRoomIds = roomIds.map((e) => e.toString()).toList();
-                  await prefs.setStringList('my_rooms', castedRoomIds);
-                }
-                
-                for (final entry in roomKeys.entries) {
-                  await prefs.setString('room_key_${entry.key}', entry.value.toString());
-                }
-                
-                await prefs.setString('ha_url', haUrl);
-                await prefs.setString('ha_token', haToken);
-                await prefs.setString('ha_agent_id', haAgentId);
-                await prefs.setString('ha_stt_engine_id', haSttEngineId);
-                await prefs.setBool('ha_chat_enabled', haChatEnabled);
-                
-                myUsername = username;
-                
-                if (!kIsWeb && Platform.isAndroid) {
-                  FlutterBackgroundService().invoke('reloadListeners');
-                }
-                
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
-                }
-                
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Konto erfolgreich importiert!')),
-                  );
-                  Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(builder: (context) => const HomeScreen()),
-                  );
-                }
-              } catch (e) {
-                ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  SnackBar(content: Text('Fehler beim Verarbeiten der Daten: $e')),
-                );
-              }
+              Navigator.pop(dialogContext);
+              await _processImportPayload(payload, password, context);
             },
             child: const Text('Importieren'),
           ),
@@ -780,39 +879,137 @@ class _UsernameScreenState extends State<UsernameScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const AdlosLogo(fontSize: 40),
-            const SizedBox(height: 24),
-            const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _nameController,
-              autofocus: true,
-              style: const TextStyle(fontSize: 18),
-              decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder(), filled: true, fillColor: Color(0xFF1E1E2E)),
-            ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: _saveName,
-                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-                child: const Text('Los geht\'s!', style: TextStyle(fontSize: 16)),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24.0),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const AdlosLogo(fontSize: 40),
+                  const SizedBox(height: 28),
+                  if (!_showManualCreate) ...[
+                    const Text(
+                      'Adlos Web mit Smartphone verknüpfen',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 20, color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Öffne Adlos auf deinem Smartphone → Einstellungen ⚙️ → Web-Gerät verknüpfen (QR scannen)',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, color: Colors.white70),
+                    ),
+                    const SizedBox(height: 24),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF6366F1).withValues(alpha: 0.25),
+                            blurRadius: 20,
+                            spreadRadius: 4,
+                          ),
+                        ],
+                      ),
+                      padding: const EdgeInsets.all(16),
+                      child: QrImageView(
+                        data: 'ADLOS_PAIR:$_pairingSessionId:$serverUrl',
+                        version: QrVersions.auto,
+                        size: 220.0,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: _receivedPairingData
+                            ? Colors.green.withValues(alpha: 0.2)
+                            : Colors.white.withValues(alpha: 0.05),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _receivedPairingData ? Colors.green : Colors.white12,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_receivedPairingData)
+                            const Icon(Icons.check_circle, color: Colors.green, size: 18)
+                          else
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF6366F1)),
+                            ),
+                          const SizedBox(width: 10),
+                          Text(
+                            _receivedPairingData
+                                ? 'Daten empfangen! Passwort eingeben...'
+                                : 'Warte auf Scan vom Smartphone...',
+                            style: TextStyle(
+                              color: _receivedPairingData ? Colors.greenAccent : Colors.white70,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    TextButton.icon(
+                      icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent, size: 18),
+                      label: const Text('Code manuell aus Zwischenablage importieren', style: TextStyle(color: Colors.yellowAccent)),
+                      onPressed: () => _importAccount(context),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _showManualCreate = true;
+                        });
+                      },
+                      child: const Text(
+                        'Neues Konto auf diesem Gerät erstellen',
+                        style: TextStyle(color: Colors.white38, fontSize: 12),
+                      ),
+                    ),
+                  ] else ...[
+                    const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _nameController,
+                      autofocus: true,
+                      style: const TextStyle(fontSize: 18),
+                      decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder(), filled: true, fillColor: Color(0xFF1E1E2E)),
+                    ),
+                    const SizedBox(height: 24),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _saveName,
+                        style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
+                        child: const Text('Los geht\'s!', style: TextStyle(fontSize: 16)),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    TextButton.icon(
+                      icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF6366F1)),
+                      label: const Text('Zurück zum QR-Code Web-Pairing', style: TextStyle(color: Color(0xFF6366F1))),
+                      onPressed: () {
+                        setState(() {
+                          _showManualCreate = false;
+                        });
+                      },
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 24),
-            const Text('ODER', style: TextStyle(color: Colors.white30, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            TextButton.icon(
-              icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent),
-              label: const Text('Konto von anderem Gerät übertragen (Sync)', style: TextStyle(color: Colors.yellowAccent)),
-              onPressed: () => _importAccount(context),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1359,6 +1556,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.qr_code_scanner, color: Colors.white),
+                  label: const Text('Web-Gerät verknüpfen (QR scannen)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6366F1),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _scanAndPairWebDevice(context);
+                  },
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent),
                   label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Colors.yellowAccent)),
@@ -1419,6 +1633,142 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     showDialog(
       context: context,
       builder: (context) => const ExportAccountDialog(),
+    );
+  }
+
+  void _scanAndPairWebDevice(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (scanContext) => QRScannerScreen(
+          onScanSuccess: (scannedPayload) {
+            if (scannedPayload.startsWith('ADLOS_PAIR:')) {
+              _performWebPairing(context, scannedPayload);
+            } else {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Kein gültiger Adlos Web-Pairing QR-Code!')),
+              );
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  void _performWebPairing(BuildContext context, String payload) async {
+    final parts = payload.split(':');
+    if (parts.length < 2) return;
+    final sessionId = parts[1];
+    final targetServer = parts.length >= 3 && parts[2].isNotEmpty ? parts.sublist(2).join(':') : serverUrl;
+
+    final TextEditingController passwordController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Web-Gerät verknüpfen'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Möchtest du deine Kontodaten sicher mit dem Web-Browser verknüpfen?'),
+            const SizedBox(height: 14),
+            const Text('Gib dein Synchronisations-Passwort ein:'),
+            const SizedBox(height: 8),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Synchronisations-Passwort',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final password = passwordController.text.trim();
+              if (password.isEmpty) return;
+              Navigator.pop(dialogCtx);
+
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                final username = prefs.getString('username') ?? '';
+                final contactIdVal = prefs.getString('my_contact_id') ?? '';
+                final serverUrlVal = prefs.getString('server_url') ?? '';
+
+                final List<Contact> contacts = await getContacts();
+                final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
+                  final map = c.toJson();
+                  map.remove('avatar_base64');
+                  return map;
+                }).toList();
+                final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
+
+                final Map<String, String> roomKeys = {};
+                for (final c in contacts) {
+                  final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+                  final key = prefs.getString('room_key_$roomId');
+                  if (key != null && key.isNotEmpty) {
+                    roomKeys[roomId] = key;
+                  }
+                }
+
+                final haUrl = prefs.getString('ha_url') ?? '';
+                final haToken = prefs.getString('ha_token') ?? '';
+                final haAgentId = prefs.getString('ha_agent_id') ?? '';
+                final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
+                final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+
+                final accountData = {
+                  'username': username,
+                  'my_contact_id': contactIdVal,
+                  'server_url': serverUrlVal,
+                  'contacts_list': contactsJson,
+                  'active_chats': activeChats,
+                  'room_keys': roomKeys,
+                  'ha_url': haUrl,
+                  'ha_token': haToken,
+                  'ha_agent_id': haAgentId,
+                  'ha_stt_engine_id': haSttEngineId,
+                  'ha_chat_enabled': haChatEnabled,
+                };
+
+                final jsonStr = jsonEncode(accountData);
+                final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
+                final syncPayload = 'ADLOS_SYNC:$encryptedData';
+
+                final pairingPb = PocketBase(targetServer.isNotEmpty ? targetServer : serverUrl);
+                await pairingPb.collection('messages').create(body: {
+                  'room': sessionId,
+                  'type': 'pairing_data',
+                  'sender': username,
+                  'text': syncPayload,
+                });
+
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Web-Gerät erfolgreich gekoppelt!')),
+                  );
+                }
+              } catch (e) {
+                debugPrint("Fehler beim Web-Pairing: $e");
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Web-Pairing fehlgeschlagen: $e')),
+                  );
+                }
+              }
+            },
+            child: const Text('Koppeln'),
+          ),
+        ],
+      ),
     );
   }
 
