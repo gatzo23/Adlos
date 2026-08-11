@@ -1657,16 +1657,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _scanAndPairWebDevice(BuildContext context) {
+  void _scanAndPairWebDevice(BuildContext homeContext) {
     Navigator.push(
-      context,
+      homeContext,
       MaterialPageRoute(
         builder: (scanContext) => QRScannerScreen(
           onScanSuccess: (scannedPayload) {
             if (scannedPayload.startsWith('ADLOS_PAIR:')) {
-              _performWebPairing(context, scannedPayload);
+              Navigator.pop(scanContext);
+              Future.delayed(const Duration(milliseconds: 200), () {
+                if (mounted) {
+                  _performWebPairing(homeContext, scannedPayload);
+                }
+              });
             } else {
-              ScaffoldMessenger.of(context).showSnackBar(
+              ScaffoldMessenger.of(homeContext).showSnackBar(
                 const SnackBar(content: Text('Kein gültiger Adlos Web-Pairing QR-Code!')),
               );
             }
