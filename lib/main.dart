@@ -1415,174 +1415,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _exportAccount(BuildContext context) async {
-    final TextEditingController passwordController = TextEditingController();
-    
+  void _exportAccount(BuildContext context) {
     showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Konto exportieren'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Gib ein Passwort ein, um deine Kontodaten sicher zu verschlüsseln:'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: passwordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Synchronisations-Passwort',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Abbrechen'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final password = passwordController.text.trim();
-              if (password.isEmpty) return;
-              Navigator.pop(dialogContext);
-              
-              try {
-                final prefs = await SharedPreferences.getInstance();
-                final username = prefs.getString('username') ?? '';
-                final contactIdVal = prefs.getString('my_contact_id') ?? '';
-                final serverUrlVal = prefs.getString('server_url') ?? '';
-                
-                final List<Contact> contacts = await getContacts();
-                final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
-                  final map = c.toJson();
-                  map.remove('avatar_base64');
-                  return map;
-                }).toList();
-                final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
-                
-                final Map<String, String> roomKeys = {};
-                for (final c in contacts) {
-                  final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
-                  final key = prefs.getString('room_key_$roomId');
-                  if (key != null && key.isNotEmpty) {
-                    roomKeys[roomId] = key;
-                  }
-                }
-                
-                final haUrl = prefs.getString('ha_url') ?? '';
-                final haToken = prefs.getString('ha_token') ?? '';
-                final haAgentId = prefs.getString('ha_agent_id') ?? '';
-                final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
-                final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
-                
-                final accountData = {
-                  'username': username,
-                  'my_contact_id': contactIdVal,
-                  'server_url': serverUrlVal,
-                  'contacts_list': contactsJson,
-                  'active_chats': activeChats,
-                  'room_keys': roomKeys,
-                  'ha_url': haUrl,
-                  'ha_token': haToken,
-                  'ha_agent_id': haAgentId,
-                  'ha_stt_engine_id': haSttEngineId,
-                  'ha_chat_enabled': haChatEnabled,
-                };
-                
-                final jsonStr = jsonEncode(accountData);
-                final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
-                final syncPayload = 'ADLOS_SYNC:$encryptedData';
-                
-                if (context.mounted) {
-                  _showExportQRCodeDialog(context, syncPayload);
-                }
-              } catch (e) {
-                debugPrint("Fehler beim Exportieren des Kontos: $e");
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Export fehlgeschlagen: $e')),
-                  );
-                }
-              }
-            },
-            child: const Text('QR-Code generieren'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showExportQRCodeDialog(BuildContext context, String payload) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Synchronisations-QR-Code'),
-        content: SizedBox(
-          width: 320,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Scanne diesen QR-Code mit der Adlos-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
-                  style: TextStyle(fontSize: 14, color: Colors.white70),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(12),
-                  child: QrImageView(
-                    data: payload,
-                    version: QrVersions.auto,
-                    size: 200.0,
-                    errorStateBuilder: (ctx, err) {
-                      return const Padding(
-                        padding: EdgeInsets.all(12.0),
-                        child: Text(
-                          'QR-Code ist zu groß für das Display.\nNutze bitte die Schaltfläche "In Zwischenablage kopieren".',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.black87, fontSize: 12),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Code für die Zwischenablage:',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                SelectableText(
-                  payload,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
-                  maxLines: 4,
-                ),
-                const SizedBox(height: 8),
-                ElevatedButton.icon(
-                  icon: const Icon(Icons.copy),
-                  label: const Text('In Zwischenablage kopieren'),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: payload));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Code kopiert!')),
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Schließen'),
-          ),
-        ],
-      ),
+      builder: (context) => const ExportAccountDialog(),
     );
   }
 
@@ -2163,6 +1999,207 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
+    );
+  }
+}
+
+class ExportAccountDialog extends StatefulWidget {
+  const ExportAccountDialog({super.key});
+
+  @override
+  State<ExportAccountDialog> createState() => _ExportAccountDialogState();
+}
+
+class _ExportAccountDialogState extends State<ExportAccountDialog> {
+  final _passwordController = TextEditingController();
+  bool _isLoading = false;
+  String? _generatedPayload;
+  String? _errorMessage;
+
+  Future<void> _generateQR() async {
+    final password = _passwordController.text.trim();
+    if (password.isEmpty) {
+      setState(() {
+        _errorMessage = 'Bitte gib ein Passwort ein.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('username') ?? '';
+      final contactIdVal = prefs.getString('my_contact_id') ?? '';
+      final serverUrlVal = prefs.getString('server_url') ?? '';
+
+      final List<Contact> contacts = await getContacts();
+      final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
+        final map = c.toJson();
+        map.remove('avatar_base64');
+        return map;
+      }).toList();
+      final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
+
+      final Map<String, String> roomKeys = {};
+      for (final c in contacts) {
+        final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+        final key = prefs.getString('room_key_$roomId');
+        if (key != null && key.isNotEmpty) {
+          roomKeys[roomId] = key;
+        }
+      }
+
+      final haUrl = prefs.getString('ha_url') ?? '';
+      final haToken = prefs.getString('ha_token') ?? '';
+      final haAgentId = prefs.getString('ha_agent_id') ?? '';
+      final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
+      final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+
+      final accountData = {
+        'username': username,
+        'my_contact_id': contactIdVal,
+        'server_url': serverUrlVal,
+        'contacts_list': contactsJson,
+        'active_chats': activeChats,
+        'room_keys': roomKeys,
+        'ha_url': haUrl,
+        'ha_token': haToken,
+        'ha_agent_id': haAgentId,
+        'ha_stt_engine_id': haSttEngineId,
+        'ha_chat_enabled': haChatEnabled,
+      };
+
+      final jsonStr = jsonEncode(accountData);
+      final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
+      final syncPayload = 'ADLOS_SYNC:$encryptedData';
+
+      if (mounted) {
+        setState(() {
+          _generatedPayload = syncPayload;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Exportieren des Kontos: $e");
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Export fehlgeschlagen: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(_generatedPayload == null ? 'Konto exportieren' : 'Synchronisations-QR-Code'),
+      content: SizedBox(
+        width: 320,
+        child: SingleChildScrollView(
+          child: _generatedPayload == null
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Gib ein Passwort ein, um deine Kontodaten sicher zu verschlüsseln:',
+                      style: TextStyle(fontSize: 14, color: Colors.white70),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _passwordController,
+                      obscureText: true,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        labelText: 'Synchronisations-Passwort',
+                        errorText: _errorMessage,
+                        border: const OutlineInputBorder(),
+                      ),
+                      onSubmitted: (_) => _generateQR(),
+                    ),
+                    if (_isLoading) ...[
+                      const SizedBox(height: 20),
+                      const Center(
+                        child: CircularProgressIndicator(),
+                      ),
+                    ],
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Scanne diesen QR-Code mit der Adlos-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
+                      style: TextStyle(fontSize: 14, color: Colors.white70),
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(12),
+                      child: QrImageView(
+                        data: _generatedPayload!,
+                        version: QrVersions.auto,
+                        size: 200.0,
+                        errorStateBuilder: (ctx, err) {
+                          return const Padding(
+                            padding: EdgeInsets.all(12.0),
+                            child: Text(
+                              'QR-Code ist zu groß für das Display.\nNutze bitte "In Zwischenablage kopieren".',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.black87, fontSize: 12),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Code für die Zwischenablage:',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText(
+                      _generatedPayload!,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
+                      maxLines: 4,
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.copy),
+                      label: const Text('In Zwischenablage kopieren'),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: _generatedPayload!));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Code in Zwischenablage kopiert!')),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+        ),
+      ),
+      actions: [
+        if (_generatedPayload == null) ...[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton(
+            onPressed: _isLoading ? null : _generateQR,
+            child: const Text('QR-Code generieren'),
+          ),
+        ] else ...[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Schließen'),
+          ),
+        ],
+      ],
     );
   }
 }

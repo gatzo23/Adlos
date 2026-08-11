@@ -124,11 +124,10 @@ class EncryptionHelper {
     }
   }
 
-  /// Verschlüsselt Daten mit einem Passwort (Schlüssel wird durch Padding auf 32 Bytes erzeugt)
+  /// Verschlüsselt Daten mit einem Passwort (Schlüssel wird per SHA-256 erzeugt)
   static String encryptWithPassword(String plainText, String password) {
-    final keyString = password.padRight(32, 'X').substring(0, 32);
-    final keyBytes = utf8.encode(keyString);
-    final key = enc.Key(Uint8List.fromList(keyBytes));
+    final bytes = sha256.convert(utf8.encode(password)).bytes;
+    final key = enc.Key(Uint8List.fromList(bytes));
     
     final iv = enc.IV.fromSecureRandom(16);
     final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
@@ -137,15 +136,14 @@ class EncryptionHelper {
     return "${iv.base64}:${encrypted.base64}";
   }
 
-  /// Entschlüsselt Daten mit einem Passwort
+  /// Entschlüsselt Daten mit einem Passwort (Schlüssel wird per SHA-256 erzeugt)
   static String? decryptWithPassword(String encryptedText, String password) {
     try {
       final parts = encryptedText.split(':');
       if (parts.length != 2) return null;
 
-      final keyString = password.padRight(32, 'X').substring(0, 32);
-      final keyBytes = utf8.encode(keyString);
-      final key = enc.Key(Uint8List.fromList(keyBytes));
+      final bytes = sha256.convert(utf8.encode(password)).bytes;
+      final key = enc.Key(Uint8List.fromList(bytes));
 
       final iv = enc.IV.fromBase64(parts[0]);
       final ciphertext = parts[1];
