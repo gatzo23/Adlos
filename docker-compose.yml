@@ -9,4 +9,4 @@ services:
     container_name: adlos_web_app
     restart: always
     ports:
-      - "8080:80"
+      - "8190:80"
