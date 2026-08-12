@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.0 (Build: 2026-08-12_19:41:00 - Enhanced Pairing Detection & Parenthesized Filter Syntax)
+Adlos Web Version 2.0.0 (Build: 2026-08-12_19:46:00 - Live Nginx Logging & Manual Verification Controls)

@@ -991,12 +991,63 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 24),
-                    TextButton.icon(
-                      icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent, size: 18),
-                      label: const Text('Code manuell aus Zwischenablage importieren', style: TextStyle(color: Colors.yellowAccent)),
-                      onPressed: () => _importAccount(context),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.refresh, size: 16, color: Colors.white70),
+                          label: const Text('Jetzt manuell prüfen', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                          onPressed: () async {
+                            try {
+                              final result = await pb.collection('messages').getList(
+                                filter: '(room = "$_pairingSessionId") && (type = "pairing_data")',
+                                sort: '-created',
+                                perPage: 1,
+                              );
+                              if (result.items.isNotEmpty && mounted) {
+                                _handleIncomingPairingRecord(result.items.first);
+                              } else if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Noch keine Daten empfangen (Session: $_pairingSessionId)')),
+                                );
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Fehler bei Prüfung: $e')),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.password, size: 16, color: Colors.yellowAccent),
+                          label: const Text('Code / Backup importieren', style: TextStyle(color: Colors.yellowAccent, fontSize: 12)),
+                          onPressed: () => _importAccount(context),
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Session-ID: $_pairingSessionId | Server: $serverUrl',
+                      style: const TextStyle(fontSize: 11, color: Colors.white38),
+                    ),
+                    if (_receivedPairingData) ...[
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        icon: const Icon(Icons.lock_open, color: Colors.white),
+                        label: const Text('Passwort eingeben & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6366F1)),
+                        onPressed: () {
+                          if (_encryptedPairingPayload != null) {
+                            _promptPasswordForReceivedPairing(_encryptedPairingPayload!);
+                          }
+                        },
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     TextButton(
                       onPressed: () {
