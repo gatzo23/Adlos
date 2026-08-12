@@ -3021,23 +3021,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       if (file == null) return;
 
-      http.MultipartFile multipartFile;
-      File? tempFile;
+      final bytes = await file.readAsBytes();
+      final fileName = file.name.isNotEmpty ? file.name : 'media_${DateTime.now().millisecondsSinceEpoch}.jpg';
 
-      if (_roomKey != null) {
+      http.MultipartFile multipartFile;
+
+      if (_roomKey != null && _roomKey!.isNotEmpty) {
         try {
-          final bytes = await File(file.path).readAsBytes();
           final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
-          final tempDir = await getTemporaryDirectory();
-          tempFile = File('${tempDir.path}/encrypted_media_${DateTime.now().millisecondsSinceEpoch}');
-          await tempFile.writeAsBytes(encryptedBytes);
-          multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
+          multipartFile = http.MultipartFile.fromBytes(
+            'file',
+            encryptedBytes,
+            filename: fileName,
+          );
         } catch (e) {
           debugPrint("Fehler bei Medien-Verschlüsselung: $e");
-          multipartFile = await http.MultipartFile.fromPath('file', file.path);
+          multipartFile = http.MultipartFile.fromBytes(
+            'file',
+            bytes,
+            filename: fileName,
+          );
         }
       } else {
-        multipartFile = await http.MultipartFile.fromPath('file', file.path);
+        multipartFile = http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: fileName,
+        );
       }
 
       try {
@@ -3055,12 +3065,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         } catch (_) {}
       } catch (e) {
         debugPrint("Fehler beim Senden von Medium: $e");
-      } finally {
-        if (tempFile != null) {
-          try {
-            await tempFile.delete();
-          } catch (_) {}
-        }
       }
     } catch (e) {
       debugPrint("Fehler beim Auswählen von Medium: $e");
@@ -4750,7 +4754,8 @@ void onStart(ServiceInstance service) async {
 class FullScreenImageScreen extends StatelessWidget {
   final String? imageUrl;
   final File? imageFile;
-  const FullScreenImageScreen({super.key, this.imageUrl, this.imageFile});
+  final Uint8List? imageBytes;
+  const FullScreenImageScreen({super.key, this.imageUrl, this.imageFile, this.imageBytes});
 
   @override
   Widget build(BuildContext context) {
@@ -4764,36 +4769,38 @@ class FullScreenImageScreen extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.share, color: Colors.white),
             tooltip: 'Foto teilen',
-            onPressed: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile),
+            onPressed: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes),
           ),
         ],
       ),
       body: GestureDetector(
-        onLongPress: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile),
+        onLongPress: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes),
         child: Center(
           child: InteractiveViewer(
           panEnabled: true,
           boundaryMargin: const EdgeInsets.all(20),
           minScale: 0.5,
           maxScale: 4.0,
-          child: imageFile != null
-              ? Image.file(imageFile!)
-              : Image.network(
-                  imageUrl!,
-                  loadingBuilder: (context, child, loadingProgress) {
-                    if (loadingProgress == null) return child;
-                    return Center(
-                      child: CircularProgressIndicator(
-                        value: loadingProgress.expectedTotalBytes != null
-                            ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
-                            : null,
+          child: imageBytes != null
+              ? Image.memory(imageBytes!)
+              : imageFile != null
+                  ? Image.file(imageFile!)
+                  : Image.network(
+                      imageUrl!,
+                      loadingBuilder: (context, child, loadingProgress) {
+                        if (loadingProgress == null) return child;
+                        return Center(
+                          child: CircularProgressIndicator(
+                            value: loadingProgress.expectedTotalBytes != null
+                                ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
+                                : null,
+                          ),
+                        );
+                      },
+                      errorBuilder: (context, error, stackTrace) => const Center(
+                        child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
                       ),
-                    );
-                  },
-                  errorBuilder: (context, error, stackTrace) => const Center(
-                    child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
-                  ),
-                ),
+                    ),
           ),
         ),
       ),
@@ -5081,7 +5088,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
 }
 
 // --- PHOTO SHARING & FORWARDING HELPER ---
-void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFile, String? roomKey}) async {
+void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFile, Uint8List? imageBytes, String? roomKey}) async {
   final contacts = await getContacts();
   if (contacts.isEmpty) {
     if (context.mounted) {
@@ -5326,6 +5333,7 @@ class EncryptedImage extends StatefulWidget {
 }
 
 class _EncryptedImageState extends State<EncryptedImage> {
+  Uint8List? _decryptedBytes;
   File? _decryptedFile;
   bool _isLoading = true;
   String? _error;
@@ -5352,19 +5360,21 @@ class _EncryptedImageState extends State<EncryptedImage> {
     });
 
     try {
-      final urlBytes = utf8.encode(widget.fileUrl);
-      final urlHash = sha256.convert(urlBytes).toString();
-      final tempDir = await getTemporaryDirectory();
-      final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
+      if (!kIsWeb) {
+        final urlBytes = utf8.encode(widget.fileUrl);
+        final urlHash = sha256.convert(urlBytes).toString();
+        final tempDir = await getTemporaryDirectory();
+        final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
 
-      if (await localFile.exists()) {
-        if (mounted) {
-          setState(() {
-            _decryptedFile = localFile;
-            _isLoading = false;
-          });
+        if (await localFile.exists()) {
+          if (mounted) {
+            setState(() {
+              _decryptedFile = localFile;
+              _isLoading = false;
+            });
+          }
+          return;
         }
-        return;
       }
 
       final response = await http.get(Uri.parse(widget.fileUrl));
@@ -5373,11 +5383,21 @@ class _EncryptedImageState extends State<EncryptedImage> {
       }
 
       final decryptedBytes = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey);
-      await localFile.writeAsBytes(decryptedBytes);
+
+      if (!kIsWeb) {
+        try {
+          final urlBytes = utf8.encode(widget.fileUrl);
+          final urlHash = sha256.convert(urlBytes).toString();
+          final tempDir = await getTemporaryDirectory();
+          final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
+          await localFile.writeAsBytes(decryptedBytes);
+          _decryptedFile = localFile;
+        } catch (_) {}
+      }
 
       if (mounted) {
         setState(() {
-          _decryptedFile = localFile;
+          _decryptedBytes = decryptedBytes;
           _isLoading = false;
         });
       }
@@ -5412,7 +5432,7 @@ class _EncryptedImageState extends State<EncryptedImage> {
       );
     }
 
-    if (_decryptedFile != null) {
+    if (_decryptedBytes != null || _decryptedFile != null) {
       return GestureDetector(
         onTap: () {
           Navigator.push(
@@ -5420,18 +5440,25 @@ class _EncryptedImageState extends State<EncryptedImage> {
             MaterialPageRoute(
               builder: (context) => FullScreenImageScreen(
                 imageFile: _decryptedFile,
+                imageBytes: _decryptedBytes,
               ),
             ),
           );
         },
         onLongPress: widget.onLongPress ?? () {
-          _showSharePhotoModal(context, imageFile: _decryptedFile, imageUrl: widget.fileUrl, roomKey: widget.roomKey);
+          _showSharePhotoModal(context, imageFile: _decryptedFile, imageBytes: _decryptedBytes, imageUrl: widget.fileUrl, roomKey: widget.roomKey);
         },
-        child: Image.file(
-          _decryptedFile!,
-          height: widget.height,
-          fit: widget.fit,
-        ),
+        child: _decryptedBytes != null
+            ? Image.memory(
+                _decryptedBytes!,
+                height: widget.height,
+                fit: widget.fit,
+              )
+            : Image.file(
+                _decryptedFile!,
+                height: widget.height,
+                fit: widget.fit,
+              ),
       );
     }
 
