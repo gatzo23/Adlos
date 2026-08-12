@@ -183,15 +183,23 @@ void main() async {
     }
   }
 
-  myUsername = prefs.getString('username') ?? "";
-  myUsernameHistory = prefs.getStringList('username_history') ?? [];
-  myContactId = prefs.getString('my_contact_id') ?? "";
-  
-  if (myUsername.isNotEmpty && myContactId.isEmpty) {
-    final random = Random.secure();
-    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-    myContactId = List.generate(15, (index) => chars[random.nextInt(chars.length)]).join();
-    await prefs.setString('my_contact_id', myContactId);
+  if (kIsWeb) {
+    // Web session policy: Closing/restarting browser clears session and requires fresh QR pairing
+    await prefs.remove('username');
+    await prefs.remove('my_contact_id');
+    myUsername = "";
+    myContactId = "";
+  } else {
+    myUsername = prefs.getString('username') ?? "";
+    myUsernameHistory = prefs.getStringList('username_history') ?? [];
+    myContactId = prefs.getString('my_contact_id') ?? "";
+
+    if (myUsername.isNotEmpty && myContactId.isEmpty) {
+      final random = Random.secure();
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      myContactId = List.generate(15, (index) => chars[random.nextInt(chars.length)]).join();
+      await prefs.setString('my_contact_id', myContactId);
+    }
   }
 
   if (isAndroid) {
@@ -908,9 +916,9 @@ class _UsernameScreenState extends State<UsernameScreen> {
                   const SizedBox(height: 28),
                   if (!_showManualCreate) ...[
                     const Text(
-                      'Adlos Web mit Smartphone verknüpfen',
+                      'Willkommen bei Adlos Web',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 20, color: Colors.white, fontWeight: FontWeight.bold),
+                      style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     const Text(
@@ -975,56 +983,21 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.refresh, size: 16, color: Colors.white70),
-                          label: const Text('Jetzt manuell prüfen', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                          onPressed: () async {
-                            try {
-                              final result = await pb.collection('messages').getList(
-                                filter: '(room = "$_pairingSessionId") && (type = "pairing_data")',
-                                sort: '-created',
-                                perPage: 1,
-                              );
-                              if (result.items.isNotEmpty && mounted) {
-                                _handleIncomingPairingRecord(result.items.first);
-                              } else if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Noch keine Daten empfangen (Session: $_pairingSessionId)')),
-                                );
-                              }
-                            } catch (e) {
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Fehler bei Prüfung: $e')),
-                                );
-                              }
-                            }
-                          },
-                        ),
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.password, size: 16, color: Colors.yellowAccent),
-                          label: const Text('Code / Backup importieren', style: TextStyle(color: Colors.yellowAccent, fontSize: 12)),
-                          onPressed: () => _importAccount(context),
-                        ),
-                      ],
-                    ),
                     const SizedBox(height: 8),
                     Text(
-                      'Session-ID: $_pairingSessionId | Server: $serverUrl',
+                      'Session-ID: $_pairingSessionId',
                       style: const TextStyle(fontSize: 11, color: Colors.white38),
                     ),
                     if (_receivedPairingData) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 16),
                       ElevatedButton.icon(
                         icon: const Icon(Icons.lock_open, color: Colors.white),
                         label: const Text('Passwort eingeben & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6366F1)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF6366F1),
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
                         onPressed: () {
                           if (_encryptedPairingPayload != null) {
                             _promptPasswordForReceivedPairing(_encryptedPairingPayload!);
@@ -1032,18 +1005,20 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         },
                       ),
                     ],
-                    const SizedBox(height: 8),
-                    TextButton(
-                      onPressed: () {
-                        setState(() {
-                          _showManualCreate = true;
-                        });
-                      },
-                      child: const Text(
-                        'Neues Konto auf diesem Gerät erstellen',
-                        style: TextStyle(color: Colors.white38, fontSize: 12),
+                    if (!kIsWeb) ...[
+                      const SizedBox(height: 12),
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _showManualCreate = true;
+                          });
+                        },
+                        child: const Text(
+                          'Neues Konto auf diesem Gerät erstellen',
+                          style: TextStyle(color: Colors.white38, fontSize: 12),
+                        ),
                       ),
-                    ),
+                    ],
                   ] else ...[
                     const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
                     const SizedBox(height: 16),
