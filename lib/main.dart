@@ -3023,6 +3023,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       final bytes = await file.readAsBytes();
       final fileName = file.name.isNotEmpty ? file.name : 'media_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final extension = fileName.split('.').last.toLowerCase();
+      final mediaType = isVideo
+          ? MediaType('video', extension == 'mp4' ? 'mp4' : 'quicktime')
+          : MediaType('image', (extension == 'png' || extension == 'webp' || extension == 'gif') ? extension : 'jpeg');
 
       http.MultipartFile multipartFile;
 
@@ -3033,6 +3037,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             'file',
             encryptedBytes,
             filename: fileName,
+            contentType: mediaType,
           );
         } catch (e) {
           debugPrint("Fehler bei Medien-Verschlüsselung: $e");
@@ -3040,6 +3045,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             'file',
             bytes,
             filename: fileName,
+            contentType: mediaType,
           );
         }
       } else {
@@ -3047,6 +3053,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           'file',
           bytes,
           filename: fileName,
+          contentType: mediaType,
         );
       }
 
@@ -3065,6 +3072,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         } catch (_) {}
       } catch (e) {
         debugPrint("Fehler beim Senden von Medium: $e");
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Fehler beim Senden: $e')),
+          );
+        }
       }
     } catch (e) {
       debugPrint("Fehler beim Auswählen von Medium: $e");

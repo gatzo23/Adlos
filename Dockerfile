@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
-# Force Docker layer cache busting for Cross-Platform Byte-Based Media Engine
-ARG BUILD_DATE=2026-08-12_20:07:00
+# Force Docker layer cache busting for Web Upload MediaType & Error Reporting Engine
+ARG BUILD_DATE=2026-08-12_20:15:00
 LABEL build_date="${BUILD_DATE}"
 
 COPY build/web /usr/share/nginx/html
