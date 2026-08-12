@@ -491,6 +491,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
   bool _showManualCreate = !kIsWeb;
   String _pairingSessionId = '';
   UnsubscribeFunc? _pairingUnsubscribe;
+  Timer? _pairingPollingTimer;
   bool _receivedPairingData = false;
   String? _encryptedPairingPayload;
 
@@ -508,21 +509,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
     _pairingSessionId = 'pair_' + List.generate(12, (index) => chars[random.nextInt(chars.length)]).join();
 
+    // 1. SSE Realtime Listener
     try {
       pb.collection('messages').subscribe('*', (e) {
         if (e.action == 'create' && e.record != null) {
-          final recordRoom = e.record!.getStringValue('room');
-          final recordType = e.record!.getStringValue('type');
-          if (recordRoom == _pairingSessionId && recordType == 'pairing_data') {
-            final payload = e.record!.getStringValue('text');
-            if (payload.isNotEmpty && mounted) {
-              setState(() {
-                _receivedPairingData = true;
-                _encryptedPairingPayload = payload;
-              });
-              _promptPasswordForReceivedPairing(payload);
-            }
-          }
+          _handleIncomingPairingRecord(e.record);
         }
       }).then((unsub) {
         _pairingUnsubscribe = unsub;
@@ -532,10 +523,48 @@ class _UsernameScreenState extends State<UsernameScreen> {
     } catch (e) {
       debugPrint("Fehler bei Pairing-Subscription: $e");
     }
+
+    // 2. Polling Fallback (alle 2 Sekunden) für den Fall, dass Nginx/Cloudflare SSE-Streaming verzögert
+    _pairingPollingTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      if (_receivedPairingData || !mounted) {
+        timer.cancel();
+        return;
+      }
+      try {
+        final result = await pb.collection('messages').getList(
+          filter: 'room = "$_pairingSessionId" && type = "pairing_data"',
+          sort: '-created',
+          perPage: 1,
+        );
+        if (result.items.isNotEmpty && !_receivedPairingData && mounted) {
+          _handleIncomingPairingRecord(result.items.first);
+        }
+      } catch (e) {
+        debugPrint("Fehler beim Pairing-Polling: $e");
+      }
+    });
+  }
+
+  void _handleIncomingPairingRecord(RecordModel? record) {
+    if (record == null || _receivedPairingData) return;
+    final recordRoom = record.getStringValue('room');
+    final recordType = record.getStringValue('type');
+    if (recordRoom == _pairingSessionId && recordType == 'pairing_data') {
+      final payload = record.getStringValue('text');
+      if (payload.isNotEmpty && mounted) {
+        setState(() {
+          _receivedPairingData = true;
+          _encryptedPairingPayload = payload;
+        });
+        _pairingPollingTimer?.cancel();
+        _promptPasswordForReceivedPairing(payload);
+      }
+    }
   }
 
   @override
   void dispose() {
+    _pairingPollingTimer?.cancel();
     if (_pairingUnsubscribe != null) {
       _pairingUnsubscribe!();
     }
