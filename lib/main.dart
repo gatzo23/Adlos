@@ -76,7 +76,7 @@ String serverUrl = 'https://pocket.nextbee.org';
 
 PocketBase pb = PocketBase(
   serverUrl,
-  httpClientFactory: () {
+  httpClientFactory: kIsWeb ? null : () {
     final innerClient = HttpClient()
       ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
     return IOClient(innerClient);
@@ -91,7 +91,7 @@ class PocketBaseManager {
     if (!_clients.containsKey(url)) {
       _clients[url] = PocketBase(
         url,
-        httpClientFactory: () {
+        httpClientFactory: kIsWeb ? null : () {
           final innerClient = HttpClient()
             ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
           return IOClient(innerClient);
@@ -116,7 +116,7 @@ void main() async {
   serverUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
   pb = PocketBase(
     serverUrl,
-    httpClientFactory: () {
+    httpClientFactory: kIsWeb ? null : () {
       final innerClient = HttpClient()
         ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
       return IOClient(innerClient);
@@ -765,7 +765,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
         
         pb = PocketBase(
           serverUrl,
-          httpClientFactory: () {
+          httpClientFactory: kIsWeb ? null : () {
             final innerClient = HttpClient()
               ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
             return IOClient(innerClient);
@@ -1704,7 +1704,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _closePocketBaseConnection();
                 pb = PocketBase(
                   serverUrl,
-                  httpClientFactory: () {
+                  httpClientFactory: kIsWeb ? null : () {
                     final innerClient = HttpClient()
                       ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
                     return IOClient(innerClient);
