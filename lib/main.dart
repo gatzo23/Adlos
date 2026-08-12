@@ -532,11 +532,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
       }
       try {
         final result = await pb.collection('messages').getList(
-          filter: 'room = "$_pairingSessionId" && type = "pairing_data"',
+          filter: '(room = "$_pairingSessionId") && (type = "pairing_data")',
           sort: '-created',
           perPage: 1,
         );
-        if (result.items.isNotEmpty && !_receivedPairingData && mounted) {
+        if (result.items.isNotEmpty && mounted) {
           _handleIncomingPairingRecord(result.items.first);
         }
       } catch (e) {
@@ -546,18 +546,21 @@ class _UsernameScreenState extends State<UsernameScreen> {
   }
 
   void _handleIncomingPairingRecord(RecordModel? record) {
-    if (record == null || _receivedPairingData) return;
+    if (record == null) return;
     final recordRoom = record.getStringValue('room');
     final recordType = record.getStringValue('type');
     if (recordRoom == _pairingSessionId && recordType == 'pairing_data') {
       final payload = record.getStringValue('text');
       if (payload.isNotEmpty && mounted) {
+        final isFirstTime = !_receivedPairingData;
         setState(() {
           _receivedPairingData = true;
           _encryptedPairingPayload = payload;
         });
         _pairingPollingTimer?.cancel();
-        _promptPasswordForReceivedPairing(payload);
+        if (isFirstTime) {
+          _promptPasswordForReceivedPairing(payload);
+        }
       }
     }
   }

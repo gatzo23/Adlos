@@ -58950,16 +58950,17 @@ p.f="pair_"+B.c.nF(n)
 try{$.b3H().fi("messages").Nw("*",new A.b_H(p)).b8(new A.b_I(p),t.P).fE(new A.b_J())}catch(q){s=A.U(q)
 A.cm().$1("Fehler bei Pairing-Subscription: "+A.p(s))}p.w=A.Ow(B.i2,new A.b_K(p))},
 a3g(a){var s,r,q,p,o=this
-if(a==null||o.x)return
+if(a==null)return
 s=t.N
 r=a.a
 q=A.c6(r,"room",null,s)
 p=A.c6(r,"type",null,s)
 if(q===o.f&&p==="pairing_data"){s=A.c6(r,"text",null,s)
-if(s.length!==0&&o.c!=null){o.Y(new A.b_A(o,s))
-r=o.w
-if(r!=null)r.aH()
-o.aGe(s)}}},
+if(s.length!==0&&o.c!=null){r=o.x
+o.Y(new A.b_A(o,s))
+q=o.w
+if(q!=null)q.aH()
+if(!r)o.aGe(s)}}},
 l(){var s=this.w
 if(s!=null)s.aH()
 s=this.r
@@ -59176,9 +59177,9 @@ if(j.x||j.c==null){a.aH()
 s=1
 break}p=4
 s=7
-return A.i($.b3H().fi("messages").ah_('room = "'+j.f+'" && type = "pairing_data"',1,"-created"),$async$$1)
+return A.i($.b3H().fi("messages").ah_('(room = "'+j.f+'") && (type = "pairing_data")',1,"-created"),$async$$1)
 case 7:m=c
-if(J.iR(m.e)&&!j.x&&j.c!=null)j.a3g(J.vP(m.e))
+if(J.iR(m.e)&&j.c!=null)j.a3g(J.vP(m.e))
 p=2
 s=6
 break

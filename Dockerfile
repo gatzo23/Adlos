@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
-# Force Docker layer cache busting for hybrid SSE & polling pairing engine
-ARG BUILD_DATE=2026-08-12_19:25:00
+# Force Docker layer cache busting for parenthesized filter syntax
+ARG BUILD_DATE=2026-08-12_19:41:00
 LABEL build_date="${BUILD_DATE}"
 
 COPY build/web /usr/share/nginx/html

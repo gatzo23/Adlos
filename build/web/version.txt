@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.0 (Build: 2026-08-12_19:25:00 - Hybrid Realtime & Polling Pairing Engine)
+Adlos Web Version 2.0.0 (Build: 2026-08-12_19:41:00 - Enhanced Pairing Detection & Parenthesized Filter Syntax)
