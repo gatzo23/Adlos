@@ -1566,7 +1566,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   onPressed: () {
                     Navigator.pop(context);
-                    _scanAndPairWebDevice(context);
+                    _scanAndPairWebDevice();
                   },
                 ),
               ),
@@ -1578,7 +1578,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Colors.yellowAccent)),
                   onPressed: () {
                     Navigator.pop(context);
-                    _exportAccount(context);
+                    _exportAccount(this.context);
                   },
                 ),
               ),
@@ -1596,7 +1596,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     if (mounted) {
                       Navigator.pop(context);
                       Navigator.pushReplacement(
-                        context,
+                        this.context,
                         MaterialPageRoute(builder: (context) => const UsernameScreen()),
                       );
                     }
@@ -1650,31 +1650,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _exportAccount(BuildContext context) {
+  void _exportAccount(BuildContext targetContext) {
     showDialog(
-      context: context,
-      builder: (context) => const ExportAccountDialog(),
+      context: targetContext,
+      builder: (ctx) => const ExportAccountDialog(),
     );
   }
 
-  void _scanAndPairWebDevice(BuildContext homeContext) {
+  void _scanAndPairWebDevice() {
     Navigator.push(
-      homeContext,
+      context,
       MaterialPageRoute(
         builder: (scanContext) => QRScannerScreen(
           onScanSuccess: (scannedPayload) {
             if (scannedPayload.startsWith('ADLOS_PAIR:')) {
-              // QRScannerScreen automatically pops scanContext on detect.
-              // Delayed execution ensures the pop animation completes smoothly before opening dialog.
               Future.delayed(const Duration(milliseconds: 300), () {
                 if (mounted) {
-                  _performWebPairing(homeContext, scannedPayload);
+                  _performWebPairing(scannedPayload);
                 }
               });
             } else {
-              ScaffoldMessenger.of(homeContext).showSnackBar(
-                const SnackBar(content: Text('Kein gültiger Adlos Web-Pairing QR-Code!')),
-              );
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Kein gültiger Adlos Web-Pairing QR-Code!')),
+                );
+              }
             }
           },
         ),
@@ -1682,7 +1682,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _performWebPairing(BuildContext context, String payload) async {
+  void _performWebPairing(String payload) async {
+    if (!mounted) return;
     final parts = payload.split(':');
     if (parts.length < 2) return;
     final sessionId = parts[1];
