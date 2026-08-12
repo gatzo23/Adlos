@@ -1664,8 +1664,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (scanContext) => QRScannerScreen(
           onScanSuccess: (scannedPayload) {
             if (scannedPayload.startsWith('ADLOS_PAIR:')) {
-              Navigator.pop(scanContext);
-              Future.delayed(const Duration(milliseconds: 200), () {
+              // QRScannerScreen automatically pops scanContext on detect.
+              // Delayed execution ensures the pop animation completes smoothly before opening dialog.
+              Future.delayed(const Duration(milliseconds: 300), () {
                 if (mounted) {
                   _performWebPairing(homeContext, scannedPayload);
                 }
