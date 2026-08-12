@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.0 (Build: 2026-08-12_19:50:00 - Web Platform._version Fix)
+Adlos Web Version 2.0.0 (Build: 2026-08-12_19:59:00 - Conditional Import Decoupling Completed)

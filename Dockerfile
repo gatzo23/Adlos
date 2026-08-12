@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
-# Force Docker layer cache busting for Web Platform._version Fix
-ARG BUILD_DATE=2026-08-12_19:50:00
+# Force Docker layer cache busting for Conditional Import Decoupling Completed
+ARG BUILD_DATE=2026-08-12_19:59:00
 LABEL build_date="${BUILD_DATE}"
 
 COPY build/web /usr/share/nginx/html

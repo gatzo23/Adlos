@@ -20,7 +20,7 @@ import 'package:zxing_lib/common.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:record/record.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:http/io_client.dart';
+import 'http_factory/http_factory.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'dart:ui';
 import 'dart:convert';
@@ -76,11 +76,7 @@ String serverUrl = 'https://pocket.nextbee.org';
 
 PocketBase pb = PocketBase(
   serverUrl,
-  httpClientFactory: kIsWeb ? null : () {
-    final innerClient = HttpClient()
-      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-    return IOClient(innerClient);
-  },
+  httpClientFactory: getHttpClientFactory(),
 );
 
 class PocketBaseManager {
@@ -91,11 +87,7 @@ class PocketBaseManager {
     if (!_clients.containsKey(url)) {
       _clients[url] = PocketBase(
         url,
-        httpClientFactory: kIsWeb ? null : () {
-          final innerClient = HttpClient()
-            ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-          return IOClient(innerClient);
-        },
+        httpClientFactory: getHttpClientFactory(),
       );
     }
     return _clients[url]!;
@@ -116,11 +108,7 @@ void main() async {
   serverUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
   pb = PocketBase(
     serverUrl,
-    httpClientFactory: kIsWeb ? null : () {
-      final innerClient = HttpClient()
-        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-      return IOClient(innerClient);
-    },
+    httpClientFactory: getHttpClientFactory(),
   );
 
   final isAndroid = !kIsWeb && Platform.isAndroid;
@@ -765,11 +753,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
         
         pb = PocketBase(
           serverUrl,
-          httpClientFactory: kIsWeb ? null : () {
-            final innerClient = HttpClient()
-              ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-            return IOClient(innerClient);
-          },
+          httpClientFactory: getHttpClientFactory(),
         );
       }
       
@@ -1704,11 +1688,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _closePocketBaseConnection();
                 pb = PocketBase(
                   serverUrl,
-                  httpClientFactory: kIsWeb ? null : () {
-                    final innerClient = HttpClient()
-                      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-                    return IOClient(innerClient);
-                  },
+                  httpClientFactory: getHttpClientFactory(),
                 );
                 _initPocketBaseConnection();
               }
