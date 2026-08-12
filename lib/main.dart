@@ -3021,7 +3021,23 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       if (file == null) return;
 
-      final bytes = await file.readAsBytes();
+      Uint8List bytes = await file.readAsBytes();
+      
+      if (!isVideo && bytes.length > 4 * 1024 * 1024) {
+        try {
+          final decoded = img.decodeImage(bytes);
+          if (decoded != null) {
+            img.Image resized = decoded;
+            if (decoded.width > 2048 || decoded.height > 2048) {
+              resized = img.copyResize(decoded, width: decoded.width > decoded.height ? 2048 : null, height: decoded.height >= decoded.width ? 2048 : null);
+            }
+            bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 80));
+          }
+        } catch (e) {
+          debugPrint("Fehler beim Komprimieren des Bildes: $e");
+        }
+      }
+
       final fileName = file.name.isNotEmpty ? file.name : 'media_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final extension = fileName.split('.').last.toLowerCase();
       final mediaType = isVideo

@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.0 (Build: 2026-08-12_20:15:00 - Web Upload MediaType & Error Reporting Engine)
+Adlos Web Version 2.0.0 (Build: 2026-08-12_20:21:00 - Automatic Web Image Downscaling & Compression Engine)
