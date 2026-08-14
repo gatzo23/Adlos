@@ -4358,20 +4358,22 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   void _pickAndSendMedia(ImageSource source, bool isVideo) async {
     try {
+      debugPrint("DEBUG_MEDIA: _pickAndSendMedia gestartet (source=$source, isVideo=$isVideo)");
       if (!kIsWeb && Platform.isAndroid) {
         if (source == ImageSource.camera) {
-          var status = await Permission.camera.request();
-          if (status.isDenied || status.isPermanentlyDenied) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
-              );
+          try {
+            var status = await Permission.camera.request();
+            if (status.isDenied || status.isPermanentlyDenied) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
+                );
+              }
+              return;
             }
-            return;
+          } catch (e) {
+            debugPrint("DEBUG_MEDIA: Permission camera check warning: $e");
           }
-        } else {
-          await Permission.photos.request();
-          await Permission.storage.request();
         }
       }
 
@@ -4380,9 +4382,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ? await picker.pickVideo(source: source)
           : await picker.pickImage(source: source, imageQuality: 80);
 
-      if (file == null) return;
+      if (file == null) {
+        debugPrint("DEBUG_MEDIA: Keine Datei ausgewählt (abgebrochen)");
+        return;
+      }
 
+      debugPrint("DEBUG_MEDIA: Datei ausgewählt: path=${file.path}, name=${file.name}");
       Uint8List bytes = await file.readAsBytes();
+      debugPrint("DEBUG_MEDIA: Gelesen ${bytes.length} Bytes");
       
       if (!isVideo && bytes.length > 4 * 1024 * 1024) {
         try {
@@ -4393,9 +4400,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               resized = img.copyResize(decoded, width: decoded.width > decoded.height ? 2048 : null, height: decoded.height >= decoded.width ? 2048 : null);
             }
             bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 80));
+            debugPrint("DEBUG_MEDIA: Komprimiert auf ${bytes.length} Bytes");
           }
         } catch (e) {
-          debugPrint("Fehler beim Komprimieren des Bildes: $e");
+          debugPrint("DEBUG_MEDIA: Fehler beim Komprimieren des Bildes: $e");
         }
       }
 
@@ -4407,9 +4415,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       http.MultipartFile multipartFile;
 
-      if (_roomKey != null && _roomKey!.isNotEmpty) {
+      final keyToUse = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+      if (keyToUse != null && keyToUse.isNotEmpty) {
         try {
-          final encryptedBytes = EncryptionHelper.encryptBytes(bytes, _roomKey!);
+          final encryptedBytes = EncryptionHelper.encryptBytes(bytes, keyToUse);
+          debugPrint("DEBUG_MEDIA: Bytes verschlüsselt (${encryptedBytes.length} Bytes)");
           multipartFile = http.MultipartFile.fromBytes(
             'file',
             encryptedBytes,
@@ -4417,7 +4427,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             contentType: mediaType,
           );
         } catch (e) {
-          debugPrint("Fehler bei Medien-Verschlüsselung: $e");
+          debugPrint("DEBUG_MEDIA: Fehler bei Medien-Verschlüsselung: $e");
           multipartFile = http.MultipartFile.fromBytes(
             'file',
             bytes,
@@ -4434,29 +4444,43 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         );
       }
 
+      final prefs = await SharedPreferences.getInstance();
+      final senderName = getSavedUsername(prefs);
+      final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
+
+      debugPrint("DEBUG_MEDIA: Sende an PocketBase: room=${widget.roomId}, sender=$effectiveSender, type=${isVideo ? 'video' : 'image'}");
       try {
         final newRecord = await _pb.collection('messages').create(
           body: {
             'room': widget.roomId,
             'type': isVideo ? 'video' : 'image',
-            'sender': myUsername,
+            'sender': effectiveSender,
           },
           files: [multipartFile],
         );
+        debugPrint("DEBUG_MEDIA: Medium erfolgreich erstellt: id=${newRecord.id}");
         globalMessageStream.add(newRecord);
         try {
           await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
-        } catch (_) {}
+          debugPrint("DEBUG_MEDIA: Broadcast touch erfolgreich gesendet.");
+        } catch (e) {
+          debugPrint("DEBUG_MEDIA: Broadcast touch warning: $e");
+        }
       } catch (e) {
-        debugPrint("Fehler beim Senden von Medium: $e");
+        debugPrint("DEBUG_MEDIA: Fehler beim Senden von Medium an PocketBase: $e");
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Fehler beim Senden: $e')),
           );
         }
       }
-    } catch (e) {
-      debugPrint("Fehler beim Auswählen von Medium: $e");
+    } catch (e, stack) {
+      debugPrint("DEBUG_MEDIA: Allgemeiner Fehler beim Auswählen/Senden von Medium: $e\n$stack");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Fehler bei Medienauswahl: $e')),
+        );
+      }
     }
   }
 
