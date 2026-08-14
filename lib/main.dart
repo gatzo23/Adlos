@@ -47,7 +47,7 @@ void _handleNotificationTap(String payload) async {
       }
       final list = await getContacts();
       final contact = list.firstWhere(
-        (c) => c.isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(bgMyId, c.id) == roomId,
+        (c) => (c.id == 'homeassistant_bot' || c.isGroup) ? c.id == roomId : EncryptionHelper.deriveRoomId(bgMyId, c.id) == roomId,
         orElse: () => Contact(id: '', name: '', serverUrl: ''),
       );
       final roomServerUrl = contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl;
@@ -98,8 +98,31 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 
 String myUsername = "";
 List<String> myUsernameHistory = [];
-bool isMeSender(String sender) => sender == myUsername || myUsernameHistory.contains(sender);
 String myContactId = "";
+
+String getSavedUsername(SharedPreferences prefs) {
+  final u = prefs.getString('username');
+  if (u != null && u.trim().isNotEmpty) return u.trim();
+  final myU = prefs.getString('my_username');
+  if (myU != null && myU.trim().isNotEmpty) return myU.trim();
+  return myUsername.trim();
+}
+
+bool isMeSender(String sender, [SharedPreferences? prefs]) {
+  if (sender.isEmpty) return false;
+  final s = sender.trim().toLowerCase();
+  if (s == 'du') return true;
+  if (myUsername.isNotEmpty && s == myUsername.trim().toLowerCase()) return true;
+  if (myContactId.isNotEmpty && s == myContactId.trim().toLowerCase()) return true;
+  if (myUsernameHistory.any((h) => h.trim().toLowerCase() == s)) return true;
+  if (prefs != null) {
+    final curU = getSavedUsername(prefs).toLowerCase();
+    if (curU.isNotEmpty && s == curU) return true;
+    final curId = (prefs.getString('my_contact_id') ?? '').trim().toLowerCase();
+    if (curId.isNotEmpty && s == curId) return true;
+  }
+  return false;
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -151,13 +174,14 @@ void main() async {
         initialRoutePayload = notificationAppLaunchDetails?.notificationResponse?.payload;
       }
 
-      const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'adlos_chat_notifications_v4',
-        'Adlos',
-        description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+      final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
+        'adlos_chat_notifications',
+        'Adlos Nachrichten',
+        description: 'Benachrichtigungen für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
+        vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
       );
 
       const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -174,7 +198,7 @@ void main() async {
               AndroidFlutterLocalNotificationsPlugin>();
       
       if (androidImplementation != null) {
-        await androidImplementation.createNotificationChannel(channel);
+        await androidImplementation.createNotificationChannel(chatChannel);
         await androidImplementation.createNotificationChannel(foregroundChannel);
         await androidImplementation.requestNotificationsPermission();
       }
@@ -214,6 +238,375 @@ void main() async {
 }
 
 // --- KONTAKT MODELL & UTILS ---
+class HomeAssistantScanResult {
+  final String? url;
+  final String token;
+  final String? webhookId;
+
+  HomeAssistantScanResult({this.url, required this.token, this.webhookId});
+}
+
+HomeAssistantScanResult? _parseHomeAssistantPayload(String scannedData) {
+  var raw = scannedData.trim();
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length > 2) {
+    raw = raw.substring(1, raw.length - 1).trim();
+  }
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length > 2) {
+    raw = raw.substring(1, raw.length - 1).trim();
+  }
+  if (raw.isEmpty) return null;
+
+  // 1. Check JSON payload
+  try {
+    final parsed = jsonDecode(raw);
+    if (parsed is Map<String, dynamic>) {
+      final action = parsed['action']?.toString().toLowerCase();
+      if (action == 'adlos_contact' || action == 'chad_contact' ||
+          action == 'adlos_invite' || action == 'chad_invite' ||
+          action == 'adlos_group' || action == 'chad_group') {
+        return null;
+      }
+
+      final type = parsed['type']?.toString().toLowerCase();
+      final url = parsed['url']?.toString() ?? parsed['ha_url']?.toString() ?? parsed['server_url']?.toString() ?? parsed['host']?.toString();
+      final token = parsed['token']?.toString() ?? parsed['ha_token']?.toString() ?? parsed['access_token']?.toString() ?? parsed['jwt']?.toString();
+      final webhookId = parsed['webhook_id']?.toString() ?? parsed['webhookId']?.toString();
+
+      if (type == 'adlos_ha' || type == 'home_assistant' || type == 'homeassistant' || action == 'adlos_ha') {
+        if (token != null && token.isNotEmpty) {
+          return HomeAssistantScanResult(url: url, token: token, webhookId: webhookId);
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 2. Try URL parsing: e.g. http://..., https://..., adlos://connect?url=...&webhook_id=...&token=...
+  if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('ws://') || raw.startsWith('wss://') || raw.startsWith('adlos://')) {
+    try {
+      final uri = Uri.parse(raw);
+      final tokenParam = uri.queryParameters['token'] ?? uri.queryParameters['access_token'] ?? uri.queryParameters['ha_token'] ?? uri.queryParameters['auth'];
+      final webhookIdParam = uri.queryParameters['webhook_id'] ?? uri.queryParameters['webhookId'];
+      
+      String? urlParam = uri.queryParameters['url'] ?? uri.queryParameters['ha_url'] ?? uri.queryParameters['server_url'] ?? uri.queryParameters['host'];
+      if (urlParam != null && urlParam.isNotEmpty) {
+        urlParam = Uri.decodeComponent(urlParam);
+      }
+
+      String? extractedUrl;
+      if (urlParam != null && urlParam.isNotEmpty) {
+        String formattedUrl = urlParam;
+        if (!formattedUrl.startsWith('http://') && !formattedUrl.startsWith('https://')) {
+          formattedUrl = 'https://$formattedUrl';
+        }
+        extractedUrl = formattedUrl.endsWith('/') ? formattedUrl.substring(0, formattedUrl.length - 1) : formattedUrl;
+      } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        final origin = '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+        extractedUrl = origin;
+      }
+
+      if (tokenParam != null && tokenParam.isNotEmpty) {
+        return HomeAssistantScanResult(url: extractedUrl, token: tokenParam, webhookId: webhookIdParam);
+      }
+    } catch (e) {
+      debugPrint("Error parsing HA URL payload: $e");
+    }
+  }
+
+  // 3. Raw Token string fallback
+  if (!raw.contains(' ') && !raw.contains('\n') && raw.length >= 16) {
+    if (raw.length == 15 && !raw.contains('.')) {
+      return null;
+    }
+
+    String? extractedUrl;
+    if (raw.contains('.')) {
+      final parts = raw.split('.');
+      if (parts.length == 3) {
+        try {
+          String normalizedPayload = parts[1];
+          while (normalizedPayload.length % 4 != 0) {
+            normalizedPayload += '=';
+          }
+          final decodedBytes = base64Url.decode(normalizedPayload);
+          final payloadMap = jsonDecode(utf8.decode(decodedBytes));
+          if (payloadMap is Map<String, dynamic>) {
+            final iss = payloadMap['iss']?.toString() ?? '';
+            if (iss.isNotEmpty && (iss.contains('.') || iss.startsWith('http://') || iss.startsWith('https://'))) {
+              String formattedIss = iss;
+              if (!formattedIss.startsWith('http://') && !formattedIss.startsWith('https://')) {
+                formattedIss = 'https://$formattedIss';
+              }
+              extractedUrl = formattedIss.endsWith('/') ? formattedIss.substring(0, formattedIss.length - 1) : formattedIss;
+            }
+          }
+        } catch (e) {
+          debugPrint("JWT parse error: $e");
+        }
+      }
+    }
+
+    return HomeAssistantScanResult(url: extractedUrl, token: raw);
+  }
+
+  return null;
+}
+
+bool _isGenericHaPingResponse(String str) {
+  final s = str.trim();
+  if (s.isEmpty) return true;
+  if (s.contains("Befehl ''") || s.contains("Befehl \"\"")) return true;
+  if (s.startsWith("Befehl ") && s.contains("ausgeführt")) return true;
+  return false;
+}
+
+String _extractTextFromHaJson(dynamic item) {
+  if (item == null) return '';
+  if (item is String) {
+    final str = item.trim();
+    if (!_isGenericHaPingResponse(str)) {
+      return str;
+    }
+    return '';
+  }
+  if (item is Map<String, dynamic>) {
+    if (item.containsKey('notification') && item['notification'] != null) {
+      final res = _extractTextFromHaJson(item['notification']);
+      if (res.isNotEmpty) return res;
+    }
+    if (item.containsKey('data') && item['data'] != null) {
+      final res = _extractTextFromHaJson(item['data']);
+      if (res.isNotEmpty) return res;
+    }
+    if (item.containsKey('payload') && item['payload'] != null) {
+      final res = _extractTextFromHaJson(item['payload']);
+      if (res.isNotEmpty) return res;
+    }
+
+    final candidates = [
+      item['text'],
+      item['message'],
+      item['content'],
+      item['response'],
+      item['payload'],
+      item['title'],
+      item['speech'],
+    ];
+
+    for (final cand in candidates) {
+      if (cand != null && cand.toString().trim().isNotEmpty) {
+        final str = cand.toString().trim();
+        if (!_isGenericHaPingResponse(str)) {
+          return str;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+Future<void> _showHomeAssistantSetupModal(
+  BuildContext context,
+  HomeAssistantScanResult scanResult, {
+  Function(String url)? onComplete,
+}) async {
+  final TextEditingController urlController = TextEditingController(
+    text: scanResult.url ?? '',
+  );
+  final TextEditingController tokenController = TextEditingController(
+    text: scanResult.token,
+  );
+
+  bool isTesting = false;
+
+  await showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.home_outlined, color: Color(0xFF03A9F4), size: 28),
+            SizedBox(width: 10),
+            Expanded(child: Text('Home Assistant verknüpfen', style: TextStyle(fontSize: 18))),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Home Assistant Access Token erkannt! Gib bitte die Server-Adresse deines Home Assistant ein:',
+                style: TextStyle(fontSize: 14, color: Colors.white70),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: urlController,
+                decoration: const InputDecoration(
+                  labelText: 'Home Assistant Host-URL',
+                  hintText: 'https://...',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.link),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: tokenController,
+                obscureText: true,
+                maxLines: 1,
+                decoration: const InputDecoration(
+                  labelText: 'Access Token (LLAT)',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.key),
+                ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                icon: isTesting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.wifi_find),
+                label: Text(isTesting ? 'Prüfe Verbindung...' : 'Verbindung testen'),
+                onPressed: isTesting
+                    ? null
+                    : () async {
+                        setDialogState(() { isTesting = true; });
+                        final testUrl = urlController.text.trim();
+                        final testToken = tokenController.text.trim();
+                        final cleanUrl = testUrl.endsWith('/') ? testUrl.substring(0, testUrl.length - 1) : testUrl;
+                        final webhookId = scanResult.webhookId;
+
+                        try {
+                          bool success = false;
+                          String successMsg = '✅ Verbindung zu Home Assistant erfolgreich!';
+
+                          if (webhookId != null && webhookId.isNotEmpty) {
+                            try {
+                              final webhookEndpoint = Uri.parse('$cleanUrl/api/webhook/$webhookId');
+                              final res = await http.post(
+                                webhookEndpoint,
+                                headers: {'Content-Type': 'application/json'},
+                                body: jsonEncode({'type': 'ping', 'token': testToken}),
+                              ).timeout(const Duration(seconds: 5));
+
+                              if (res.statusCode >= 200 && res.statusCode < 300) {
+                                success = true;
+                                successMsg = '✅ Verbindung zum Home Assistant Webhook erfolgreich!';
+                              }
+                            } catch (_) {}
+                          }
+
+                          if (!success) {
+                            final endpoint = Uri.parse('$cleanUrl/api/');
+                            final res = await http.get(
+                              endpoint,
+                              headers: {'Authorization': 'Bearer $testToken'},
+                            ).timeout(const Duration(seconds: 5));
+
+                            if (res.statusCode == 200) {
+                              success = true;
+                            } else if (res.statusCode == 401) {
+                              // Try webhook with testToken as webhook ID if 401 returned
+                              try {
+                                final webhookEndpoint = Uri.parse('$cleanUrl/api/webhook/$testToken');
+                                final resWebhook = await http.post(
+                                  webhookEndpoint,
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: jsonEncode({'type': 'ping', 'token': testToken}),
+                                ).timeout(const Duration(seconds: 5));
+
+                                if (resWebhook.statusCode >= 200 && resWebhook.statusCode < 300) {
+                                  success = true;
+                                  successMsg = '✅ Verbindung zum Home Assistant Webhook erfolgreich!';
+                                }
+                              } catch (_) {}
+                            }
+                          }
+
+                          if (context.mounted) {
+                            if (success) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: Colors.green,
+                                  content: Text(successMsg),
+                                ),
+                              );
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  backgroundColor: Colors.orangeAccent,
+                                  content: Text('⚠️ Antworte mit Status 401. Token/URL prüfen.'),
+                                ),
+                              );
+                            }
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                backgroundColor: Colors.redAccent,
+                                content: Text('❌ Keine Verbindung: $e'),
+                              ),
+                            );
+                          }
+                        } finally {
+                          setDialogState(() { isTesting = false; });
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Abbrechen', style: TextStyle(color: Colors.grey)),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.check),
+            label: const Text('Verbinden & Chat öffnen'),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF03A9F4)),
+            onPressed: () async {
+              final finalUrl = urlController.text.trim();
+              final finalToken = tokenController.text.trim();
+              final cleanUrl = finalUrl.endsWith('/') ? finalUrl.substring(0, finalUrl.length - 1) : finalUrl;
+
+              if (cleanUrl.isEmpty || finalToken.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Bitte URL und Token ausfüllen!')),
+                );
+                return;
+              }
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool('ha_bot_deleted', false);
+              await prefs.setString('ha_url', cleanUrl);
+              await prefs.setString('ha_token', finalToken);
+              if (scanResult.webhookId != null && scanResult.webhookId!.isNotEmpty) {
+                await prefs.setString('ha_webhook_id', scanResult.webhookId!);
+              } else {
+                await prefs.remove('ha_webhook_id');
+              }
+              await prefs.setBool('ha_chat_enabled', true);
+
+              await addContact('homeassistant_bot', 'Home Assistant', cleanUrl, isGroup: false);
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              if (!activeIds.contains('homeassistant_bot')) {
+                activeIds.add('homeassistant_bot');
+                await prefs.setStringList('active_chats', activeIds);
+              }
+
+              Navigator.pop(dialogContext);
+              if (onComplete != null) {
+                onComplete(cleanUrl);
+              }
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class Contact {
   final String id;
   final String name;
@@ -221,6 +614,7 @@ class Contact {
   final bool isGroup;
   final String? avatarBase64;
   final bool isSelf;
+  final String creatorId;
 
   Contact({
     required this.id,
@@ -229,6 +623,7 @@ class Contact {
     this.isGroup = false,
     this.avatarBase64,
     this.isSelf = false,
+    this.creatorId = '',
   });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
@@ -239,6 +634,7 @@ class Contact {
       isGroup: json['is_group'] ?? false,
       avatarBase64: json['avatar_base64'],
       isSelf: json['is_self'] ?? false,
+      creatorId: json['creator_id'] ?? '',
     );
   }
 
@@ -249,7 +645,71 @@ class Contact {
     'is_group': isGroup,
     if (avatarBase64 != null) 'avatar_base64': avatarBase64,
     'is_self': isSelf,
+    if (creatorId.isNotEmpty) 'creator_id': creatorId,
   };
+}
+
+bool _isSyncingVault = false;
+Future<void> syncCloudVault() async {
+  if (_isSyncingVault) return;
+  _isSyncingVault = true;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final usernameVal = prefs.getString('username') ?? myUsername;
+    final contactIdVal = prefs.getString('my_contact_id') ?? myContactId;
+    final serverUrlVal = prefs.getString('server_url') ?? serverUrl;
+    if (contactIdVal.isEmpty) return;
+
+    final List<Contact> contacts = await getContacts();
+    final List<Map<String, dynamic>> contactsJson = contacts.where((c) => !c.isSelf).map((c) => c.toJson()).toList();
+    final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
+
+    final Map<String, String> roomKeys = {};
+    for (final c in contacts) {
+      final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(contactIdVal, c.id);
+      final key = prefs.getString('room_key_$roomId');
+      if (key != null && key.isNotEmpty) {
+        roomKeys[roomId] = key;
+      }
+    }
+
+    final haUrl = prefs.getString('ha_url') ?? '';
+    final haToken = prefs.getString('ha_token') ?? '';
+    final haAgentId = prefs.getString('ha_agent_id') ?? '';
+    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
+    final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+
+    final accountData = {
+      'version': 1,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+      'username': usernameVal,
+      'my_contact_id': contactIdVal,
+      'server_url': serverUrlVal,
+      'contacts_list': contactsJson,
+      'active_chats': activeChats,
+      'room_keys': roomKeys,
+      'ha_url': haUrl,
+      'ha_token': haToken,
+      'ha_agent_id': haAgentId,
+      'ha_stt_engine_id': haSttEngineId,
+      'ha_chat_enabled': haChatEnabled,
+    };
+
+    final client = PocketBaseManager.getClient(serverUrlVal);
+    final vaultRoom = 'vault_$contactIdVal';
+
+    await client.collection('messages').create(body: {
+      'room': vaultRoom,
+      'type': 'vault_sync',
+      'sender': usernameVal,
+      'text': jsonEncode(accountData),
+    });
+    debugPrint("DEBUG_VAULT: Cloud Vault erfolgreich synchronisiert ($vaultRoom).");
+  } catch (e) {
+    debugPrint("DEBUG_VAULT: Fehler beim Cloud Vault Sync: $e");
+  } finally {
+    _isSyncingVault = false;
+  }
 }
 
 Future<List<Contact>> getContacts() async {
@@ -286,13 +746,31 @@ Future<List<Contact>> getContacts() async {
     }
   }
 
+  final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
+  if (!isHaDeleted) {
+    final haIndex = list.indexWhere((c) => c.id == 'homeassistant_bot');
+    if (haIndex >= 0) {
+      list[haIndex] = Contact(
+        id: 'homeassistant_bot',
+        name: 'Home Assistant',
+        serverUrl: currentServer,
+        isGroup: false,
+        avatarBase64: list[haIndex].avatarBase64,
+        isSelf: false,
+      );
+    }
+  } else {
+    list.removeWhere((c) => c.id == 'homeassistant_bot');
+  }
+
   return list;
 }
 
 Future<void> saveContacts(List<Contact> contacts) async {
   final prefs = await SharedPreferences.getInstance();
-  final jsonStr = jsonEncode(contacts.map((e) => e.toJson()).toList());
+  final jsonStr = jsonEncode(contacts.where((c) => !c.isSelf).map((e) => e.toJson()).toList());
   await prefs.setString('contacts_list', jsonStr);
+  syncCloudVault();
 }
 
 Future<Contact?> getContactById(String id) async {
@@ -332,13 +810,25 @@ Future<String?> _pickAvatarAsBase64() async {
   }
 }
 
-Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false, String? avatarBase64}) async {
+Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false, String? avatarBase64, String creatorId = ''}) async {
+  if (id == 'homeassistant_bot') {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('ha_bot_deleted', false);
+    await prefs.setBool('ha_chat_enabled', true);
+  }
   final contacts = await getContacts();
   final index = contacts.indexWhere((c) => c.id == id);
   if (index >= 0) {
     final existing = contacts[index];
-    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup || existing.avatarBase64 != avatarBase64) {
-      contacts[index] = Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup, avatarBase64: avatarBase64 ?? existing.avatarBase64);
+    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup || existing.avatarBase64 != avatarBase64 || existing.creatorId != creatorId) {
+      contacts[index] = Contact(
+        id: id,
+        name: name,
+        serverUrl: sUrl,
+        isGroup: isGroup,
+        avatarBase64: avatarBase64 ?? existing.avatarBase64,
+        creatorId: creatorId.isNotEmpty ? creatorId : existing.creatorId,
+      );
       await saveContacts(contacts);
       if (!kIsWeb && Platform.isAndroid) {
         FlutterBackgroundService().invoke('reloadListeners');
@@ -346,7 +836,14 @@ Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = fal
     }
     return false;
   }
-  contacts.add(Contact(id: id, name: name, serverUrl: sUrl, isGroup: isGroup, avatarBase64: avatarBase64));
+  contacts.add(Contact(
+    id: id,
+    name: name,
+    serverUrl: sUrl,
+    isGroup: isGroup,
+    avatarBase64: avatarBase64,
+    creatorId: creatorId,
+  ));
   await saveContacts(contacts);
   if (!kIsWeb && Platform.isAndroid) {
     FlutterBackgroundService().invoke('reloadListeners');
@@ -1028,16 +1525,43 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       style: const TextStyle(fontSize: 18),
                       decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder(), filled: true, fillColor: Color(0xFF1E1E2E)),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
                         onPressed: _saveName,
                         style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-                        child: const Text('Los geht\'s!', style: TextStyle(fontSize: 16)),
+                        child: const Text('Neues Konto erstellen (Los geht\'s!)', style: TextStyle(fontSize: 16)),
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
+                    const Divider(),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.qr_code_scanner, color: Colors.yellowAccent),
+                        label: const Text('Bestehendes Konto synchronisieren / QR scannen', style: TextStyle(color: Colors.yellowAccent)),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: Colors.yellowAccent),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (scanCtx) => QRScannerScreen(
+                                onScanSuccess: (scannedData) {
+                                  _promptPasswordForReceivedPairing(scannedData);
+                                },
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     TextButton.icon(
                       icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF6366F1)),
                       label: const Text('Zurück zum QR-Code Web-Pairing', style: TextStyle(color: Color(0xFF6366F1))),
@@ -1107,6 +1631,44 @@ class AdlosLogo extends StatelessWidget {
   }
 }
 
+void showAppNotification(String roomId, String title, String body) async {
+  debugPrint("DEBUG_NOTIF: showAppNotification aufgerufen für Raum $roomId, Titel: $title");
+  try {
+    final AndroidNotificationDetails androidPlatformChannelSpecifics =
+        AndroidNotificationDetails(
+      'adlos_chat_notifications',
+      'Adlos Nachrichten',
+      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+      importance: Importance.max,
+      priority: Priority.high,
+      icon: 'launcher_icon',
+      showWhen: true,
+      playSound: true,
+      enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+      onlyAlertOnce: false,
+    );
+    final NotificationDetails platformChannelSpecifics =
+        NotificationDetails(android: androidPlatformChannelSpecifics);
+
+    final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
+    final notifId = roomId.hashCode & 0x7FFFFFFF;
+
+    debugPrint("DEBUG_NOTIF: Rufe flutterLocalNotificationsPlugin.show auf (notifId=$notifId)...");
+    await flutterLocalNotificationsPlugin.show(
+      notifId,
+      title,
+      displayBody,
+      platformChannelSpecifics,
+      payload: jsonEncode({'roomId': roomId, 'roomName': title}),
+    );
+    debugPrint("DEBUG_NOTIF: flutterLocalNotificationsPlugin.show erfolgreich ausgeführt.");
+  } catch (e, stack) {
+    debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");
+    debugPrint("DEBUG_NOTIF STACK: $stack");
+  }
+}
+
 // --- HOMESCREEN ---
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -1170,7 +1732,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList('active_chats', activeIds);
     }
     
-    final derivedRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+    final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
     
     if (mounted) {
       _loadContactsAndChats();
@@ -1182,35 +1744,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     Map<String, int> newCounts = {};
     for (final contact in _contacts) {
-      final roomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final isHa = contact.id == 'homeassistant_bot';
+      final roomId = (isHa || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
       final lastReadStr = prefs.getString('last_read_$roomId');
-      if (lastReadStr != null) {
-        try {
-          final client = PocketBaseManager.getClient(contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl);
-          final result = await client.collection('messages').getList(
-            page: 1,
-            perPage: 1,
-            filter: 'room="$roomId" && created > "$lastReadStr"',
-          );
-          newCounts[roomId] = result.totalItems;
-        } catch (e) {
-          debugPrint('Fehler beim Laden der ungelesenen Nachrichten für $roomId: $e');
+      try {
+        final client = PocketBaseManager.getClient(contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl);
+        String filterStr;
+        if (lastReadStr != null && lastReadStr.isNotEmpty) {
+          filterStr = isHa
+              ? '(room="homeassistant_bot" || room="0z9upx664o2e94e" || sender ~ "Home Assistant") && created > "$lastReadStr"'
+              : 'room="$roomId" && created > "$lastReadStr"';
+        } else {
+          filterStr = isHa
+              ? '(room="homeassistant_bot" || room="0z9upx664o2e94e" || sender ~ "Home Assistant")'
+              : 'room="$roomId"';
         }
-      } else {
-        newCounts[roomId] = 0;
+        final result = await client.collection('messages').getList(
+          page: 1,
+          perPage: 1,
+          filter: filterStr,
+        );
+        newCounts[roomId] = result.totalItems;
+      } catch (e) {
+        debugPrint('Fehler beim Laden der ungelesenen Nachrichten für $roomId: $e');
+        newCounts[roomId] = unreadCounts[roomId] ?? 0;
       }
     }
     
     if (mounted) setState(() { unreadCounts = newCounts; });
   }
 
+  Timer? _globalHaPollingTimer;
+  Timer? _unreadPollTimer;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
+    _loadUnreadCounts();
     _handshakePollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _checkForPendingHandshakes();
+    });
+    _unreadPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      _loadUnreadCounts();
     });
   }
 
@@ -1218,6 +1795,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _handshakePollTimer?.cancel();
+    _unreadPollTimer?.cancel();
+    _globalHaPollingTimer?.cancel();
     _roomStreamSubscription?.cancel();
     _closePocketBaseConnection();
     super.dispose();
@@ -1231,10 +1810,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _startGlobalHomeAssistantListener() {
+    _globalHaPollingTimer?.cancel();
+  }
+
   void _initPocketBaseConnection() async {
     await _loadContactsAndChats();
     await _checkForPendingHandshakes();
     await _closePocketBaseConnection();
+    _startGlobalHomeAssistantListener();
 
     try {
       await _startGlobalMessageListener();
@@ -1400,10 +1984,143 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (_notifiedMessageIds.contains(e.record!.id)) return;
             _notifiedMessageIds.add(e.record!.id);
 
-            if (isMeSender(sender)) return;
+            final msgType = e.record!.getStringValue('type');
+
+            // 1. Vault Sync & Revoke (Multi-device account live synchronization)
+            if (incomingRoomId == 'vault_$myContactId') {
+              if (msgType == 'vault_sync') {
+                try {
+                  final payloadText = e.record!.getStringValue('text');
+                  final Map<String, dynamic> data = jsonDecode(payloadText);
+                  final String updatedAt = data['updated_at'] ?? '';
+
+                  final prefs = await SharedPreferences.getInstance();
+                  final String lastSync = prefs.getString('last_vault_sync') ?? '';
+                  if (updatedAt.isNotEmpty && updatedAt == lastSync) return;
+                  await prefs.setString('last_vault_sync', updatedAt);
+
+                  if (data.containsKey('contacts_list')) {
+                    final List<dynamic> newContacts = data['contacts_list'] ?? [];
+                    await prefs.setString('contacts_list', jsonEncode(newContacts));
+                  }
+
+                  if (data.containsKey('active_chats')) {
+                    final List<dynamic> newActiveChats = data['active_chats'] ?? [];
+                    await prefs.setStringList('active_chats', newActiveChats.map((e) => e.toString()).toList());
+                  }
+
+                  if (data.containsKey('room_keys')) {
+                    final Map<String, dynamic> newKeys = data['room_keys'] ?? {};
+                    for (final entry in newKeys.entries) {
+                      await EncryptionHelper.saveRoomKey(entry.key, entry.value.toString());
+                    }
+                  }
+
+                  if (data.containsKey('ha_url')) await prefs.setString('ha_url', data['ha_url']);
+                  if (data.containsKey('ha_token')) await prefs.setString('ha_token', data['ha_token']);
+                  if (data.containsKey('ha_agent_id')) await prefs.setString('ha_agent_id', data['ha_agent_id']);
+                  if (data.containsKey('ha_stt_engine_id')) await prefs.setString('ha_stt_engine_id', data['ha_stt_engine_id']);
+                  if (data.containsKey('ha_chat_enabled')) await prefs.setBool('ha_chat_enabled', data['ha_chat_enabled']);
+
+                  _loadContactsAndChats();
+                  globalRoomStream.add(e.record!);
+                  debugPrint("DEBUG_VAULT: Vault-Update empfangen und synchronisiert.");
+                } catch (err) {
+                  debugPrint("DEBUG_VAULT ERROR: $err");
+                }
+                return;
+              } else if (msgType == 'vault_revoke') {
+                try {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.clear();
+                  myUsername = "";
+                  myContactId = "";
+                  if (mounted) {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(builder: (context) => const UsernameScreen()),
+                      (route) => false,
+                    );
+                  }
+                } catch (_) {}
+                return;
+              }
+            }
+
+            // 2. Chat Cleared, Contact Removed & Group Dissolved handlers
+            if (msgType == 'contact_removed') {
+              final contacts = await getContacts();
+              contacts.removeWhere((c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId));
+              await saveContacts(contacts);
+
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              activeIds.removeWhere((id) => (EncryptionHelper.deriveRoomId(myContactId, id) == incomingRoomId || id == incomingRoomId));
+              await prefs.setStringList('active_chats', activeIds);
+              await prefs.remove('last_read_$incomingRoomId');
+
+              _loadContactsAndChats();
+              globalRoomStream.add(e.record!);
+              return;
+            }
+
+            if (msgType == 'chat_cleared') {
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              final matched = _contacts.firstWhere(
+                (c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId),
+                orElse: () => Contact(id: '', name: '', serverUrl: ''),
+              );
+              if (matched.id.isNotEmpty) {
+                activeIds.remove(matched.id);
+                activeIds.remove(incomingRoomId);
+                await prefs.setStringList('active_chats', activeIds);
+                await prefs.remove('last_read_$incomingRoomId');
+                _loadContactsAndChats();
+                globalRoomStream.add(e.record!);
+              }
+              return;
+            }
+
+            if (msgType == 'group_dissolved') {
+              final contacts = await getContacts();
+              contacts.removeWhere((c) => c.id == incomingRoomId);
+              await saveContacts(contacts);
+
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              activeIds.remove(incomingRoomId);
+              await prefs.setStringList('active_chats', activeIds);
+
+              _loadContactsAndChats();
+              globalRoomStream.add(e.record!);
+              return;
+            }
+
+            final prefs = await SharedPreferences.getInstance();
+            final curContactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+            final curUsername = getSavedUsername(prefs);
+
+            debugPrint("DEBUG_TEST: [FG] Event erhalten: action=${e.action}, room=$incomingRoomId, sender=$sender, type=$msgType");
+            debugPrint("DEBUG_TEST: [FG] Eigene Daten: curUsername='$curUsername', curContactId='$curContactId', myUsername='$myUsername', myContactId='$myContactId'");
+
+            final isMe = isMeSender(sender, prefs);
+            debugPrint("DEBUG_TEST: [FG] isMeSender check: $isMe (sender='$sender')");
+
+            // 1. Don't notify if I am the sender of this message
+            if (isMe) {
+              debugPrint("DEBUG_TEST: [FG] Nachricht ist von mir selbst -> KEINE Benachrichtigung.");
+              return;
+            }
+
+            // 2. Don't notify for notes to self
+            final selfRoomId = EncryptionHelper.deriveRoomId(curContactId, curContactId);
+            if (incomingRoomId == selfRoomId || incomingRoomId == curContactId) {
+              debugPrint("DEBUG_TEST: [FG] Notizen an mich selbst -> KEINE Benachrichtigung.");
+              return;
+            }
 
             // Check if this is a handshake message!
-            final msgType = e.record!.getStringValue('type');
             if (msgType == 'handshake') {
               if (await isHandshakeProcessed(e.record!.id)) return;
               try {
@@ -1419,7 +2136,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
                     
                     // Add to active chats list so it shows up in Chats tab!
-                    final prefs = await SharedPreferences.getInstance();
                     final activeIds = prefs.getStringList('active_chats') ?? [];
                     if (!activeIds.contains(senderId)) {
                       activeIds.add(senderId);
@@ -1441,58 +2157,87 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               return;
             }
 
-            // Check if this room belongs to one of our contacts
-            final matchedContact = _contacts.firstWhere(
-              (c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId),
-              orElse: () => Contact(id: '', name: '', serverUrl: ''),
-            );
+            // Check if this room belongs to one of our contacts or is Home Assistant
+            final isHaBot = (sender.toLowerCase().contains('assistant') || 
+                             sender.toLowerCase().contains('home') || 
+                             incomingRoomId == 'homeassistant_bot' || 
+                             incomingRoomId == 'home_assistant_local' || 
+                             incomingRoomId == '0z9upx664o2e94e' || 
+                             incomingRoomId.toLowerCase().contains('homeassistant') || 
+                             incomingRoomId.toLowerCase().contains('home_assistant'));
 
-            if (matchedContact.id.isNotEmpty) {
-              if (mounted) {
-                setState(() {
+            final contactsList = await getContacts();
+            Contact? matchedContact;
+            if (isHaBot) {
+              matchedContact = Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl);
+            } else {
+              for (final c in contactsList) {
+                final expectedRoomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
+                if (expectedRoomId == incomingRoomId || c.id == incomingRoomId) {
+                  matchedContact = c;
+                  break;
+                }
+              }
+            }
+
+            debugPrint("DEBUG_TEST: [FG] Matched Contact: ${matchedContact?.name} (id: ${matchedContact?.id})");
+
+            final canonicalRoomId = isHaBot ? 'homeassistant_bot' : incomingRoomId;
+            final activeIds = prefs.getStringList('active_chats') ?? [];
+            if (!activeIds.contains(canonicalRoomId)) {
+              activeIds.add(canonicalRoomId);
+              await prefs.setStringList('active_chats', activeIds);
+            }
+
+            if (mounted) {
+              setState(() {
+                unreadCounts[canonicalRoomId] = (unreadCounts[canonicalRoomId] ?? 0) + 1;
+                if (incomingRoomId != canonicalRoomId) {
                   unreadCounts[incomingRoomId] = (unreadCounts[incomingRoomId] ?? 0) + 1;
-                });
-              }
-
-              final type = e.record!.getStringValue('type');
-              String content = 'Neue Nachricht';
-
-              if (type == 'text' || type == 'link') {
-                // Try to decrypt if key is present
-                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-                final encryptedText = e.record!.getStringValue('text');
-                if (key != null) {
-                  content = EncryptionHelper.decryptText(encryptedText, key);
-                } else {
-                  content = encryptedText;
                 }
-              } else if (type == 'task') {
-                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-                final encryptedText = e.record!.getStringValue('text');
-                String taskTitle = 'Aufgabe / Termin';
-                if (key != null) {
-                  try {
-                    final decrypted = EncryptionHelper.decryptText(encryptedText, key);
-                    final taskMap = jsonDecode(decrypted);
-                    taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
-                    await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
-                  } catch (_) {}
-                }
-                content = '📌 Aufgabe: $taskTitle';
-              } else if (type == 'image') {
-                content = '📷 Foto';
-              } else if (type == 'video') {
-                content = '🎥 Video';
-              } else if (type == 'audio') {
-                content = '🎤 Sprachnachricht';
-              }
+              });
+            }
 
-              // Notification
-              final isAndroid = !kIsWeb && Platform.isAndroid;
-              if (isAndroid) {
-                final displayTitle = matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name;
-                _showLocalNotification(incomingRoomId, displayTitle, content);
+            final type = e.record!.getStringValue('type');
+            String content = 'Neue Nachricht';
+
+            if (type == 'text' || type == 'link') {
+              final encryptedText = e.record!.getStringValue('text');
+              if (isHaBot) {
+                content = encryptedText;
+              } else {
+                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+                content = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+                debugPrint("DEBUG_TEST: [FG] Entschlüsselt: raw='$encryptedText' -> decrypted='$content'");
               }
+            } else if (type == 'task') {
+              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+              final encryptedText = e.record!.getStringValue('text');
+              String taskTitle = 'Aufgabe / Termin';
+              try {
+                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+                final taskMap = jsonDecode(decrypted);
+                taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
+                await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
+              } catch (_) {}
+              content = '📌 Aufgabe: $taskTitle';
+            } else if (type == 'image' || e.record!.getStringValue('file').isNotEmpty) {
+              final caption = e.record!.getStringValue('text').trim();
+              content = caption.isNotEmpty ? '📷 $caption' : '📷 Foto';
+            } else if (type == 'video') {
+              content = '🎥 Video';
+            } else if (type == 'audio') {
+              content = '🎤 Sprachnachricht';
+            }
+
+            // Notification
+            final isAndroid = !kIsWeb && Platform.isAndroid;
+            if (isAndroid) {
+              final displayTitle = matchedContact != null
+                  ? (matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name)
+                  : (sender.isNotEmpty ? sender : 'Neue Nachricht');
+              debugPrint("DEBUG_TEST: [FG] Rufe showAppNotification auf: Raum=$canonicalRoomId, Titel='$displayTitle', Text='$content'");
+              showAppNotification(canonicalRoomId, displayTitle, content);
             }
           }
         });
@@ -1501,41 +2246,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (e) {
         debugPrint("Global listener setup error on server $url: $e");
       }
-    }
-  }
-
-  void _showLocalNotification(String roomId, String title, String body) async {
-    debugPrint("DEBUG_NOTIF: _showLocalNotification aufgerufen für Raum $roomId, Titel: $title");
-    try {
-      const AndroidNotificationDetails androidPlatformChannelSpecifics =
-          AndroidNotificationDetails(
-        'adlos_chat_notifications_v4',
-        'Adlos',
-        channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
-        importance: Importance.max,
-        priority: Priority.high,
-        icon: 'launcher_icon',
-        showWhen: true,
-        playSound: true,
-        enableVibration: true,
-      );
-      const NotificationDetails platformChannelSpecifics =
-          NotificationDetails(android: androidPlatformChannelSpecifics);
-
-      final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
-
-      debugPrint("DEBUG_NOTIF: Rufe flutterLocalNotificationsPlugin.show auf...");
-      await flutterLocalNotificationsPlugin.show(
-        roomId.hashCode,
-        title,
-        displayBody,
-        platformChannelSpecifics,
-        payload: jsonEncode({'roomId': roomId, 'roomName': title}),
-      );
-      debugPrint("DEBUG_NOTIF: flutterLocalNotificationsPlugin.show erfolgreich ausgeführt.");
-    } catch (e, stack) {
-      debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");
-      debugPrint("DEBUG_NOTIF STACK: $stack");
     }
   }
 
@@ -1558,6 +2268,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('last_read_$roomId', DateTime.now().toUtc().toIso8601String().replaceFirst('T', ' '));
+      _loadUnreadCounts();
       _loadRooms();
     }
   }
@@ -1631,16 +2344,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.logout, color: Colors.redAccent),
                   label: const Text('Konto abmelden / Gerät entkoppeln', style: TextStyle(color: Colors.redAccent)),
                   onPressed: () async {
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.clear();
-                    myUsername = "";
-                    myContactId = "";
-                    if (mounted) {
-                      Navigator.pop(context);
-                      Navigator.pushReplacement(
-                        this.context,
-                        MaterialPageRoute(builder: (context) => const UsernameScreen()),
-                      );
+                    final choice = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Konto abmelden / löschen'),
+                        content: const Text(
+                          'Möchtest du dich nur auf diesem Gerät abmelden oder das Konto auf ALLEN synchronisierten Geräten abmelden / löschen?',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, 'cancel'),
+                            child: const Text('Abbrechen'),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, 'local'),
+                            child: const Text('Nur dieses Gerät'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                            onPressed: () => Navigator.pop(ctx, 'all'),
+                            child: const Text('Auf allen Geräten'),
+                          ),
+                        ],
+                      ),
+                    );
+
+                    if (choice == 'all') {
+                      try {
+                        final client = PocketBaseManager.getClient(serverUrl);
+                        await client.collection('messages').create(body: {
+                          'room': 'vault_$myContactId',
+                          'type': 'vault_revoke',
+                          'sender': myUsername,
+                          'text': 'Konto wurde abgemeldet.',
+                        });
+                      } catch (_) {}
+                    }
+
+                    if (choice == 'local' || choice == 'all') {
+                      final p = await SharedPreferences.getInstance();
+                      await p.clear();
+                      myUsername = "";
+                      myContactId = "";
+                      if (mounted) {
+                        Navigator.pop(context);
+                        Navigator.pushReplacement(
+                          this.context,
+                          MaterialPageRoute(builder: (context) => const UsernameScreen()),
+                        );
+                      }
                     }
                   },
                 ),
@@ -1778,7 +2530,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                 final Map<String, String> roomKeys = {};
                 for (final c in contacts) {
-                  final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+                  final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
                   final key = prefs.getString('room_key_$roomId');
                   if (key != null && key.isNotEmpty) {
                     roomKeys[roomId] = key;
@@ -1931,6 +2683,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     MaterialPageRoute(
                       builder: (context) => QRScannerScreen(
                         onScanSuccess: (scannedData) async {
+                          final haResult = _parseHomeAssistantPayload(scannedData);
+                          if (haResult != null) {
+                            await _showHomeAssistantSetupModal(
+                              context,
+                              haResult,
+                              onComplete: (haUrl) {
+                                _loadContactsAndChats();
+                                if (context.mounted) {
+                                  _openRoom('homeassistant_bot', 'Home Assistant', haUrl);
+                                }
+                              },
+                            );
+                            return;
+                          }
+
                           try {
                             final parsed = jsonDecode(scannedData);
                             if (parsed['action'] == 'adlos_invite' || parsed['action'] == 'chad_invite') {
@@ -2071,6 +2838,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (context) => QRScannerScreen(
           onManualAdd: _showAddContactDialog,
           onScanSuccess: (scannedData) async {
+            final haResult = _parseHomeAssistantPayload(scannedData);
+            if (haResult != null) {
+              await _showHomeAssistantSetupModal(
+                context,
+                haResult,
+                onComplete: (haUrl) {
+                  _loadContactsAndChats();
+                  if (context.mounted) {
+                    _openRoom('homeassistant_bot', 'Home Assistant', haUrl);
+                  }
+                },
+              );
+              return;
+            }
+
             try {
               final parsed = jsonDecode(scannedData);
               if (parsed['action'] == 'adlos_invite' || parsed['action'] == 'chad_invite') {
@@ -2175,7 +2957,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               
               final groupKey = EncryptionHelper.generateRandomKey();
               await EncryptionHelper.saveRoomKey(groupId, groupKey);
-              await addContact(groupId, groupName, serverUrl, isGroup: true);
+              await addContact(groupId, groupName, serverUrl, isGroup: true, creatorId: myContactId);
               
               final prefs = await SharedPreferences.getInstance();
               final activeIds = prefs.getStringList('active_chats') ?? [];
@@ -2183,6 +2965,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 activeIds.add(groupId);
                 await prefs.setStringList('active_chats', activeIds);
               }
+              syncCloudVault();
               
               Navigator.pop(dialogContext);
               
@@ -2215,7 +2998,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       itemCount: itemCount,
       itemBuilder: (context, index) {
         final contact = activeContacts[index];
-        final derivedRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+        final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
@@ -2223,21 +3006,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
-              backgroundColor: contact.isSelf 
-                  ? const Color(0xFF6366F1).withValues(alpha: 0.25)
-                  : (contact.isGroup 
-                      ? Colors.orange.withValues(alpha: 0.2) 
-                      : Theme.of(context).colorScheme.primaryContainer),
+              backgroundColor: contact.id == 'homeassistant_bot'
+                  ? const Color(0xFF03A9F4).withValues(alpha: 0.25)
+                  : (contact.isSelf 
+                      ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                      : (contact.isGroup 
+                          ? Colors.orange.withValues(alpha: 0.2) 
+                          : Theme.of(context).colorScheme.primaryContainer)),
               backgroundImage: getAvatarProvider(contact),
               child: getAvatarProvider(contact) != null 
                   ? null 
                   : Icon(
-                      contact.isSelf 
-                          ? Icons.bookmark_rounded 
-                          : (contact.isGroup ? Icons.group : Icons.person), 
-                      color: contact.isSelf 
-                          ? const Color(0xFF818cf8) 
-                          : (contact.isGroup ? Colors.orange : Colors.white),
+                      contact.id == 'homeassistant_bot'
+                          ? Icons.home_outlined
+                          : (contact.isSelf 
+                              ? Icons.bookmark_rounded 
+                              : (contact.isGroup ? Icons.group : Icons.person)), 
+                      color: contact.id == 'homeassistant_bot'
+                          ? const Color(0xFF03A9F4)
+                          : (contact.isSelf 
+                              ? const Color(0xFF818cf8) 
+                              : (contact.isGroup ? Colors.orange : Colors.white)),
                     ),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -2264,9 +3053,163 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
             ),
             onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup),
+            onLongPress: () => _confirmDeleteChat(contact),
           ),
         );
       },
+    );
+  }
+
+  void _confirmDeleteChat(Contact contact) {
+    if (contact.isSelf) return;
+    final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup)
+        ? contact.id
+        : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+
+    final isCreator = contact.isGroup && contact.creatorId == myContactId;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(contact.isGroup
+            ? (isCreator ? 'Gruppe für alle auflösen?' : 'Gruppe verlassen?')
+            : 'Chat löschen?'),
+        content: Text(contact.isGroup
+            ? (isCreator
+                ? 'Möchtest du die Gruppe "${contact.name}" für alle Teilnehmer auflösen und alle Nachrichten löschen?'
+                : 'Möchtest du die Gruppe "${contact.name}" verlassen?')
+            : 'Möchtest du den Chat mit "${contact.name}" und den Verlauf für beide Teilnehmer löschen?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final targetServers = { serverUrl, contact.serverUrl }.where((s) => s.isNotEmpty).toSet();
+
+              if (contact.isGroup && isCreator) {
+                for (final s in targetServers) {
+                  try {
+                    final client = PocketBaseManager.getClient(s);
+                    final msgs = await client.collection('messages').getList(filter: 'room = "$derivedRoomId"');
+                    for (final m in msgs.items) {
+                      try { await client.collection('messages').delete(m.id); } catch (_) {}
+                    }
+                    await client.collection('messages').create(body: {
+                      'room': derivedRoomId,
+                      'type': 'group_dissolved',
+                      'sender': myUsername,
+                      'text': 'Gruppe wurde vom Ersteller aufgelöst.',
+                    });
+                  } catch (_) {}
+                }
+              } else if (!contact.isGroup && contact.id != 'homeassistant_bot') {
+                for (final s in targetServers) {
+                  try {
+                    final client = PocketBaseManager.getClient(s);
+                    final msgs = await client.collection('messages').getList(filter: 'room = "$derivedRoomId"');
+                    for (final m in msgs.items) {
+                      try { await client.collection('messages').delete(m.id); } catch (_) {}
+                    }
+                    await client.collection('messages').create(body: {
+                      'room': derivedRoomId,
+                      'type': 'chat_cleared',
+                      'sender': myUsername,
+                      'text': 'Chat wurde gelöscht.',
+                    });
+                  } catch (_) {}
+                }
+              }
+
+              final prefs = await SharedPreferences.getInstance();
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              activeIds.remove(contact.id);
+              activeIds.remove(derivedRoomId);
+              await prefs.setStringList('active_chats', activeIds);
+
+              if (contact.isGroup) {
+                final contacts = await getContacts();
+                contacts.removeWhere((c) => c.id == contact.id);
+                await saveContacts(contacts);
+              }
+
+              syncCloudVault();
+              _loadContactsAndChats();
+            },
+            child: Text(contact.isGroup ? (isCreator ? 'Auflösen' : 'Verlassen') : 'Löschen'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteContact(Contact contact) {
+    if (contact.isSelf) return;
+    final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup)
+        ? contact.id
+        : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Kontakt löschen?'),
+        content: Text('Möchtest du "${contact.name}" wirklich aus dem Telefonbuch entfernen und für beide Seiten löschen?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Abbrechen'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final prefs = await SharedPreferences.getInstance();
+              if (contact.id == 'homeassistant_bot') {
+                await prefs.setBool('ha_bot_deleted', true);
+                await prefs.remove('ha_chat_messages_homeassistant_bot');
+              } else {
+                final targetServers = { serverUrl, contact.serverUrl }.where((s) => s.isNotEmpty).toSet();
+                for (final s in targetServers) {
+                  try {
+                    final client = PocketBaseManager.getClient(s);
+                    final msgs = await client.collection('messages').getList(filter: 'room = "$derivedRoomId"');
+                    for (final m in msgs.items) {
+                      try { await client.collection('messages').delete(m.id); } catch (_) {}
+                    }
+                    await client.collection('messages').create(body: {
+                      'room': derivedRoomId,
+                      'type': 'contact_removed',
+                      'sender': myUsername,
+                      'text': 'Kontakt wurde entfernt.',
+                    });
+                  } catch (_) {}
+                }
+              }
+              
+              final contacts = await getContacts();
+              contacts.removeWhere((c) => c.id == contact.id);
+              await saveContacts(contacts);
+
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              activeIds.remove(contact.id);
+              activeIds.remove(derivedRoomId);
+              await prefs.setStringList('active_chats', activeIds);
+
+              syncCloudVault();
+              _loadContactsAndChats();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('"${contact.name}" wurde gelöscht.')),
+                );
+              }
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            child: const Text('Löschen'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2293,21 +3236,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                         leading: CircleAvatar(
-                          backgroundColor: contact.isSelf
-                              ? const Color(0xFF6366F1).withValues(alpha: 0.25)
-                              : (contact.isGroup 
-                                  ? Colors.orange.withValues(alpha: 0.2) 
-                                  : const Color(0xFF4CAF50).withValues(alpha: 0.2)),
+                          backgroundColor: contact.id == 'homeassistant_bot'
+                              ? const Color(0xFF03A9F4).withValues(alpha: 0.25)
+                              : (contact.isSelf
+                                  ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                                  : (contact.isGroup 
+                                      ? Colors.orange.withValues(alpha: 0.2) 
+                                      : const Color(0xFF4CAF50).withValues(alpha: 0.2))),
                           backgroundImage: getAvatarProvider(contact),
                           child: getAvatarProvider(contact) != null 
                               ? null 
                               : Icon(
-                                  contact.isSelf
-                                      ? Icons.bookmark_rounded
-                                      : (contact.isGroup ? Icons.group : Icons.person), 
-                                  color: contact.isSelf
-                                      ? const Color(0xFF818cf8)
-                                      : (contact.isGroup ? Colors.orange : const Color(0xFF4CAF50))
+                                  contact.id == 'homeassistant_bot'
+                                      ? Icons.home_outlined
+                                      : (contact.isSelf
+                                          ? Icons.bookmark_rounded
+                                          : (contact.isGroup ? Icons.group : Icons.person)), 
+                                  color: contact.id == 'homeassistant_bot'
+                                      ? const Color(0xFF03A9F4)
+                                      : (contact.isSelf
+                                          ? const Color(0xFF818cf8)
+                                          : (contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)))
                                 ),
                         ),
                         title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -2317,8 +3266,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               : (contact.isGroup ? 'Gruppen-Chat' : 'ID: ${contact.id}'), 
                           style: TextStyle(color: contact.isSelf ? Colors.white54 : Colors.white30, fontSize: 11)
                         ),
-                        trailing: const Icon(Icons.chat, color: Colors.white70),
+                        trailing: contact.isSelf
+                            ? const Icon(Icons.chat, color: Colors.white70)
+                            : IconButton(
+                                icon: const Icon(Icons.delete_outline, color: Colors.white30),
+                                onPressed: () => _confirmDeleteContact(contact),
+                              ),
                         onTap: () => _startChatWithContact(contact),
+                        onLongPress: () => _confirmDeleteContact(contact),
                       ),
                     );
                   },
@@ -2462,7 +3417,7 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
 
       final Map<String, String> roomKeys = {};
       for (final c in contacts) {
-        final roomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+        final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
         final key = prefs.getString('room_key_$roomId');
         if (key != null && key.isNotEmpty) {
           roomKeys[roomId] = key;
@@ -2653,6 +3608,147 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   final _pinInputController = TextEditingController();
 
   Contact? _localContact;
+  StreamSubscription? _haStreamSubscription;
+  http.Client? _haHttpClient;
+
+  void _addHomeAssistantIncomingMessage(Map<String, dynamic> msgMap) {
+    final text = _extractTextFromHaJson(msgMap);
+
+    final mediaUrl = msgMap['media_url']?.toString() ?? 
+                     msgMap['file_url']?.toString() ?? 
+                     msgMap['image']?.toString() ?? 
+                     msgMap['url']?.toString();
+
+    // Ignore empty/generic ping responses
+    if (text.isEmpty) {
+      if (mediaUrl == null || mediaUrl.isEmpty) return;
+    }
+
+    final msgId = msgMap['id']?.toString() ?? 'ha_in_${DateTime.now().millisecondsSinceEpoch}_${msgMap.hashCode}';
+    if (messages.any((m) => m.id == msgId)) return;
+
+    var type = msgMap['type']?.toString() ?? 'text';
+    if (mediaUrl != null && mediaUrl.isNotEmpty) {
+      if (type == 'text' || type == 'media') {
+        final lower = mediaUrl.toLowerCase();
+        if (lower.endsWith('.jpg') || lower.endsWith('.png') || lower.endsWith('.jpeg') || lower.endsWith('.webp') || lower.endsWith('.gif')) {
+          type = 'image';
+        } else if (lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.mkv') || lower.endsWith('.webm')) {
+          type = 'video';
+        } else {
+          type = 'image';
+        }
+      }
+    }
+
+    final nowStr = msgMap['created']?.toString() ?? DateTime.now().toIso8601String();
+    final newRecord = RecordModel.fromJson({
+      'id': msgId,
+      'created': nowStr,
+      'updated': nowStr,
+      'room': 'homeassistant_bot',
+      'text': text,
+      'type': type,
+      'file': mediaUrl ?? '',
+      'sender': msgMap['sender']?.toString() ?? 'Home Assistant',
+    });
+
+    if (mounted) {
+      setState(() {
+        messages.insert(0, newRecord);
+      });
+      _saveHomeAssistantMessages();
+      _playInAppFeedback(text.isNotEmpty ? text : (type == 'image' ? '📷 Foto' : 'Neue Nachricht'));
+    }
+  }
+
+  void _playInAppFeedback(String text) async {
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    if (isAndroid) {
+      final displayTitle = widget.roomName.isEmpty ? 'Home Assistant' : widget.roomName;
+      final displayContent = text.isNotEmpty ? text : 'Neue Nachricht';
+      showAppNotification(widget.roomId, displayTitle, displayContent);
+    }
+  }
+
+  void _connectHomeAssistantSseStream() async {
+    if (!_isHomeAssistantRoom) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final haUrl = prefs.getString('ha_url') ?? widget.serverUrl;
+    final haToken = prefs.getString('ha_token') ?? '';
+    final haWebhookId = prefs.getString('ha_webhook_id') ?? haToken;
+
+    if (haUrl.isEmpty || haWebhookId.isEmpty) {
+      debugPrint("HA_SSE: Missing ha_url or ha_webhook_id! haUrl='$haUrl', haWebhookId='$haWebhookId'");
+      return;
+    }
+
+    final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
+    final streamUrl = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId?mode=stream&token=$haToken');
+    debugPrint("HA_SSE: Connecting to $streamUrl");
+
+    try {
+      _haHttpClient?.close();
+      _haHttpClient = http.Client();
+      var request = http.Request('GET', streamUrl);
+      var response = await _haHttpClient!.send(request);
+      debugPrint("HA_SSE: Stream response status code: ${response.statusCode}");
+
+      if (response.statusCode == 405) {
+        debugPrint("HA_SSE: GET returned 405, retrying with POST");
+        final postUrl = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId');
+        final postReq = http.Request('POST', postUrl);
+        postReq.headers['Content-Type'] = 'application/json';
+        postReq.body = jsonEncode({'type': 'stream', 'token': haToken});
+        response = await _haHttpClient!.send(postReq);
+        debugPrint("HA_SSE: POST Stream response status code: ${response.statusCode}");
+      }
+
+      if (response.statusCode == 200) {
+        _haStreamSubscription = response.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .listen((line) {
+          final trimmed = line.trim();
+          debugPrint("HA_SSE: Incoming line: $trimmed");
+          if (trimmed.startsWith('data:')) {
+            final dataJsonStr = trimmed.substring(5).trim();
+            try {
+              final parsed = jsonDecode(dataJsonStr);
+              if (parsed is Map<String, dynamic>) {
+                _addHomeAssistantIncomingMessage(parsed);
+              } else if (parsed is List) {
+                for (final item in parsed) {
+                  if (item is Map<String, dynamic>) {
+                    _addHomeAssistantIncomingMessage(item);
+                  }
+                }
+              }
+            } catch (e) {
+              debugPrint("SSE line parse error: $e");
+            }
+          }
+        }, onError: (err) {
+          debugPrint("SSE Stream error: $err");
+          Future.delayed(const Duration(seconds: 5), () {
+            if (mounted && _isHomeAssistantRoom) {
+              _connectHomeAssistantSseStream();
+            }
+          });
+        }, onDone: () {
+          debugPrint("SSE Stream closed");
+          Future.delayed(const Duration(seconds: 5), () {
+            if (mounted && _isHomeAssistantRoom) {
+              _connectHomeAssistantSseStream();
+            }
+          });
+        });
+      }
+    } catch (e) {
+      debugPrint("Failed to connect HA SSE stream: $e");
+    }
+  }
 
   void _loadLocalContact() async {
     final contact = await getContactById(widget.roomId);
@@ -2683,7 +3779,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadRoomDetails() async {
-    if (widget.isGroup) return; // Client-side group has no server room record
+    if (widget.isGroup || widget.roomId == 'homeassistant_bot') return; // Client-side group and homeassistant_bot have no server room record
     try {
       final record = await _pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
@@ -2700,6 +3796,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _loadRoomKey();
     _loadMessages();
     _loadRoomDetails();
+    if (_isHomeAssistantRoom) {
+      _connectHomeAssistantSseStream();
+    }
     
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages();
@@ -2710,12 +3809,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     });
 
     _messageSubscription = globalMessageStream.stream.listen((record) {
-      if (record.getStringValue('room') == widget.roomId) {
+      final r = record.getStringValue('room');
+      final matchesRoom = (r == widget.roomId) || (_isHomeAssistantRoom && (r == 'homeassistant_bot' || r == '0z9upx664o2e94e' || record.getStringValue('sender') == 'Home Assistant'));
+      if (matchesRoom) {
         if (mounted) {
           setState(() {
             final index = messages.indexWhere((m) => m.id == record.id);
             if (index == -1) {
               messages.insert(0, record);
+              _playInAppFeedback(record.getStringValue('text'));
             } else {
               messages[index] = record;
             }
@@ -2738,6 +3840,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
     _pollingTimer?.cancel();
+    _haStreamSubscription?.cancel();
+    _haHttpClient?.close();
     super.dispose();
   }
 
@@ -2795,7 +3899,117 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  bool get _isHomeAssistantRoom => 
+      widget.roomId == 'homeassistant_bot' || 
+      widget.roomId == 'home_assistant_local' || 
+      widget.roomId == '0z9upx664o2e94e' || 
+      widget.roomName.toLowerCase().contains('assistant') || 
+      widget.roomName.toLowerCase().contains('home');
+
+  void _saveHomeAssistantMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final listJson = messages.map((m) {
+      final map = Map<String, dynamic>.from(m.data);
+      map['id'] = m.id;
+      map['created'] = m.created;
+      map['updated'] = m.updated;
+      return map;
+    }).toList();
+    await prefs.setString('ha_chat_messages_homeassistant_bot', jsonEncode(listJson));
+  }
+
+  DateTime _parseCreatedDate(String dateStr) {
+    try {
+      final clean = dateStr.trim().replaceFirst(' ', 'T');
+      return DateTime.parse(clean).toUtc();
+    } catch (_) {
+      return DateTime.fromMillisecondsSinceEpoch(0);
+    }
+  }
+
+  List<RecordModel> _deduplicateMessages(List<RecordModel> input) {
+    final List<RecordModel> result = [];
+    for (final msg in input) {
+      final isDup = result.any((existing) {
+        if (existing.id == msg.id) return true;
+        final text1 = existing.getStringValue('text').trim().toLowerCase();
+        final text2 = msg.getStringValue('text').trim().toLowerCase();
+        final file1 = existing.getStringValue('file').trim();
+        final file2 = msg.getStringValue('file').trim();
+        final sender1 = existing.getStringValue('sender').trim();
+        final sender2 = msg.getStringValue('sender').trim();
+
+        // Exact match
+        if (text1 == text2 && sender1 == sender2 && file1 == file2 && (text1.isNotEmpty || file1.isNotEmpty)) {
+          return true;
+        }
+
+        // Substring / duplicate caption match within 120s
+        final sameText = (text1 == text2) ||
+            (text1.isNotEmpty && text2.isNotEmpty && (text1.contains(text2) || text2.contains(text1)));
+        if (sameText) {
+          final t1 = _parseCreatedDate(existing.created);
+          final t2 = _parseCreatedDate(msg.created);
+          if (t1.difference(t2).inSeconds.abs() < 120) {
+            if (file1.isNotEmpty && file2.isEmpty) return true; // Drop redundant text-only msg
+            if (file1.isEmpty && file2.isEmpty) return true; // Duplicate text
+          }
+        }
+        return false;
+      });
+      if (!isDup) {
+        result.add(msg);
+      }
+    }
+    result.sort((a, b) => _parseCreatedDate(b.created).compareTo(_parseCreatedDate(a.created)));
+    return result;
+  }
+
   void _loadMessages() async {
+    if (_isHomeAssistantRoom) {
+      final prefs = await SharedPreferences.getInstance();
+      final jsonStr = prefs.getString('ha_chat_messages_homeassistant_bot') ?? '[]';
+      List<RecordModel> localMsgs = [];
+      try {
+        final List decoded = jsonDecode(jsonStr);
+        for (final item in decoded) {
+          if (item is Map<String, dynamic>) {
+            Map<String, dynamic> cleanItem = Map<String, dynamic>.from(item);
+            if (cleanItem.containsKey('data') && cleanItem['data'] is Map<String, dynamic>) {
+              final nestedData = cleanItem['data'] as Map<String, dynamic>;
+              cleanItem.addAll(nestedData);
+              cleanItem.remove('data');
+            }
+            localMsgs.add(RecordModel.fromJson(cleanItem));
+          }
+        }
+      } catch (e) {
+        debugPrint("Error parsing HA local messages: $e");
+      }
+
+      try {
+        final pbResult = await _pb.collection('messages').getList(
+          filter: 'room = "${widget.roomId}" || room = "homeassistant_bot" || sender ~ "Home Assistant"',
+          sort: '-created',
+        );
+        for (final item in pbResult.items) {
+          localMsgs.add(item);
+        }
+      } catch (e) {
+        debugPrint("Error fetching PB HA messages: $e");
+      }
+
+      localMsgs = _deduplicateMessages(localMsgs);
+
+      if (mounted) {
+        setState(() {
+          messages = _deduplicateMessages(localMsgs);
+        });
+        _saveHomeAssistantMessages();
+      }
+      return;
+    }
+
     if (_roomKey == null) {
       _roomKey = await EncryptionHelper.getRoomKey(widget.roomId);
     }
@@ -2861,6 +4075,182 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final isLink = text.startsWith('http://') || text.startsWith('https://');
     _messageController.clear();
 
+    if (_isHomeAssistantRoom) {
+      final userText = text;
+      final nowStr = DateTime.now().toIso8601String();
+      final userSender = myUsername.isEmpty ? 'Du' : myUsername;
+      final userMsgRecord = RecordModel.fromJson({
+        'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_user',
+        'created': nowStr,
+        'updated': nowStr,
+        'room': 'homeassistant_bot',
+        'text': userText,
+        'type': isLink ? 'link' : 'text',
+        'sender': userSender,
+      });
+
+      setState(() {
+        messages.insert(0, userMsgRecord);
+      });
+      _saveHomeAssistantMessages();
+
+      try {
+        await _pb.collection('messages').create(body: {
+          'room': 'homeassistant_bot',
+          'sender': userSender,
+          'text': userText,
+          'type': isLink ? 'link' : 'text',
+        });
+      } catch (e) {
+        debugPrint("Error persisting user HA msg to PB: $e");
+      }
+
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final haUrl = prefs.getString('ha_url') ?? widget.serverUrl;
+        final haToken = prefs.getString('ha_token') ?? '';
+
+        if (haToken.isEmpty) {
+          final errRecord = RecordModel.fromJson({
+            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
+            'created': DateTime.now().toIso8601String(),
+            'updated': DateTime.now().toIso8601String(),
+            'room': 'homeassistant_bot',
+            'text': '❌ Kein Access Token gespeichert. Bitte scanne den Home Assistant Token-QR-Code erneut.',
+            'type': 'text',
+            'sender': 'Home Assistant',
+          });
+          if (mounted) {
+            setState(() { messages.insert(0, errRecord); });
+            _saveHomeAssistantMessages();
+          }
+          return;
+        }
+
+        final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
+        final haWebhookId = prefs.getString('ha_webhook_id') ?? '';
+
+        http.Response response;
+        if (haWebhookId.isNotEmpty) {
+          final webhookEndpoint = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId');
+          response = await http.post(
+            webhookEndpoint,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'type': 'message',
+              'message': userText,
+              'text': userText,
+              'token': haToken,
+            }),
+          ).timeout(const Duration(seconds: 15));
+        } else {
+          final endpoint = Uri.parse('$cleanHaUrl/api/conversation/process');
+          response = await http.post(
+            endpoint,
+            headers: {
+              'Authorization': 'Bearer $haToken',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'text': userText,
+              'language': 'de',
+            }),
+          ).timeout(const Duration(seconds: 15));
+        }
+
+        if (response.statusCode == 200) {
+          final resData = jsonDecode(response.body);
+          String replyText = '';
+          if (resData is Map<String, dynamic>) {
+            final rawResp = resData['response'];
+            if (rawResp is String) {
+              replyText = rawResp;
+            } else if (rawResp is Map<String, dynamic>) {
+              replyText = rawResp['speech']?['plain']?['speech']?.toString() ??
+                          rawResp['speech']?['plain']?['text']?.toString() ??
+                          '';
+            }
+            if (replyText.isEmpty) {
+              replyText = resData['message']?.toString() ?? resData['text']?.toString() ?? '';
+            }
+          }
+          if (replyText.isEmpty) {
+            replyText = 'Aktion ausgeführt.';
+          }
+
+          final botRecord = RecordModel.fromJson({
+            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_bot',
+            'created': DateTime.now().toIso8601String(),
+            'updated': DateTime.now().toIso8601String(),
+            'room': 'homeassistant_bot',
+            'text': replyText,
+            'type': 'text',
+            'sender': 'Home Assistant',
+          });
+
+          if (mounted) {
+            setState(() { messages.insert(0, botRecord); });
+            _saveHomeAssistantMessages();
+          }
+
+          try {
+            await _pb.collection('messages').create(body: {
+              'room': 'homeassistant_bot',
+              'sender': 'Home Assistant',
+              'text': replyText,
+              'type': 'text',
+            });
+          } catch (e) {
+            debugPrint("Error persisting HA bot reply to PB: $e");
+          }
+        } else if (response.statusCode == 401) {
+          final errRecord = RecordModel.fromJson({
+            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
+            'created': DateTime.now().toIso8601String(),
+            'updated': DateTime.now().toIso8601String(),
+            'room': 'homeassistant_bot',
+            'text': '❌ Token ungültig oder abgelaufen (HTTP 401). Bitte scanne den Home Assistant Token-QR-Code erneut.',
+            'type': 'text',
+            'sender': 'Home Assistant',
+          });
+          if (mounted) {
+            setState(() { messages.insert(0, errRecord); });
+            _saveHomeAssistantMessages();
+          }
+        } else {
+          final errRecord = RecordModel.fromJson({
+            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
+            'created': DateTime.now().toIso8601String(),
+            'updated': DateTime.now().toIso8601String(),
+            'room': 'homeassistant_bot',
+            'text': '❌ Home Assistant Fehler (${response.statusCode}): ${response.body}',
+            'type': 'text',
+            'sender': 'Home Assistant',
+          });
+          if (mounted) {
+            setState(() { messages.insert(0, errRecord); });
+            _saveHomeAssistantMessages();
+          }
+        }
+      } catch (e) {
+        debugPrint("HA conversation error: $e");
+        final errRecord = RecordModel.fromJson({
+          'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
+          'created': DateTime.now().toIso8601String(),
+          'updated': DateTime.now().toIso8601String(),
+          'room': 'homeassistant_bot',
+          'text': '❌ Keine Verbindung zu Home Assistant. Bitte prüfe Netzwerk/IP-Adresse ($e).',
+          'type': 'text',
+          'sender': 'Home Assistant',
+        });
+        if (mounted) {
+          setState(() { messages.insert(0, errRecord); });
+          _saveHomeAssistantMessages();
+        }
+      }
+      return;
+    }
+
     String textToSend = text;
     if (_roomKey != null) {
       textToSend = EncryptionHelper.encryptText(text, _roomKey!);
@@ -2881,11 +4271,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         debugPrint("Fehler beim Bearbeiten der Nachricht: $e");
       }
     } else {
+      final prefs = await SharedPreferences.getInstance();
+      final curUsername = getSavedUsername(prefs);
       final newRecord = await _pb.collection('messages').create(body: {
         'room': widget.roomId,
         'text': textToSend,
         'type': isLink ? 'link' : 'text',
-        'sender': myUsername,
+        'sender': curUsername.isNotEmpty ? curUsername : myUsername,
       });
       globalMessageStream.add(newRecord);
       try {
@@ -3398,11 +4790,67 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 10),
-              if (!isContactChat)
-                FutureBuilder<String?>(
-                  future: EncryptionHelper.getRoomKey(widget.roomId),
+              if (_isHomeAssistantRoom) ...[
+                const Icon(Icons.home_outlined, color: Color(0xFF03A9F4), size: 48),
+                const SizedBox(height: 8),
+                const Text('Home Assistant Chat', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text('Server: ${widget.serverUrl}', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                const SizedBox(height: 20),
+                ListTile(
+                  leading: const Icon(Icons.settings_input_component, color: Color(0xFF03A9F4)),
+                  title: const Text('Verbindung & Token anpassen'),
+                  onTap: () async {
+                    Navigator.pop(context);
+                    final prefs = await SharedPreferences.getInstance();
+                    final curUrl = prefs.getString('ha_url') ?? widget.serverUrl;
+                    final curToken = prefs.getString('ha_token') ?? '';
+                    if (context.mounted) {
+                      _showHomeAssistantSetupModal(
+                        context,
+                        HomeAssistantScanResult(url: curUrl, token: curToken),
+                        onComplete: (newUrl) {
+                          _loadMessages();
+                        },
+                      );
+                    }
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.cleaning_services, color: Colors.orangeAccent),
+                  title: const Text('Chatverlauf leeren'),
+                  onTap: () async {
+                    Navigator.pop(context);
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.remove('ha_chat_messages_homeassistant_bot');
+                    setState(() { messages.clear(); });
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Chatverlauf geleert.')),
+                      );
+                    }
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
+                  title: const Text('Chat entfernen', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                  onTap: () async {
+                    Navigator.pop(context);
+                    final prefs = await SharedPreferences.getInstance();
+                    final activeIds = prefs.getStringList('active_chats') ?? [];
+                    activeIds.remove('homeassistant_bot');
+                    await prefs.setStringList('active_chats', activeIds);
+                    if (context.mounted) {
+                      Navigator.pop(context);
+                    }
+                  },
+                ),
+              ] else ...[
+                Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                if (!isContactChat)
+                  FutureBuilder<String?>(
+                    future: EncryptionHelper.getRoomKey(widget.roomId),
                   builder: (context, snapshot) {
                     final key = snapshot.data;
                     final shareText = widget.isGroup
@@ -3540,7 +4988,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     }
                   },
                 ),
-              ] else
+              ] else ...[
                 ListTile(
                   leading: const Icon(Icons.delete_forever, color: Colors.red),
                   title: Text(widget.isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
@@ -3566,12 +5014,50 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     if (confirm == true) {
                       final prefs = await SharedPreferences.getInstance();
                       final contacts = await getContacts();
+                      final index = contacts.indexWhere((c) => (widget.isGroup ? c.id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId));
+                      final matchedContact = index >= 0 ? contacts[index] : null;
+
+                      if (widget.isGroup && matchedContact != null && matchedContact.creatorId == myContactId) {
+                        // Dissolve group for all members
+                        try {
+                          final msgs = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"');
+                          for (final m in msgs.items) {
+                            try { await _pb.collection('messages').delete(m.id); } catch (_) {}
+                          }
+                          await _pb.collection('messages').create(body: {
+                            'room': widget.roomId,
+                            'type': 'group_dissolved',
+                            'sender': myUsername,
+                            'text': 'Gruppe wurde vom Ersteller aufgelöst.',
+                          });
+                        } catch (e) {
+                          debugPrint("Error dissolving group: $e");
+                        }
+                      } else if (!widget.isGroup && widget.roomId != 'homeassistant_bot') {
+                        // Clear 1:1 chat and remove contact for both users
+                        try {
+                          final msgs = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"');
+                          for (final m in msgs.items) {
+                            try { await _pb.collection('messages').delete(m.id); } catch (_) {}
+                          }
+                          await _pb.collection('messages').create(body: {
+                            'room': widget.roomId,
+                            'type': 'contact_removed',
+                            'sender': myUsername,
+                            'text': 'Kontakt wurde entfernt.',
+                          });
+                        } catch (e) {
+                          debugPrint("Error clearing contact: $e");
+                        }
+                      }
+
                       contacts.removeWhere((c) => (widget.isGroup ? c.id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId));
                       await saveContacts(contacts);
 
                       final activeChats = prefs.getStringList('active_chats') ?? [];
                       activeChats.removeWhere((id) => (widget.isGroup ? id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, id) == widget.roomId));
                       await prefs.setStringList('active_chats', activeChats);
+                      syncCloudVault();
 
                       if (mounted) {
                         Navigator.pop(context); // Close bottom sheet
@@ -3580,8 +5066,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     }
                   },
                 ),
+              ],
             ],
-          ),
+          ],
+        ),
         ),
       ),
     );
@@ -3782,13 +5270,23 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
 
                 String text = message.getStringValue('text');
-                if (text.isNotEmpty) {
+                if (text.isNotEmpty && !_isHomeAssistantRoom) {
                   final keyToUse = _roomKey ?? EncryptionHelper.deriveDeterministicRoomKey(widget.roomId);
                   text = EncryptionHelper.decryptText(text, keyToUse, roomId: widget.roomId);
                 }
                 final sender = message.getStringValue('sender');
-                
-                final isMe = isMeSender(sender);
+                bool isMe;
+                if (_isHomeAssistantRoom) {
+                  final senderLower = sender.toLowerCase().trim();
+                  final isHaSender = senderLower.isEmpty || 
+                                     senderLower.contains('home') || 
+                                     senderLower.contains('assistant') || 
+                                     senderLower.contains('bot') || 
+                                     senderLower == 'ha';
+                  isMe = !isHaSender;
+                } else {
+                  isMe = isMeSender(sender) || sender == 'Du' || (myUsername.isEmpty && sender != 'Home Assistant');
+                }
 
                 final createdStr = message.created;
                 final updatedStr = message.updated;
@@ -3803,16 +5301,36 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   timeText += ' (bearbeitet)';
                 }
 
-                String fileUrl = message.getStringValue('file').isEmpty 
-                    ? '' 
-                    : _pb.files.getUrl(message, message.getStringValue('file')).toString();
+                String fileUrl = '';
+                final fileField = message.getStringValue('file');
+                if (fileField.isNotEmpty) {
+                  if (fileField.startsWith('http://') || fileField.startsWith('https://')) {
+                    fileUrl = fileField;
+                  } else {
+                    fileUrl = _pb.files.getUrl(message, fileField).toString();
+                  }
+                } else {
+                  final rawData = message.data;
+                  final attach = rawData['attachment'] ?? rawData['image'] ?? rawData['file_url'] ?? rawData['url'];
+                  if (attach is String && (attach.startsWith('http://') || attach.startsWith('https://'))) {
+                    fileUrl = attach;
+                  } else if (attach is Map) {
+                    fileUrl = attach['url']?.toString() ?? '';
+                  }
+                }
 
                 Widget messageWidget;
 
-                 if (type == 'image') {
-                  messageWidget = ClipRRect(
+                final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio'));
+
+                if (hasImage && fileUrl.isNotEmpty) {
+                  final isPlainUnencrypted = _isHomeAssistantRoom || 
+                                             sender.toLowerCase().contains('assistant') || 
+                                             sender.toLowerCase().contains('home') ||
+                                             _roomKey == null;
+                  final imageWidget = ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: _roomKey != null
+                    child: !isPlainUnencrypted && _roomKey != null
                         ? EncryptedImage(
                             fileUrl: fileUrl,
                             roomKey: _roomKey!,
@@ -3847,6 +5365,20 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                             ),
                           ),
                   );
+
+                  if (text.trim().isNotEmpty) {
+                    messageWidget = Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        imageWidget,
+                        const SizedBox(height: 8),
+                        _buildLinkifiedText(text),
+                      ],
+                    );
+                  } else {
+                    messageWidget = imageWidget;
+                  }
                 } else if (type == 'video') {
                   messageWidget = InkWell(
                     onTap: () async {
@@ -3907,7 +5439,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: isMe ? Theme.of(context).colorScheme.primaryContainer : const Color(0xFF2A2A3A),
+                            color: isMe 
+                                ? Theme.of(context).colorScheme.primaryContainer 
+                                : (_isHomeAssistantRoom 
+                                    ? const Color(0xFF0288D1).withValues(alpha: 0.25) 
+                                    : const Color(0xFF2A2A3A)),
+                            border: (_isHomeAssistantRoom && !isMe)
+                                ? Border.all(color: const Color(0xFF03A9F4).withValues(alpha: 0.4), width: 1)
+                                : null,
                             borderRadius: BorderRadius.only(
                               topLeft: const Radius.circular(16),
                               topRight: const Radius.circular(16),
@@ -3972,13 +5511,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     ),
                     const SizedBox(width: 8),
                     _messageController.text.trim().isEmpty && _editingMessage == null
-                        ? IconButton.filled(
-                            onPressed: _toggleRecording,
-                            icon: Icon(_isRecording ? Icons.stop : Icons.mic),
-                            style: IconButton.styleFrom(
-                              backgroundColor: _isRecording ? Colors.red : Theme.of(context).colorScheme.primary,
-                            ),
-                          )
+                        ? (_isHomeAssistantRoom
+                            ? const SizedBox.shrink()
+                            : IconButton.filled(
+                                onPressed: _toggleRecording,
+                                icon: Icon(_isRecording ? Icons.stop : Icons.mic),
+                                style: IconButton.styleFrom(
+                                  backgroundColor: _isRecording ? Colors.red : Theme.of(context).colorScheme.primary,
+                                ),
+                              ))
                         : IconButton.filled(
                             onPressed: _sendTextMessage,
                             icon: Icon(_editingMessage != null ? Icons.check : Icons.send),
@@ -4125,8 +5666,9 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
         setState(() {
           _hasScanned = true;
         });
-        widget.onScanSuccess(scannedValue);
+        debugPrint('Scanned QR code via camera: $scannedValue');
         Navigator.pop(context);
+        widget.onScanSuccess(scannedValue);
         break;
       }
     }
@@ -4134,7 +5676,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
 
   void _scanFromGallery() async {
     final ImagePicker picker = ImagePicker();
-    final XFile? pickedFile = await picker.pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800);
+    final XFile? pickedFile = await picker.pickImage(source: ImageSource.gallery);
     if (pickedFile == null) return;
     
     try {
@@ -4145,13 +5687,15 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
           setState(() {
             _hasScanned = true;
           });
-          widget.onScanSuccess(code);
+          debugPrint('Scanned QR code from gallery via analyzeImage: $code');
           if (mounted) Navigator.pop(context);
+          widget.onScanSuccess(code);
           return;
         }
       }
       throw Exception("Code nicht im Bild gefunden");
-    } catch (_) {
+    } catch (e1) {
+      debugPrint("analyzeImage error: $e1");
       try {
         final Uint8List bytes = await pickedFile.readAsBytes();
         final img.Image? decodedImage = img.decodeImage(bytes);
@@ -4169,12 +5713,14 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
           setState(() {
             _hasScanned = true;
           });
-          widget.onScanSuccess(scannedId);
+          debugPrint('Scanned QR code from gallery via ZXing: $scannedId');
           if (mounted) Navigator.pop(context);
+          widget.onScanSuccess(scannedId);
         } else {
           throw Exception("Code leer.");
         }
-      } catch (e) {
+      } catch (e2) {
+        debugPrint("ZXing error: $e2");
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -4497,13 +6043,14 @@ void onStart(ServiceInstance service) async {
           AndroidFlutterLocalNotificationsPlugin>();
   
   if (androidImplementation != null) {
-    const AndroidNotificationChannel channel = AndroidNotificationChannel(
-      'adlos_chat_notifications_v4',
-      'Adlos',
-      description: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+    final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
+      'adlos_chat_notifications',
+      'Adlos Nachrichten',
+      description: 'Benachrichtigungen für neue Chat-Nachrichten',
       importance: Importance.max,
       playSound: true,
       enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
     );
 
     const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -4515,7 +6062,7 @@ void onStart(ServiceInstance service) async {
       enableVibration: false,
     );
 
-    await androidImplementation.createNotificationChannel(channel);
+    await androidImplementation.createNotificationChannel(chatChannel);
     await androidImplementation.createNotificationChannel(foregroundChannel);
   }
 
@@ -4544,21 +6091,26 @@ void onStart(ServiceInstance service) async {
         if ((e.action == 'create' || e.action == 'update') && e.record != null) {
           final msgId = e.record!.id;
           if (bgNotifiedMessageIds.contains(msgId)) return;
-          bgNotifiedMessageIds.add(msgId);
-
           final sender = e.record!.getStringValue('sender');
-          debugPrint("DEBUG_NOTIF_BG: SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Sender: $sender");
-          // Reload SharedPreferences in the background isolate to get latest keys/contacts
+          final roomId = e.record!.getStringValue('room');
+          final type = e.record!.getStringValue('type');
+
           final prefs = await SharedPreferences.getInstance();
           await prefs.reload();
-          
-          final currentBgUsername = prefs.getString('username') ?? "";
-          if (sender == currentBgUsername) return;
+          final currentBgContactId = (prefs.getString('my_contact_id') ?? "").trim();
+
+          // Don't notify if I am the sender of this message
+          if (isMeSender(sender, prefs)) {
+            return;
+          }
+
+          // Don't notify for notes to self
+          final selfRoomId = EncryptionHelper.deriveRoomId(currentBgContactId, currentBgContactId);
+          if (roomId == selfRoomId || roomId == currentBgContactId) {
+            return;
+          }
 
           try {
-            final roomId = e.record!.getStringValue('room');
-            final type = e.record!.getStringValue('type');
-
             if (type == 'handshake') {
               if (await isHandshakeProcessed(e.record!.id)) return;
               try {
@@ -4614,7 +6166,15 @@ void onStart(ServiceInstance service) async {
               return;
             }
 
-            String roomName = 'Chat';
+            final isHaBot = (sender.toLowerCase().contains('assistant') || 
+                             sender.toLowerCase().contains('home') || 
+                             roomId == 'homeassistant_bot' || 
+                             roomId == 'home_assistant_local' || 
+                             roomId == '0z9upx664o2e94e' ||
+                             roomId.toLowerCase().contains('homeassistant') ||
+                             roomId.toLowerCase().contains('home_assistant'));
+
+            String roomName = isHaBot ? 'Home Assistant' : 'Chat';
             try {
               final room = await client.collection('rooms').getOne(roomId);
               roomName = room.getStringValue('name');
@@ -4626,8 +6186,8 @@ void onStart(ServiceInstance service) async {
               final matched = decoded.firstWhere((c) {
                 final cId = c['id']?.toString() ?? '';
                 final isGroup = c['is_group'] == true;
-                if (isGroup) {
-                  return cId == roomId;
+                if (isGroup || cId == 'homeassistant_bot') {
+                  return cId == roomId || (cId == 'homeassistant_bot' && isHaBot);
                 } else {
                   final expectedRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, cId);
                   return expectedRoomId == roomId;
@@ -4643,6 +6203,13 @@ void onStart(ServiceInstance service) async {
                     await prefs.setStringList('active_chats', activeIds);
                   }
                 }
+              } else if (isHaBot) {
+                roomName = 'Home Assistant';
+                final activeIds = prefs.getStringList('active_chats') ?? [];
+                if (!activeIds.contains('homeassistant_bot')) {
+                  activeIds.add('homeassistant_bot');
+                  await prefs.setStringList('active_chats', activeIds);
+                }
               } else {
                 roomName = sender;
               }
@@ -4650,56 +6217,77 @@ void onStart(ServiceInstance service) async {
 
             final typeVal = e.record!.getStringValue('type');
             String content = 'Neue Nachricht';
-            if (typeVal == 'text' || typeVal == 'link') {
+            if (isHaBot) {
               final rawText = e.record!.getStringValue('text');
-              final roomKey = await EncryptionHelper.getRoomKey(roomId);
+              if (typeVal == 'image' || e.record!.getStringValue('file').isNotEmpty) {
+                content = rawText.isNotEmpty ? '📷 $rawText' : '📷 Foto';
+              } else {
+                content = rawText.isNotEmpty ? rawText : 'Neue Nachricht';
+              }
+            } else if (typeVal == 'text' || typeVal == 'link') {
+              final rawText = e.record!.getStringValue('text');
+              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
               if (rawText.isNotEmpty) {
-                content = EncryptionHelper.decryptText(rawText, roomKey);
+                try {
+                  content = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+                } catch (_) {
+                  content = 'Neue Nachricht';
+                }
               }
             } else if (typeVal == 'task') {
               final rawText = e.record!.getStringValue('text');
-              final roomKey = await EncryptionHelper.getRoomKey(roomId);
+              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
               String taskTitle = 'Aufgabe / Termin';
               if (rawText.isNotEmpty) {
                 try {
-                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey);
+                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
                   final taskMap = jsonDecode(decrypted);
                   taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
                   await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
                 } catch (_) {}
               }
               content = '📌 Aufgabe: $taskTitle';
+            } else if (typeVal == 'video') {
+              content = '🎥 Video';
+            } else if (typeVal == 'audio') {
+              content = '🎤 Sprachnachricht';
             }
-            if (typeVal == 'image') content = '📷 Foto';
-            if (typeVal == 'video') content = '🎥 Video';
-            if (typeVal == 'audio') content = '🎤 Sprachnachricht';
 
             debugPrint("DEBUG_NOTIF_BG: Versuche bgNotifications.show für Raum $roomId, Name: $roomName...");
             try {
-              final AndroidNotificationDetails androidPlatformChannelSpecifics =
+              final AndroidNotificationDetails bgAndroidSpecifics =
                   AndroidNotificationDetails(
-                'adlos_chat_notifications_v5',
+                'adlos_chat_notifications',
                 'Adlos Nachrichten',
-                channelDescription: 'Benachrichtigungen für neue Adlos Nachrichten und Termine',
+                channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
                 importance: Importance.max,
                 priority: Priority.high,
                 icon: 'launcher_icon',
+                showWhen: true,
                 playSound: true,
                 enableVibration: true,
-                vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+                vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+                onlyAlertOnce: false,
               );
-              
+              final NotificationDetails bgPlatformChannelSpecifics =
+                  NotificationDetails(android: bgAndroidSpecifics);
+
+              final bgNotifId = roomId.hashCode & 0x7FFFFFFF;
               await bgNotifications.show(
-                DateTime.now().millisecondsSinceEpoch ~/ 1000,
-                'Adlos: $roomName ($sender)',
+                bgNotifId,
+                roomName,
                 content,
-                NotificationDetails(android: androidPlatformChannelSpecifics),
+                bgPlatformChannelSpecifics,
                 payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
               );
               debugPrint("DEBUG_NOTIF_BG: bgNotifications.show erfolgreich ausgeführt.");
-            } catch (errShow) {
-              debugPrint("DEBUG_NOTIF_BG ERROR: Fehler bei bgNotifications.show: $errShow");
+            } catch (e, stack) {
+              debugPrint("DEBUG_NOTIF_BG ERROR: Fehler beim Anzeigen der BG-Benachrichtigung: $e");
+              debugPrint("DEBUG_NOTIF_BG STACK: $stack");
             }
+
           } catch (err) {
             debugPrint("Fehler im Hintergrund-Listener: $err");
           }
@@ -5258,7 +6846,7 @@ Future<void> _processSharePhoto(
       final contact = contacts.firstWhere((c) => c.id == contactId, orElse: () => Contact(id: '', name: '', serverUrl: ''));
       if (contact.id.isEmpty) continue;
 
-      final targetRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final targetRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
       final targetRoomKey = await EncryptionHelper.getRoomKey(targetRoomId);
 
       File? tempFile;
@@ -5385,7 +6973,22 @@ class _EncryptedImageState extends State<EncryptedImage> {
         throw Exception('Download failed: ${response.statusCode}');
       }
 
-      final decryptedBytes = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey);
+      Uint8List decryptedBytes;
+      final bytes = response.bodyBytes;
+      final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
+                           (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
+                           (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
+                           (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
+
+      if (isPlainImage) {
+        decryptedBytes = bytes;
+      } else {
+        try {
+          decryptedBytes = EncryptionHelper.decryptBytes(bytes, widget.roomKey);
+        } catch (decryptErr) {
+          decryptedBytes = bytes;
+        }
+      }
 
       if (!kIsWeb) {
         try {

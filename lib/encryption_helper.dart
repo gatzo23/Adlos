@@ -31,11 +31,8 @@ class EncryptionHelper {
     return base64Url.encode(hash.bytes);
   }
 
-  /// Holt den Verschlüsselungsschlüssel für einen Raum (Direkt-Chats nutzen immer den deterministischen E2EE-Schlüssel)
+  /// Holt den Verschlüsselungsschlüssel für einen Raum (prüft gespeicherten Schlüssel, sonst deterministischer Fallback)
   static Future<String> getRoomKey(String roomId) async {
-    if (!roomId.startsWith('g_')) {
-      return deriveDeterministicRoomKey(roomId);
-    }
     final prefs = await SharedPreferences.getInstance();
     final key = prefs.getString('room_key_$roomId');
     if (key != null && key.trim().isNotEmpty) {
@@ -88,7 +85,7 @@ class EncryptionHelper {
   }
 
   /// Entschlüsselt einen Text mit dem übergebenen Base64-Schlüssel (mit Fallback)
-  static String decryptText(String encryptedText, String keyBase64, {String? roomId}) {
+  static String decryptText(String encryptedText, String? keyBase64, {String? roomId}) {
     if (encryptedText.isEmpty) return encryptedText;
     
     final parts = encryptedText.split(':');
@@ -96,32 +93,30 @@ class EncryptionHelper {
       return encryptedText;
     }
 
-    try {
-      final iv = enc.IV.fromBase64(parts[0]);
-      final ciphertext = parts[1];
-
-      final keyBytes = _decodeKeyBytes(keyBase64);
-      final key = enc.Key(Uint8List.fromList(keyBytes));
-      
-      final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-      return encrypter.decrypt64(ciphertext, iv: iv);
-    } catch (e) {
-      if (roomId != null && roomId.isNotEmpty) {
-        try {
-          final detKey = deriveDeterministicRoomKey(roomId);
-          if (detKey != keyBase64) {
-            final iv = enc.IV.fromBase64(parts[0]);
-            final ciphertext = parts[1];
-            final keyBytes = _decodeKeyBytes(detKey);
-            final key = enc.Key(Uint8List.fromList(keyBytes));
-            final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-            return encrypter.decrypt64(ciphertext, iv: iv);
-          }
-        } catch (_) {}
-      }
-      debugPrint("Entschlüsselungsfehler: $e");
-      return "[Entschlüsselung fehlgeschlagen]";
+    if (keyBase64 != null && keyBase64.isNotEmpty) {
+      try {
+        final iv = enc.IV.fromBase64(parts[0]);
+        final ciphertext = parts[1];
+        final keyBytes = _decodeKeyBytes(keyBase64);
+        final key = enc.Key(Uint8List.fromList(keyBytes));
+        final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+        return encrypter.decrypt64(ciphertext, iv: iv);
+      } catch (_) {}
     }
+
+    if (roomId != null && roomId.isNotEmpty) {
+      try {
+        final detKey = deriveDeterministicRoomKey(roomId);
+        final iv = enc.IV.fromBase64(parts[0]);
+        final ciphertext = parts[1];
+        final keyBytes = _decodeKeyBytes(detKey);
+        final key = enc.Key(Uint8List.fromList(keyBytes));
+        final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+        return encrypter.decrypt64(ciphertext, iv: iv);
+      } catch (_) {}
+    }
+
+    return encryptedText;
   }
 
   /// Verschlüsselt Daten mit einem Passwort (Schlüssel wird per SHA-256 erzeugt)
