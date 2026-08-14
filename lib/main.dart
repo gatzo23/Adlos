@@ -3663,12 +3663,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _playInAppFeedback(String text) async {
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-    if (isAndroid) {
-      final displayTitle = widget.roomName.isEmpty ? 'Home Assistant' : widget.roomName;
-      final displayContent = text.isNotEmpty ? text : 'Neue Nachricht';
-      showAppNotification(widget.roomId, displayTitle, displayContent);
-    }
+    // Only in-app audio/haptic feedback if needed, no system notification while already in the chat room
   }
 
   void _connectHomeAssistantSseStream() async {
@@ -3817,7 +3812,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             final index = messages.indexWhere((m) => m.id == record.id);
             if (index == -1) {
               messages.insert(0, record);
-              _playInAppFeedback(record.getStringValue('text'));
             } else {
               messages[index] = record;
             }
