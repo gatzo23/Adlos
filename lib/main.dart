@@ -1865,11 +1865,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList('active_chats', activeIds);
     }
     
-    final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+    final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) 
+        ? contact.id 
+        : (contact.isSelf ? 'self_$myContactId' : EncryptionHelper.deriveRoomId(myContactId, contact.id));
     
     if (mounted) {
       _loadContactsAndChats();
-      _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup);
+      _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup, isSelf: contact.isSelf);
     }
   }
 
@@ -1877,7 +1879,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final Map<String, int> newCounts = {};
     for (final contact in _contacts) {
       final isHa = contact.id == 'homeassistant_bot';
-      final roomId = (isHa || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final roomId = (isHa || contact.isGroup) 
+          ? contact.id 
+          : (contact.isSelf ? 'self_$myContactId' : EncryptionHelper.deriveRoomId(myContactId, contact.id));
       final count = await ChatDatabaseHelper.instance.getUnreadCount(roomId);
       newCounts[contact.id] = count;
       newCounts[roomId] = count;
@@ -2181,12 +2185,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    // Notes to self
+    // Notes to self / self rooms should NEVER be processed from server
     final selfRoomId = EncryptionHelper.deriveRoomId(curContactId, curContactId);
-    if (incomingRoomId == selfRoomId || incomingRoomId == curContactId) {
-      if (!isMe) {
-        try { await client.collection('messages').delete(recordId); } catch (_) {}
-      }
+    if (incomingRoomId == selfRoomId || incomingRoomId == curContactId || incomingRoomId.startsWith('self_') || incomingRoomId.contains('self') || msgType == 'self_note') {
+      try { await client.collection('messages').delete(recordId); } catch (_) {}
       return;
     }
 
@@ -2204,12 +2206,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       matchedContact = Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl);
     } else {
       for (final c in contactsList) {
+        if (c.isSelf) continue; // Never match self contact from external incoming room
         final expectedRoomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
         if (expectedRoomId == incomingRoomId || c.id == incomingRoomId) {
           matchedContact = c;
           break;
         }
       }
+    }
+
+    if (matchedContact == null || matchedContact.isSelf) {
+      debugPrint("EPHEMERAL_RELAY: Ignoring message for unknown room $incomingRoomId");
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
     }
 
     final canonicalRoomId = isHaBot ? 'homeassistant_bot' : incomingRoomId;
@@ -2381,7 +2392,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _openRoom(String roomId, String roomName, String chatServerUrl, {bool isGroup = false}) async {
+  void _openRoom(String roomId, String roomName, String chatServerUrl, {bool isGroup = false, bool isSelf = false}) async {
     if (mounted) {
       setState(() {
         unreadCounts[roomId] = 0;
@@ -2397,6 +2408,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             roomName: roomName,
             serverUrl: chatServerUrl,
             isGroup: isGroup,
+            isSelf: isSelf,
           ),
         ),
       );
@@ -3320,7 +3332,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       itemCount: itemCount,
       itemBuilder: (context, index) {
         final contact = activeContacts[index];
-        final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+        final derivedRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup)
+            ? contact.id
+            : (contact.isSelf ? 'self_$myContactId' : EncryptionHelper.deriveRoomId(myContactId, contact.id));
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
@@ -3374,7 +3388,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const Icon(Icons.arrow_forward_ios, size: 16),
               ],
             ),
-            onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup),
+            onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup, isSelf: contact.isSelf),
             onLongPress: () => _confirmDeleteChat(contact),
           ),
         );
@@ -3902,6 +3916,7 @@ class ChatRoomScreen extends StatefulWidget {
   final String roomName;
   final String serverUrl;
   final bool isGroup;
+  final bool isSelf;
 
   const ChatRoomScreen({
     super.key,
@@ -3909,6 +3924,7 @@ class ChatRoomScreen extends StatefulWidget {
     required this.roomName,
     required this.serverUrl,
     this.isGroup = false,
+    this.isSelf = false,
   });
 
   @override
@@ -4167,7 +4183,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadRoomDetails() async {
-    if (widget.isGroup || widget.roomId == 'homeassistant_bot') return; // Client-side group and homeassistant_bot have no server room record
+    if (widget.isGroup || _isSelfRoom || widget.roomId == 'homeassistant_bot') return; // Client-side group, self room, and homeassistant_bot have no server room record
     try {
       final record = await _pb.collection('rooms').getOne(widget.roomId);
       if (mounted) setState(() { _roomRecord = record; });
@@ -4282,6 +4298,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       ),
     );
   }
+
+  bool get _isSelfRoom => 
+      widget.isSelf ||
+      (_localContact?.isSelf ?? false) ||
+      widget.roomId.startsWith('self_') ||
+      widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId) ||
+      widget.roomName.contains('(Du)') ||
+      widget.roomName.toLowerCase().contains('notizen');
 
   bool get _isHomeAssistantRoom => 
       widget.roomId == 'homeassistant_bot' || 
@@ -4521,6 +4545,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final curUsername = getSavedUsername(prefs);
     final effectiveSender = curUsername.isNotEmpty ? curUsername : myUsername;
 
+    if (_isSelfRoom) {
+      final nowStr = DateTime.now().toUtc().toIso8601String();
+      if (_editingMessage != null) {
+        final msgToUpdate = _editingMessage!;
+        setState(() {
+          _editingMessage = null;
+        });
+        await ChatDatabaseHelper.instance.updateMessageText(msgToUpdate.id, text);
+        _loadMessages();
+      } else {
+        final localMsg = LocalChatMessage(
+          id: 'self_${DateTime.now().millisecondsSinceEpoch}',
+          roomId: widget.roomId,
+          sender: effectiveSender,
+          type: isLink ? 'link' : 'text',
+          text: text,
+          created: nowStr,
+          updated: nowStr,
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+      }
+      return;
+    }
+
     if (_editingMessage != null) {
       final msgToUpdate = _editingMessage!;
       setState(() {
@@ -4579,7 +4630,34 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       setState(() => _isRecording = false);
 
       if (path == null) return;
-      
+
+      if (_isSelfRoom) {
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final localSavedFile = File('$mediaDir/self_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
+        await File(path).copy(localSavedFile.path);
+
+        final localMsg = LocalChatMessage(
+          id: 'self_${DateTime.now().millisecondsSinceEpoch}',
+          roomId: widget.roomId,
+          sender: myUsername.isNotEmpty ? myUsername : 'Du',
+          type: 'audio',
+          text: '',
+          fileLocalPath: localSavedFile.path,
+          created: DateTime.now().toUtc().toIso8601String(),
+          updated: DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+        if (mounted) {
+          setState(() {
+            _isUploading = false;
+          });
+        }
+        return;
+      }
+
       http.MultipartFile multipartFile;
       File? tempFile;
       
@@ -4839,6 +4917,37 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ? originalName
           : (isVideo ? 'video_${DateTime.now().millisecondsSinceEpoch}.$ext' : 'media_${DateTime.now().millisecondsSinceEpoch}.$ext');
 
+      final prefs = await SharedPreferences.getInstance();
+      final senderName = getSavedUsername(prefs);
+      final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
+
+      if (_isSelfRoom) {
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final localSavedFile = File('$mediaDir/self_media_${DateTime.now().millisecondsSinceEpoch}_$fileName');
+        await localSavedFile.writeAsBytes(bytes);
+
+        final localMsg = LocalChatMessage(
+          id: 'self_${DateTime.now().millisecondsSinceEpoch}',
+          roomId: widget.roomId,
+          sender: effectiveSender,
+          type: isVideo ? 'video' : 'image',
+          text: '',
+          fileLocalPath: localSavedFile.path,
+          created: DateTime.now().toUtc().toIso8601String(),
+          updated: DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+        if (mounted) {
+          setState(() {
+            _isUploading = false;
+          });
+        }
+        return;
+      }
+
       final mediaType = isVideo
           ? MediaType('video', (ext == 'mov' || ext == 'quicktime') ? 'quicktime' : 'mp4')
           : MediaType('image', (ext == 'png' || ext == 'webp' || ext == 'gif') ? ext : 'jpeg');
@@ -4873,10 +4982,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           contentType: mediaType,
         );
       }
-
-      final prefs = await SharedPreferences.getInstance();
-      final senderName = getSavedUsername(prefs);
-      final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
 
       if (mounted) {
         setState(() {
@@ -5982,15 +6087,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 else
                   CircleAvatar(
                     radius: 16,
-                    backgroundColor: (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                    backgroundColor: _isSelfRoom
                         ? const Color(0xFF6366F1).withValues(alpha: 0.25)
                         : Colors.blueAccent.withValues(alpha: 0.2),
                     child: Icon(
-                      (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                      _isSelfRoom
                           ? Icons.bookmark_rounded
                           : (widget.isGroup ? Icons.group_outlined : Icons.person_outline),
                       size: 18,
-                      color: (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                      color: _isSelfRoom
                           ? const Color(0xFF818cf8)
                           : Colors.blueAccent,
                     ),
@@ -6001,7 +6106,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
-                    if (_localContact?.isSelf == true || widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId))
+                    if (_isSelfRoom)
                       const Text('Notizen an mich', style: TextStyle(fontSize: 11, color: Colors.white38)),
                   ],
                 ),
@@ -6982,7 +7087,7 @@ void onStart(ServiceInstance service) async {
 
           // Don't notify for notes to self
           final selfRoomId = EncryptionHelper.deriveRoomId(currentBgContactId, currentBgContactId);
-          if (roomId == selfRoomId || roomId == currentBgContactId) {
+          if (roomId == selfRoomId || roomId == currentBgContactId || roomId.startsWith('self_') || roomId.contains('self')) {
             return;
           }
 
