@@ -20,6 +20,8 @@ import 'package:zxing_lib/common.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:record/record.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:video_compress/video_compress.dart';
 import 'http_factory/http_factory.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'dart:ui';
@@ -678,6 +680,7 @@ Future<void> syncCloudVault() async {
     final haAgentId = prefs.getString('ha_agent_id') ?? '';
     final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
     final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+    final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
 
     final accountData = {
       'version': 1,
@@ -685,6 +688,7 @@ Future<void> syncCloudVault() async {
       'username': usernameVal,
       'my_contact_id': contactIdVal,
       'server_url': serverUrlVal,
+      'my_avatar_base64': myAvatarBase64,
       'contacts_list': contactsJson,
       'active_chats': activeChats,
       'room_keys': roomKeys,
@@ -730,12 +734,13 @@ Future<List<Contact>> getContacts() async {
   if (savedMyId.isNotEmpty) {
     final selfName = savedMyName.isNotEmpty ? '$savedMyName (Du)' : 'Notizen (Du)';
     final selfIndex = list.indexWhere((c) => c.id == savedMyId || c.isSelf);
+    final myAvatar = prefs.getString('my_avatar_base64');
     final selfContact = Contact(
       id: savedMyId,
       name: selfName,
       serverUrl: currentServer,
       isGroup: false,
-      avatarBase64: selfIndex >= 0 ? list[selfIndex].avatarBase64 : null,
+      avatarBase64: myAvatar ?? (selfIndex >= 0 ? list[selfIndex].avatarBase64 : null),
       isSelf: true,
     );
 
@@ -792,11 +797,15 @@ ImageProvider? getAvatarProvider(Contact contact) {
   return null;
 }
 
-Future<String?> _pickAvatarAsBase64() async {
+Future<String?> _pickAvatarAsBase64({ImageSource source = ImageSource.gallery}) async {
   try {
+    if (!kIsWeb && Platform.isAndroid && source == ImageSource.camera) {
+      final status = await Permission.camera.request();
+      if (status.isDenied || status.isPermanentlyDenied) return null;
+    }
     final picker = ImagePicker();
     final XFile? image = await picker.pickImage(
-      source: ImageSource.gallery,
+      source: source,
       maxWidth: 256,
       maxHeight: 256,
       imageQuality: 70,
@@ -805,9 +814,183 @@ Future<String?> _pickAvatarAsBase64() async {
     final bytes = await image.readAsBytes();
     return base64Encode(bytes);
   } catch (e) {
-    debugPrint("Fehler beim Auswählen des Gruppenfotos: $e");
+    debugPrint("Fehler beim Auswählen des Profilfotos: $e");
     return null;
   }
+}
+
+Future<void> updateMyAvatar(String base64Image) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('my_avatar_base64', base64Image);
+
+  final contacts = await getContacts();
+  final nonGroupContacts = contacts.where((c) => !c.isGroup && !c.isSelf && c.id != 'homeassistant_bot' && c.id != myContactId).toList();
+  final groupContacts = contacts.where((c) => c.isGroup).toList();
+
+  final mySenderName = getSavedUsername(prefs);
+  final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Du');
+  final currentServer = prefs.getString('server_url') ?? serverUrl;
+
+  Uint8List rawAvatarBytes;
+  try {
+    rawAvatarBytes = base64Decode(base64Image);
+  } catch (_) {
+    rawAvatarBytes = Uint8List(0);
+  }
+
+  for (final contact in nonGroupContacts) {
+    final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+    final directKey = (await EncryptionHelper.getRoomKey(directRoomId)) ??
+                      EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+
+    final payload = {
+      'action': 'avatar_update',
+      'contact_id': myContactId,
+      'name': effectiveSender,
+    };
+    final jsonPayload = jsonEncode(payload);
+    final encrypted = directKey.isNotEmpty
+        ? EncryptionHelper.encryptText(jsonPayload, directKey)
+        : jsonPayload;
+
+    final targetPb = (contact.serverUrl.isNotEmpty && contact.serverUrl != currentServer)
+        ? PocketBase(contact.serverUrl)
+        : PocketBase(currentServer);
+
+    try {
+      final List<http.MultipartFile> files = [];
+      if (rawAvatarBytes.isNotEmpty) {
+        final encryptedBytes = directKey.isNotEmpty
+            ? EncryptionHelper.encryptBytes(rawAvatarBytes, directKey)
+            : rawAvatarBytes;
+        files.add(http.MultipartFile.fromBytes(
+          'file',
+          encryptedBytes,
+          filename: 'avatar.jpg',
+          contentType: MediaType('image', 'jpeg'),
+        ));
+      }
+
+      await targetPb.collection('messages').create(
+        body: {
+          'room': directRoomId,
+          'type': 'avatar_update',
+          'text': encrypted,
+          'sender': effectiveSender,
+        },
+        files: files,
+      );
+      debugPrint("avatar_update erfolgreich an ${contact.name} gesendet!");
+    } catch (e) {
+      debugPrint("Fehler beim Senden von avatar_update an ${contact.name}: $e");
+    }
+  }
+
+  for (final group in groupContacts) {
+    final groupKey = (await EncryptionHelper.getRoomKey(group.id)) ?? '';
+    final payload = {
+      'action': 'avatar_update',
+      'contact_id': myContactId,
+      'name': effectiveSender,
+    };
+    final jsonPayload = jsonEncode(payload);
+    final encrypted = groupKey.isNotEmpty
+        ? EncryptionHelper.encryptText(jsonPayload, groupKey)
+        : jsonPayload;
+
+    final targetPb = (group.serverUrl.isNotEmpty && group.serverUrl != currentServer)
+        ? PocketBase(group.serverUrl)
+        : PocketBase(currentServer);
+
+    try {
+      final List<http.MultipartFile> files = [];
+      if (rawAvatarBytes.isNotEmpty && groupKey.isNotEmpty) {
+        final encryptedBytes = EncryptionHelper.encryptBytes(rawAvatarBytes, groupKey);
+        files.add(http.MultipartFile.fromBytes(
+          'file',
+          encryptedBytes,
+          filename: 'avatar.jpg',
+          contentType: MediaType('image', 'jpeg'),
+        ));
+      }
+
+      await targetPb.collection('messages').create(
+        body: {
+          'room': group.id,
+          'type': 'avatar_update',
+          'text': encrypted,
+          'sender': effectiveSender,
+        },
+        files: files,
+      );
+      debugPrint("avatar_update erfolgreich an Gruppe ${group.name} gesendet!");
+    } catch (e) {
+      debugPrint("Fehler beim Senden von avatar_update an Gruppe ${group.name}: $e");
+    }
+  }
+
+  syncCloudVault();
+}
+
+Future<void> updateGroupAvatar(String groupId, String base64Image, PocketBase pb, String serverUrl) async {
+  final contacts = await getContacts();
+  final index = contacts.indexWhere((c) => c.id == groupId);
+  if (index >= 0) {
+    contacts[index] = Contact(
+      id: groupId,
+      name: contacts[index].name,
+      serverUrl: contacts[index].serverUrl,
+      isGroup: true,
+      avatarBase64: base64Image,
+      creatorId: contacts[index].creatorId,
+    );
+    await saveContacts(contacts);
+  }
+
+  final groupKey = (await EncryptionHelper.getRoomKey(groupId)) ?? '';
+  final payload = {
+    'action': 'group_avatar_update',
+    'group_id': groupId,
+  };
+  final jsonPayload = jsonEncode(payload);
+  final encrypted = groupKey.isNotEmpty
+      ? EncryptionHelper.encryptText(jsonPayload, groupKey)
+      : jsonPayload;
+
+  Uint8List rawAvatarBytes;
+  try {
+    rawAvatarBytes = base64Decode(base64Image);
+  } catch (_) {
+    rawAvatarBytes = Uint8List(0);
+  }
+
+  try {
+    final List<http.MultipartFile> files = [];
+    if (rawAvatarBytes.isNotEmpty && groupKey.isNotEmpty) {
+      final encryptedBytes = EncryptionHelper.encryptBytes(rawAvatarBytes, groupKey);
+      files.add(http.MultipartFile.fromBytes(
+        'file',
+        encryptedBytes,
+        filename: 'group_avatar.jpg',
+        contentType: MediaType('image', 'jpeg'),
+      ));
+    }
+
+    await pb.collection('messages').create(
+      body: {
+        'room': groupId,
+        'type': 'group_avatar_update',
+        'text': encrypted,
+        'sender': myUsername.isNotEmpty ? myUsername : 'Gruppenmitglied',
+      },
+      files: files,
+    );
+    debugPrint("group_avatar_update erfolgreich gesendet!");
+  } catch (e) {
+    debugPrint("Fehler beim Senden von group_avatar_update: $e");
+  }
+
+  syncCloudVault();
 }
 
 Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = false, String? avatarBase64, String creatorId = ''}) async {
@@ -820,7 +1003,7 @@ Future<bool> addContact(String id, String name, String sUrl, {bool isGroup = fal
   final index = contacts.indexWhere((c) => c.id == id);
   if (index >= 0) {
     final existing = contacts[index];
-    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup || existing.avatarBase64 != avatarBase64 || existing.creatorId != creatorId) {
+    if (existing.name != name || existing.serverUrl != sUrl || existing.isGroup != isGroup || (avatarBase64 != null && existing.avatarBase64 != avatarBase64) || existing.creatorId != creatorId) {
       contacts[index] = Contact(
         id: id,
         name: name,
@@ -867,7 +1050,7 @@ Future<void> markHandshakeProcessed(String messageId) async {
   }
 }
 
-Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String recordId, String senderName) async {
+Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String recordId, String senderName, {String? fileUrl, String? roomKey, String? roomId, String? photoBase64}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     final String existingTasksJson = prefs.getString('scheduled_tasks') ?? '[]';
@@ -881,6 +1064,11 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
     final timeStr = taskMap['time']?.toString() ?? '12:00';
     final due = (dateStr.isNotEmpty) ? (dateStr.contains(' ') ? dateStr : '$dateStr $timeStr:00') : DateTime.now().toIso8601String();
 
+    final effectivePhotoBase64 = photoBase64 ?? taskMap['photoBase64'];
+    final effectiveFileUrl = fileUrl ?? taskMap['fileUrl'];
+    final effectiveRoomKey = roomKey ?? taskMap['roomKey'];
+    final effectiveRoomId = roomId ?? taskMap['roomId'];
+
     final newTaskMap = {
       'id': 'task_$recordId',
       'title': title,
@@ -888,6 +1076,10 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
       'due': due,
       'creator': senderName,
       'assignedTo': taskMap['assignedTo'] ?? [senderName],
+      if (effectivePhotoBase64 != null) 'photoBase64': effectivePhotoBase64,
+      if (effectiveFileUrl != null && effectiveFileUrl.isNotEmpty) 'fileUrl': effectiveFileUrl,
+      if (effectiveRoomKey != null && effectiveRoomKey.isNotEmpty) 'roomKey': effectiveRoomKey,
+      if (effectiveRoomId != null && effectiveRoomId.isNotEmpty) 'roomId': effectiveRoomId,
     };
 
     bool exists = scheduledTasks.any((t) => t is Map && (t['id'] == newTaskMap['id'] || (t['title'] == title && t['due'] == due)));
@@ -2016,6 +2208,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     }
                   }
 
+                  if (data.containsKey('my_avatar_base64') && (data['my_avatar_base64'] as String).isNotEmpty) {
+                    await prefs.setString('my_avatar_base64', data['my_avatar_base64']);
+                  }
+
                   if (data.containsKey('ha_url')) await prefs.setString('ha_url', data['ha_url']);
                   if (data.containsKey('ha_token')) await prefs.setString('ha_token', data['ha_token']);
                   if (data.containsKey('ha_agent_id')) await prefs.setString('ha_agent_id', data['ha_agent_id']);
@@ -2189,7 +2385,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               await prefs.setStringList('active_chats', activeIds);
             }
 
-            if (mounted) {
+            final type = e.record!.getStringValue('type');
+            final isAvatarUpdate = (type == 'avatar_update' || type == 'group_avatar_update');
+
+            if (!isAvatarUpdate && mounted) {
               setState(() {
                 unreadCounts[canonicalRoomId] = (unreadCounts[canonicalRoomId] ?? 0) + 1;
                 if (incomingRoomId != canonicalRoomId) {
@@ -2198,7 +2397,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               });
             }
 
-            final type = e.record!.getStringValue('type');
             String content = 'Neue Nachricht';
 
             if (type == 'text' || type == 'link') {
@@ -2218,21 +2416,153 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
                 final taskMap = jsonDecode(decrypted);
                 taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
-                await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
+                final fileField = e.record!.getStringValue('file');
+                String taskFileUrl = '';
+                if (fileField.isNotEmpty) {
+                  taskFileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                }
+                await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender, fileUrl: taskFileUrl, roomKey: key, roomId: incomingRoomId);
               } catch (_) {}
               content = '📌 Aufgabe: $taskTitle';
-            } else if (type == 'image' || e.record!.getStringValue('file').isNotEmpty) {
-              final caption = e.record!.getStringValue('text').trim();
-              content = caption.isNotEmpty ? '📷 $caption' : '📷 Foto';
+            } else if (type == 'group_invite') {
+              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+              final encryptedText = e.record!.getStringValue('text');
+              String groupName = 'Gruppe';
+              try {
+                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+                final parsed = jsonDecode(decrypted);
+                if (parsed is Map<String, dynamic>) {
+                  final groupId = parsed['id']?.toString() ?? '';
+                  groupName = parsed['name']?.toString() ?? 'Gruppe';
+                  final groupKey = parsed['group_key']?.toString() ?? '';
+                  final homeServer = parsed['home_server']?.toString() ?? serverUrl;
+                  final groupPhoto = parsed['group_photo']?.toString();
+
+                  if (groupId.isNotEmpty && groupKey.isNotEmpty) {
+                    await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
+                    await EncryptionHelper.saveRoomKey(groupId, groupKey);
+
+                    final prefs = await SharedPreferences.getInstance();
+                    final activeIds = prefs.getStringList('active_chats') ?? [];
+                    if (!activeIds.contains(groupId)) {
+                      activeIds.add(groupId);
+                      await prefs.setStringList('active_chats', activeIds);
+                    }
+
+                    syncCloudVault();
+                    _loadContactsAndChats();
+                  }
+                }
+              } catch (err) {
+                debugPrint("Fehler beim Verarbeiten von group_invite: $err");
+              }
+              content = '👥 Du wurdest zur Gruppe "$groupName" hinzugefügt!';
+            } else if (type == 'avatar_update') {
+              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+              String? avatarBase64;
+              final fileField = e.record!.getStringValue('file');
+              if (fileField.isNotEmpty) {
+                try {
+                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                  final resp = await http.get(Uri.parse(fileUrl));
+                  if (resp.statusCode == 200) {
+                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, key);
+                    avatarBase64 = base64Encode(decryptedBytes);
+                  }
+                } catch (err) {
+                  debugPrint("Error downloading/decrypting avatar: $err");
+                }
+              }
+
+              final encryptedText = e.record!.getStringValue('text');
+              try {
+                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+                final parsed = jsonDecode(decrypted);
+                if (parsed is Map<String, dynamic>) {
+                  final contactId = parsed['contact_id']?.toString() ?? '';
+                  avatarBase64 ??= parsed['avatar_base64']?.toString();
+
+                  if (contactId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+                    final contacts = await getContacts();
+                    final cIdx = contacts.indexWhere((c) => c.id == contactId);
+                    if (cIdx >= 0) {
+                      contacts[cIdx] = Contact(
+                        id: contacts[cIdx].id,
+                        name: contacts[cIdx].name,
+                        serverUrl: contacts[cIdx].serverUrl,
+                        isGroup: contacts[cIdx].isGroup,
+                        avatarBase64: avatarBase64,
+                        creatorId: contacts[cIdx].creatorId,
+                      );
+                      await saveContacts(contacts);
+                      _loadContactsAndChats();
+                      globalRoomStream.add(e.record!);
+                    }
+                  }
+                }
+              } catch (err) {
+                debugPrint("Fehler beim Verarbeiten von avatar_update: $err");
+              }
+              content = '👤 Profilbild wurde aktualisiert.';
+            } else if (type == 'group_avatar_update') {
+              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+              String? avatarBase64;
+              final fileField = e.record!.getStringValue('file');
+              if (fileField.isNotEmpty) {
+                try {
+                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                  final resp = await http.get(Uri.parse(fileUrl));
+                  if (resp.statusCode == 200) {
+                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, key);
+                    avatarBase64 = base64Encode(decryptedBytes);
+                  }
+                } catch (err) {
+                  debugPrint("Error downloading/decrypting group avatar: $err");
+                }
+              }
+
+              final encryptedText = e.record!.getStringValue('text');
+              try {
+                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+                final parsed = jsonDecode(decrypted);
+                if (parsed is Map<String, dynamic>) {
+                  final groupId = parsed['group_id']?.toString() ?? incomingRoomId;
+                  avatarBase64 ??= parsed['group_photo']?.toString();
+
+                  if (groupId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+                    final contacts = await getContacts();
+                    final cIdx = contacts.indexWhere((c) => c.id == groupId);
+                    if (cIdx >= 0) {
+                      contacts[cIdx] = Contact(
+                        id: contacts[cIdx].id,
+                        name: contacts[cIdx].name,
+                        serverUrl: contacts[cIdx].serverUrl,
+                        isGroup: true,
+                        avatarBase64: avatarBase64,
+                        creatorId: contacts[cIdx].creatorId,
+                      );
+                      await saveContacts(contacts);
+                      _loadContactsAndChats();
+                      globalRoomStream.add(e.record!);
+                    }
+                  }
+                }
+              } catch (err) {
+                debugPrint("Fehler beim Verarbeiten von group_avatar_update: $err");
+              }
+              content = '👥 Gruppenbild wurde aktualisiert.';
             } else if (type == 'video') {
               content = '🎥 Video';
             } else if (type == 'audio') {
               content = '🎤 Sprachnachricht';
+            } else if (type == 'image' || e.record!.getStringValue('file').isNotEmpty) {
+              final caption = e.record!.getStringValue('text').trim();
+              content = caption.isNotEmpty ? '📷 $caption' : '📷 Foto';
             }
 
             // Notification
             final isAndroid = !kIsWeb && Platform.isAndroid;
-            if (isAndroid) {
+            if (isAndroid && !isAvatarUpdate) {
               final displayTitle = matchedContact != null
                   ? (matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name)
                   : (sender.isNotEmpty ? sender : 'Neue Nachricht');
@@ -2289,6 +2619,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Center(
+                child: FutureBuilder<List<Contact>>(
+                  future: getContacts(),
+                  builder: (context, snapshot) {
+                    final selfContact = snapshot.data?.firstWhere((c) => c.isSelf, orElse: () => Contact(id: myContactId, name: myUsername, serverUrl: serverUrl, isSelf: true));
+                    final avatarProvider = selfContact != null ? getAvatarProvider(selfContact) : null;
+
+                    return Column(
+                      children: [
+                        Stack(
+                          alignment: Alignment.bottomRight,
+                          children: [
+                            CircleAvatar(
+                              radius: 40,
+                              backgroundColor: const Color(0xFF6366F1).withValues(alpha: 0.25),
+                              backgroundImage: avatarProvider,
+                              child: avatarProvider == null
+                                  ? const Icon(Icons.person, size: 44, color: Color(0xFF818cf8))
+                                  : null,
+                            ),
+                            CircleAvatar(
+                              radius: 14,
+                              backgroundColor: Colors.blueAccent,
+                              child: IconButton(
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(Icons.camera_alt, size: 14, color: Colors.white),
+                                onPressed: () async {
+                                  final base64 = await _pickAvatarAsBase64();
+                                  if (base64 != null) {
+                                    await updateMyAvatar(base64);
+                                    if (context.mounted) {
+                                      Navigator.pop(context);
+                                      _loadContactsAndChats();
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text('Profilbild aktualisiert und an Kontakte synchronisiert!')),
+                                      );
+                                    }
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          icon: const Icon(Icons.photo_library, size: 16),
+                          label: const Text('Profilbild ändern', style: TextStyle(fontSize: 13)),
+                          onPressed: () async {
+                            final base64 = await _pickAvatarAsBase64();
+                            if (base64 != null) {
+                              await updateMyAvatar(base64);
+                              if (context.mounted) {
+                                Navigator.pop(context);
+                                _loadContactsAndChats();
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Profilbild aktualisiert und an Kontakte synchronisiert!')),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
               const Text('PocketBase Server', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 8),
               TextField(
@@ -2925,56 +3322,179 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _showCreateGroupDialog() {
+  void _showCreateGroupDialog() async {
     final TextEditingController nameController = TextEditingController();
-    
+    final candidateContacts = _contacts.where((c) => !c.isGroup && !c.isSelf && c.id != 'homeassistant_bot' && c.id != myContactId).toList();
+    final Set<String> selectedContactIds = {};
+
     showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Gruppe erstellen'),
-        content: TextField(
-          controller: nameController,
-          decoration: const InputDecoration(
-            labelText: 'Gruppenname',
-            border: OutlineInputBorder(),
-          ),
-          autofocus: true,
-          maxLength: 30,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Abbrechen'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final groupName = nameController.text.trim();
-              if (groupName.isEmpty) return;
-              
-              final random = Random.secure();
-              const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-              final groupId = 'g_' + List.generate(13, (index) => chars[random.nextInt(chars.length)]).join();
-              
-              final groupKey = EncryptionHelper.generateRandomKey();
-              await EncryptionHelper.saveRoomKey(groupId, groupKey);
-              await addContact(groupId, groupName, serverUrl, isGroup: true, creatorId: myContactId);
-              
-              final prefs = await SharedPreferences.getInstance();
-              final activeIds = prefs.getStringList('active_chats') ?? [];
-              if (!activeIds.contains(groupId)) {
-                activeIds.add(groupId);
-                await prefs.setStringList('active_chats', activeIds);
-              }
-              syncCloudVault();
-              
-              Navigator.pop(dialogContext);
-              
-              _loadContactsAndChats();
-              _openRoom(groupId, groupName, serverUrl);
-            },
-            child: const Text('Erstellen'),
-          ),
-        ],
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final allSelected = candidateContacts.isNotEmpty && selectedContactIds.length == candidateContacts.length;
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E1E2E),
+            title: const Row(
+              children: [
+                Icon(Icons.group_add, color: Colors.blueAccent),
+                SizedBox(width: 8),
+                Text('Gruppe erstellen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: SizedBox(
+              width: MediaQuery.of(context).size.width * 0.88,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Gruppenname *',
+                        border: OutlineInputBorder(),
+                      ),
+                      autofocus: true,
+                      maxLength: 30,
+                    ),
+                    if (candidateContacts.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Mitglieder hinzufügen (${selectedContactIds.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
+                          TextButton(
+                            onPressed: () {
+                              setDialogState(() {
+                                if (allSelected) {
+                                  selectedContactIds.clear();
+                                } else {
+                                  selectedContactIds.addAll(candidateContacts.map((c) => c.id));
+                                }
+                              });
+                            },
+                            child: Text(allSelected ? 'Keine' : 'Alle auswählen', style: const TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 1),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 200),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: candidateContacts.map((contact) {
+                              final isSelected = selectedContactIds.contains(contact.id);
+                              final color = getDistinctPersonColor(contact.name);
+                              return CheckboxListTile(
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                                value: isSelected,
+                                activeColor: Colors.blueAccent,
+                                secondary: CircleAvatar(
+                                  radius: 14,
+                                  backgroundColor: color.withValues(alpha: 0.2),
+                                  child: Text(
+                                    contact.name.isNotEmpty ? contact.name[0].toUpperCase() : '?',
+                                    style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12),
+                                  ),
+                                ),
+                                title: Text(contact.name, style: const TextStyle(fontSize: 14)),
+                                onChanged: (bool? value) {
+                                  setDialogState(() {
+                                    if (value == true) {
+                                      selectedContactIds.add(contact.id);
+                                    } else {
+                                      selectedContactIds.remove(contact.id);
+                                    }
+                                  });
+                                },
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Abbrechen'),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  final groupName = nameController.text.trim();
+                  if (groupName.isEmpty) return;
+
+                  final random = Random.secure();
+                  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+                  final groupId = 'g_' + List.generate(13, (index) => chars[random.nextInt(chars.length)]).join();
+
+                  final groupKey = EncryptionHelper.generateRandomKey();
+                  await EncryptionHelper.saveRoomKey(groupId, groupKey);
+                  await addContact(groupId, groupName, serverUrl, isGroup: true, creatorId: myContactId);
+
+                  final prefs = await SharedPreferences.getInstance();
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  if (!activeIds.contains(groupId)) {
+                    activeIds.add(groupId);
+                    await prefs.setStringList('active_chats', activeIds);
+                  }
+                  syncCloudVault();
+
+                  // Invite selected contacts
+                  final selectedContacts = candidateContacts.where((c) => selectedContactIds.contains(c.id)).toList();
+                  final mySenderName = getSavedUsername(prefs);
+                  final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Gruppen-Ersteller');
+
+                  for (final contact in selectedContacts) {
+                    final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+                    final directKey = (await EncryptionHelper.getRoomKey(directRoomId)) ?? 
+                                      EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+
+                    final invitePayload = {
+                      'action': 'adlos_group',
+                      'id': groupId,
+                      'name': groupName,
+                      'group_key': groupKey,
+                      'home_server': serverUrl,
+                      'invited_by': effectiveSender,
+                    };
+
+                    final jsonPayload = jsonEncode(invitePayload);
+                    final encryptedInvite = directKey.isNotEmpty
+                        ? EncryptionHelper.encryptText(jsonPayload, directKey)
+                        : jsonPayload;
+
+                    final targetPb = (contact.serverUrl.isNotEmpty && contact.serverUrl != serverUrl)
+                        ? PocketBase(contact.serverUrl)
+                        : pb;
+
+                    try {
+                      await targetPb.collection('messages').create(body: {
+                        'room': directRoomId,
+                        'type': 'group_invite',
+                        'text': encryptedInvite,
+                        'sender': effectiveSender,
+                      });
+                    } catch (e) {
+                      debugPrint("Fehler beim Senden der Gruppeneinladung an ${contact.name}: $e");
+                    }
+                  }
+
+                  Navigator.pop(dialogContext);
+
+                  _loadContactsAndChats();
+                  _openRoom(groupId, groupName, serverUrl);
+                },
+                child: const Text('Erstellen'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -3593,6 +4113,33 @@ class ChatRoomScreen extends StatefulWidget {
   State<ChatRoomScreen> createState() => _ChatRoomScreenState();
 }
 
+class MultipartRequestWithProgress extends http.MultipartRequest {
+  final void Function(int bytes, int totalBytes) onProgress;
+
+  MultipartRequestWithProgress(
+    super.method,
+    super.url, {
+    required this.onProgress,
+  });
+
+  @override
+  http.ByteStream finalize() {
+    final byteStream = super.finalize();
+    final total = contentLength;
+    int bytes = 0;
+
+    final transformer = StreamTransformer<List<int>, List<int>>.fromHandlers(
+      handleData: (data, sink) {
+        bytes += data.length;
+        onProgress(bytes, total);
+        sink.add(data);
+      },
+    );
+
+    return http.ByteStream(byteStream.transform(transformer));
+  }
+}
+
 class _ChatRoomScreenState extends State<ChatRoomScreen> {
   PocketBase get _pb => PocketBaseManager.getClient(widget.serverUrl);
 
@@ -3606,6 +4153,38 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   RecordModel? _editingMessage;
   bool _isUnlocked = true;
   final _pinInputController = TextEditingController();
+
+  bool _isUploading = false;
+  double _uploadProgress = 0.0;
+  String _uploadStatusText = '';
+
+  Future<RecordModel> _uploadMessageRecord({
+    required String serverUrl,
+    required Map<String, String> fields,
+    required http.MultipartFile file,
+    required void Function(double progress, int sentBytes, int totalBytes) onProgress,
+  }) async {
+    final uri = Uri.parse('${serverUrl.trim()}/api/collections/messages/records');
+    final request = MultipartRequestWithProgress('POST', uri, onProgress: (sent, total) {
+      if (total > 0) {
+        final p = sent / total;
+        onProgress(p.clamp(0.0, 1.0), sent, total);
+      }
+    });
+
+    request.fields.addAll(fields);
+    request.files.add(file);
+
+    final streamedResponse = await request.send();
+    final response = await http.Response.fromStream(streamedResponse);
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final Map<String, dynamic> data = jsonDecode(utf8.decode(response.bodyBytes));
+      return RecordModel.fromJson(data);
+    } else {
+      throw Exception('Upload fehlgeschlagen (HTTP ${response.statusCode}): ${response.body}');
+    }
+  }
 
   Contact? _localContact;
   StreamSubscription? _haStreamSubscription;
@@ -3746,10 +4325,22 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadLocalContact() async {
-    final contact = await getContactById(widget.roomId);
+    final contacts = await getContacts();
+    Contact? matched;
+    for (final c in contacts) {
+      if (c.id == widget.roomId || EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId) {
+        matched = c;
+        break;
+      }
+    }
+    if (matched == null && contacts.isNotEmpty) {
+      try {
+        matched = contacts.firstWhere((c) => c.name.toLowerCase() == widget.roomName.toLowerCase());
+      } catch (_) {}
+    }
     if (mounted) {
       setState(() {
-        _localContact = contact;
+        _localContact = matched;
       });
     }
   }
@@ -3803,10 +4394,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) setState(() {});
     });
 
-    _messageSubscription = globalMessageStream.stream.listen((record) {
+    _messageSubscription = globalMessageStream.stream.listen((record) async {
       final r = record.getStringValue('room');
       final matchesRoom = (r == widget.roomId) || (_isHomeAssistantRoom && (r == 'homeassistant_bot' || r == '0z9upx664o2e94e' || record.getStringValue('sender') == 'Home Assistant'));
       if (matchesRoom) {
+        final type = record.getStringValue('type');
+        if (type == 'avatar_update' || type == 'group_avatar_update') {
+          await _processAvatarMessage(record);
+          _loadLocalContact();
+          return;
+        }
         if (mounted) {
           setState(() {
             final index = messages.indexWhere((m) => m.id == record.id);
@@ -3959,6 +4556,81 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     return result;
   }
 
+  Future<void> _processAvatarMessage(RecordModel record) async {
+    final type = record.getStringValue('type');
+    final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+    String? avatarBase64;
+    final fileField = record.getStringValue('file');
+    if (fileField.isNotEmpty) {
+      try {
+        final fileUrl = _pb.files.getUrl(record, fileField).toString();
+        final resp = await http.get(Uri.parse(fileUrl));
+        if (resp.statusCode == 200) {
+          final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, key);
+          avatarBase64 = base64Encode(decryptedBytes);
+        }
+      } catch (err) {
+        debugPrint("Error downloading/decrypting avatar in ChatRoomScreen: $err");
+      }
+    }
+
+    if (type == 'avatar_update') {
+      final encryptedText = record.getStringValue('text');
+      try {
+        final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: widget.roomId);
+        final parsed = jsonDecode(decrypted);
+        if (parsed is Map<String, dynamic>) {
+          final contactId = parsed['contact_id']?.toString() ?? '';
+          avatarBase64 ??= parsed['avatar_base64']?.toString();
+
+          if (contactId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+            final contacts = await getContacts();
+            final cIdx = contacts.indexWhere((c) => c.id == contactId || EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId);
+            if (cIdx >= 0 && contacts[cIdx].avatarBase64 != avatarBase64) {
+              contacts[cIdx] = Contact(
+                id: contacts[cIdx].id,
+                name: contacts[cIdx].name,
+                serverUrl: contacts[cIdx].serverUrl,
+                isGroup: contacts[cIdx].isGroup,
+                avatarBase64: avatarBase64,
+                creatorId: contacts[cIdx].creatorId,
+              );
+              await saveContacts(contacts);
+              _loadLocalContact();
+            }
+          }
+        }
+      } catch (_) {}
+    } else if (type == 'group_avatar_update') {
+      final encryptedText = record.getStringValue('text');
+      try {
+        final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: widget.roomId);
+        final parsed = jsonDecode(decrypted);
+        if (parsed is Map<String, dynamic>) {
+          final groupId = parsed['group_id']?.toString() ?? widget.roomId;
+          avatarBase64 ??= parsed['group_photo']?.toString();
+
+          if (groupId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+            final contacts = await getContacts();
+            final cIdx = contacts.indexWhere((c) => c.id == groupId);
+            if (cIdx >= 0 && contacts[cIdx].avatarBase64 != avatarBase64) {
+              contacts[cIdx] = Contact(
+                id: contacts[cIdx].id,
+                name: contacts[cIdx].name,
+                serverUrl: contacts[cIdx].serverUrl,
+                isGroup: true,
+                avatarBase64: avatarBase64,
+                creatorId: contacts[cIdx].creatorId,
+              );
+              await saveContacts(contacts);
+              _loadLocalContact();
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
   void _loadMessages() async {
     if (_isHomeAssistantRoom) {
       final prefs = await SharedPreferences.getInstance();
@@ -4004,19 +4676,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       return;
     }
 
-    if (_roomKey == null) {
-      _roomKey = await EncryptionHelper.getRoomKey(widget.roomId);
+    final key = await EncryptionHelper.getRoomKey(widget.roomId);
+    if (key.isNotEmpty) {
+      _roomKey = key;
     }
     try {
       final result = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
+      
+      for (final item in result.items) {
+        final type = item.getStringValue('type');
+        if (type == 'avatar_update' || type == 'group_avatar_update') {
+          _processAvatarMessage(item);
+        }
+      }
+
+      final filteredMessages = result.items.where((m) {
+        final type = m.getStringValue('type');
+        return type != 'avatar_update' && type != 'group_avatar_update';
+      }).toList();
+
       if (mounted) {
-        setState(() { messages = result.items; });
+        setState(() { messages = filteredMessages; });
       }
       
       // Speichere den exakten Zeitstempel der neuesten Nachricht auf dem Server als gelesen
-      if (result.items.isNotEmpty) {
+      if (filteredMessages.isNotEmpty) {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('last_read_${widget.roomId}', result.items.first.created);
+        await prefs.setString('last_read_${widget.roomId}', filteredMessages.first.created);
       }
     } catch (e) {
       debugPrint("Fehler beim Laden: $e");
@@ -4041,17 +4727,26 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (!await localFile.exists()) {
         final response = await http.get(Uri.parse(url));
         if (response.statusCode == 200) {
-          final decrypted = EncryptionHelper.decryptBytes(response.bodyBytes, _roomKey!);
+          final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+          final decrypted = (key.isNotEmpty)
+              ? EncryptionHelper.decryptBytes(response.bodyBytes, key)
+              : response.bodyBytes;
           await localFile.writeAsBytes(decrypted);
         } else {
           throw Exception('Download fehlgeschlagen (Status: ${response.statusCode})');
         }
       }
 
-      await launchUrl(
-        Uri.file(localFile.path),
-        mode: LaunchMode.externalApplication,
-      );
+      final result = await OpenFilex.open(localFile.path);
+      if (result.type != ResultType.done) {
+        debugPrint("OpenFilex result: ${result.message}");
+        try {
+          await launchUrl(
+            Uri.file(localFile.path),
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (_) {}
+      }
     } catch (e) {
       debugPrint("Fehler beim Abspielen des Videos: $e");
       if (mounted) {
@@ -4293,6 +4988,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       http.MultipartFile multipartFile;
       File? tempFile;
       
+      if (mounted) {
+        setState(() {
+          _isUploading = true;
+          _uploadProgress = 0.2;
+          _uploadStatusText = 'Sprachnachricht wird verschlüsselt...';
+        });
+      }
+
       if (_roomKey != null) {
         try {
           final bytes = await File(path).readAsBytes();
@@ -4322,20 +5025,49 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       }
       
       try {
-        final newRecord = await _pb.collection('messages').create(
-          body: {
+        final newRecord = await _uploadMessageRecord(
+          serverUrl: widget.serverUrl,
+          fields: {
             'room': widget.roomId,
             'type': 'audio',
             'sender': myUsername,
           },
-          files: [multipartFile],
+          file: multipartFile,
+          onProgress: (prog, sent, total) {
+            if (mounted) {
+              setState(() {
+                _uploadProgress = 0.2 + (prog * 0.75);
+                final percent = (prog * 100).toInt();
+                _uploadStatusText = 'Sprachnachricht wird übertragen... $percent%';
+              });
+            }
+          },
         );
+
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 1.0;
+            _uploadStatusText = 'Sprachnachricht gesendet!';
+          });
+        }
+
         globalMessageStream.add(newRecord);
         try {
           await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
         } catch (_) {}
+
+        await Future.delayed(const Duration(milliseconds: 600));
+        if (mounted) {
+          setState(() { _isUploading = false; });
+        }
       } catch (e) {
         debugPrint("Fehler beim Senden der Sprachnachricht: $e");
+        if (mounted) {
+          setState(() { _isUploading = false; });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Fehler beim Senden der Sprachnachricht: $e')),
+          );
+        }
       } finally {
         if (tempFile != null) {
           try {
@@ -4354,22 +5086,26 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
-
-
   void _pickAndSendMedia(ImageSource source, bool isVideo) async {
     try {
       debugPrint("DEBUG_MEDIA: _pickAndSendMedia gestartet (source=$source, isVideo=$isVideo)");
       if (!kIsWeb && Platform.isAndroid) {
         if (source == ImageSource.camera) {
           try {
-            var status = await Permission.camera.request();
-            if (status.isDenied || status.isPermanentlyDenied) {
+            var camStatus = await Permission.camera.request();
+            if (camStatus.isDenied || camStatus.isPermanentlyDenied) {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
                 );
               }
               return;
+            }
+            if (isVideo) {
+              var micStatus = await Permission.microphone.request();
+              if (micStatus.isDenied || micStatus.isPermanentlyDenied) {
+                debugPrint("DEBUG_MEDIA: Microphone permission not granted");
+              }
             }
           } catch (e) {
             debugPrint("DEBUG_MEDIA: Permission camera check warning: $e");
@@ -4379,19 +5115,82 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       final ImagePicker picker = ImagePicker();
       final XFile? file = isVideo
-          ? await picker.pickVideo(source: source)
-          : await picker.pickImage(source: source, imageQuality: 80);
+          ? await picker.pickVideo(source: source, maxDuration: const Duration(minutes: 5))
+          : await picker.pickImage(source: source, imageQuality: 70, maxWidth: 1920, maxHeight: 1920);
 
       if (file == null) {
         debugPrint("DEBUG_MEDIA: Keine Datei ausgewählt (abgebrochen)");
         return;
       }
 
+      if (mounted) {
+        setState(() {
+          _isUploading = true;
+          _uploadProgress = 0.05;
+          _uploadStatusText = isVideo ? 'Video wird vorbereitet...' : 'Bild wird vorbereitet...';
+        });
+      }
+
       debugPrint("DEBUG_MEDIA: Datei ausgewählt: path=${file.path}, name=${file.name}");
       Uint8List bytes = await file.readAsBytes();
       debugPrint("DEBUG_MEDIA: Gelesen ${bytes.length} Bytes");
       
-      if (!isVideo && bytes.length > 4 * 1024 * 1024) {
+      if (isVideo) {
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 0.15;
+            _uploadStatusText = 'Video wird komprimiert...';
+          });
+        }
+        try {
+          final MediaInfo? info = await VideoCompress.compressVideo(
+            file.path,
+            quality: VideoQuality.MediumQuality,
+            deleteOrigin: false,
+            includeAudio: true,
+          );
+          if (info != null && info.file != null) {
+            bytes = await info.file!.readAsBytes();
+            debugPrint("DEBUG_MEDIA: Video komprimiert auf ${bytes.length} Bytes");
+          }
+        } catch (e) {
+          debugPrint("DEBUG_MEDIA: Video compression warning: $e");
+        }
+
+        if (bytes.length > 5 * 1024 * 1024) {
+          try {
+            final MediaInfo? lowInfo = await VideoCompress.compressVideo(
+              file.path,
+              quality: VideoQuality.LowQuality,
+              deleteOrigin: false,
+              includeAudio: true,
+            );
+            if (lowInfo != null && lowInfo.file != null) {
+              bytes = await lowInfo.file!.readAsBytes();
+              debugPrint("DEBUG_MEDIA: Video (LowQuality) komprimiert auf ${bytes.length} Bytes");
+            }
+          } catch (_) {}
+        }
+
+        if (bytes.length > 5 * 1024 * 1024) {
+          if (mounted) {
+            setState(() { _isUploading = false; });
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Video ist zu groß (> 5 MB). Bitte ein kürzeres Video wählen.'),
+                backgroundColor: Colors.redAccent,
+              ),
+            );
+          }
+          return;
+        }
+      } else if (bytes.length > 4 * 1024 * 1024) {
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 0.15;
+            _uploadStatusText = 'Bild wird optimiert...';
+          });
+        }
         try {
           final decoded = img.decodeImage(bytes);
           if (decoded != null) {
@@ -4407,16 +5206,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         }
       }
 
-      final fileName = file.name.isNotEmpty ? file.name : 'media_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final extension = fileName.split('.').last.toLowerCase();
+      if (mounted) {
+        setState(() {
+          _uploadProgress = 0.3;
+          _uploadStatusText = 'Wird verschlüsselt...';
+        });
+      }
+
+      String originalName = file.name.trim();
+      String ext = '';
+      if (originalName.contains('.')) {
+        ext = originalName.split('.').last.toLowerCase();
+      }
+      if (ext.isEmpty) {
+        ext = isVideo ? 'mp4' : 'jpg';
+      }
+      final fileName = (originalName.isNotEmpty && originalName.contains('.'))
+          ? originalName
+          : (isVideo ? 'video_${DateTime.now().millisecondsSinceEpoch}.$ext' : 'media_${DateTime.now().millisecondsSinceEpoch}.$ext');
+
       final mediaType = isVideo
-          ? MediaType('video', extension == 'mp4' ? 'mp4' : 'quicktime')
-          : MediaType('image', (extension == 'png' || extension == 'webp' || extension == 'gif') ? extension : 'jpeg');
+          ? MediaType('video', (ext == 'mov' || ext == 'quicktime') ? 'quicktime' : 'mp4')
+          : MediaType('image', (ext == 'png' || ext == 'webp' || ext == 'gif') ? ext : 'jpeg');
 
       http.MultipartFile multipartFile;
 
       final keyToUse = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
-      if (keyToUse != null && keyToUse.isNotEmpty) {
+      if (keyToUse.isNotEmpty) {
         try {
           final encryptedBytes = EncryptionHelper.encryptBytes(bytes, keyToUse);
           debugPrint("DEBUG_MEDIA: Bytes verschlüsselt (${encryptedBytes.length} Bytes)");
@@ -4448,16 +5264,43 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       final senderName = getSavedUsername(prefs);
       final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
 
+      if (mounted) {
+        setState(() {
+          _uploadProgress = 0.35;
+          _uploadStatusText = 'Wird hochgeladen... 0%';
+        });
+      }
+
       debugPrint("DEBUG_MEDIA: Sende an PocketBase: room=${widget.roomId}, sender=$effectiveSender, type=${isVideo ? 'video' : 'image'}");
       try {
-        final newRecord = await _pb.collection('messages').create(
-          body: {
+        final newRecord = await _uploadMessageRecord(
+          serverUrl: widget.serverUrl,
+          fields: {
             'room': widget.roomId,
             'type': isVideo ? 'video' : 'image',
             'sender': effectiveSender,
           },
-          files: [multipartFile],
+          file: multipartFile,
+          onProgress: (prog, sent, total) {
+            if (mounted) {
+              setState(() {
+                _uploadProgress = 0.35 + (prog * 0.60);
+                final percent = (prog * 100).toInt();
+                final sentStr = (sent / (1024 * 1024)).toStringAsFixed(1);
+                final totalStr = (total / (1024 * 1024)).toStringAsFixed(1);
+                _uploadStatusText = 'Wird hochgeladen... $percent% ($sentStr / $totalStr MB)';
+              });
+            }
+          },
         );
+
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 1.0;
+            _uploadStatusText = 'Erfolgreich hochgeladen!';
+          });
+        }
+
         debugPrint("DEBUG_MEDIA: Medium erfolgreich erstellt: id=${newRecord.id}");
         globalMessageStream.add(newRecord);
         try {
@@ -4466,9 +5309,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         } catch (e) {
           debugPrint("DEBUG_MEDIA: Broadcast touch warning: $e");
         }
+
+        await Future.delayed(const Duration(milliseconds: 700));
+        if (mounted) {
+          setState(() { _isUploading = false; });
+        }
       } catch (e) {
         debugPrint("DEBUG_MEDIA: Fehler beim Senden von Medium an PocketBase: $e");
         if (mounted) {
+          setState(() { _isUploading = false; });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Fehler beim Senden: $e')),
           );
@@ -4477,6 +5326,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     } catch (e, stack) {
       debugPrint("DEBUG_MEDIA: Allgemeiner Fehler beim Auswählen/Senden von Medium: $e\n$stack");
       if (mounted) {
+        setState(() { _isUploading = false; });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Fehler bei Medienauswahl: $e')),
         );
@@ -4791,6 +5641,202 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  void _showAddContactsToGroupDialog(String groupKey) async {
+    final allContacts = await getContacts();
+    final candidateContacts = allContacts.where((c) => !c.isGroup && !c.isSelf && c.id != 'homeassistant_bot' && c.id != myContactId).toList();
+
+    if (!mounted) return;
+
+    if (candidateContacts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Keine Kontakte zum Hinzufügen vorhanden.')),
+      );
+      return;
+    }
+
+    final Set<String> selectedContactIds = {};
+    bool isAdding = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final allSelected = selectedContactIds.length == candidateContacts.length;
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E1E2E),
+            title: const Row(
+              children: [
+                Icon(Icons.group_add, color: Colors.blueAccent),
+                SizedBox(width: 8),
+                Text('Kontakte hinzufügen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: SizedBox(
+              width: MediaQuery.of(context).size.width * 0.88,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Kontakte (${selectedContactIds.length}/${candidateContacts.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
+                      TextButton(
+                        onPressed: isAdding ? null : () {
+                          setDialogState(() {
+                            if (allSelected) {
+                              selectedContactIds.clear();
+                            } else {
+                              selectedContactIds.addAll(candidateContacts.map((c) => c.id));
+                            }
+                          });
+                        },
+                        child: Text(allSelected ? 'Keine' : 'Alle auswählen', style: const TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: candidateContacts.map((contact) {
+                          final isSelected = selectedContactIds.contains(contact.id);
+                          final color = getDistinctPersonColor(contact.name);
+                          return CheckboxListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                            value: isSelected,
+                            activeColor: Colors.blueAccent,
+                            secondary: CircleAvatar(
+                              radius: 16,
+                              backgroundColor: color.withValues(alpha: 0.2),
+                              child: Text(
+                                contact.name.isNotEmpty ? contact.name[0].toUpperCase() : '?',
+                                style: TextStyle(color: color, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            title: Text(contact.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                            subtitle: Text('ID: ${contact.id.length > 8 ? "${contact.id.substring(0, 8)}..." : contact.id}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                            onChanged: isAdding ? null : (bool? value) {
+                              setDialogState(() {
+                                if (value == true) {
+                                  selectedContactIds.add(contact.id);
+                                } else {
+                                  selectedContactIds.remove(contact.id);
+                                }
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isAdding ? null : () => Navigator.pop(dialogContext),
+                child: const Text('Abbrechen'),
+              ),
+              FilledButton.icon(
+                icon: isAdding
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.add, size: 18),
+                label: Text('Hinzufügen (${selectedContactIds.length})'),
+                onPressed: (selectedContactIds.isEmpty || isAdding)
+                    ? null
+                    : () async {
+                        setDialogState(() => isAdding = true);
+                        try {
+                          final selectedContacts = candidateContacts.where((c) => selectedContactIds.contains(c.id)).toList();
+                          final effectiveGroupKey = groupKey.isNotEmpty
+                              ? groupKey
+                              : ((await EncryptionHelper.getRoomKey(widget.roomId)) ?? '');
+
+                          final prefs = await SharedPreferences.getInstance();
+                          final mySenderName = getSavedUsername(prefs);
+                          final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Gruppenmitglied');
+
+                          for (final contact in selectedContacts) {
+                            final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+                            final directKey = (await EncryptionHelper.getRoomKey(directRoomId)) ?? 
+                                              EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+
+                            final invitePayload = {
+                              'action': 'adlos_group',
+                              'id': widget.roomId,
+                              'name': widget.roomName,
+                              'group_key': effectiveGroupKey,
+                              'home_server': widget.serverUrl,
+                              'invited_by': effectiveSender,
+                            };
+
+                            final jsonPayload = jsonEncode(invitePayload);
+                            final encryptedInvite = directKey.isNotEmpty
+                                ? EncryptionHelper.encryptText(jsonPayload, directKey)
+                                : jsonPayload;
+
+                            final targetPb = (contact.serverUrl.isNotEmpty && contact.serverUrl != widget.serverUrl)
+                                ? PocketBase(contact.serverUrl)
+                                : _pb;
+
+                            try {
+                              await targetPb.collection('messages').create(body: {
+                                'room': directRoomId,
+                                'type': 'group_invite',
+                                'text': encryptedInvite,
+                                'sender': effectiveSender,
+                              });
+                            } catch (e) {
+                              debugPrint("Fehler beim Senden der Gruppeneinladung an ${contact.name}: $e");
+                            }
+
+                            // Post notice to the group
+                            try {
+                              final noticeText = '${contact.name} wurde zur Gruppe hinzugefügt.';
+                              final encryptedNotice = effectiveGroupKey.isNotEmpty
+                                  ? EncryptionHelper.encryptText(noticeText, effectiveGroupKey)
+                                  : noticeText;
+
+                              await _pb.collection('messages').create(body: {
+                                'room': widget.roomId,
+                                'type': 'text',
+                                'text': encryptedNotice,
+                                'sender': 'System',
+                              });
+                            } catch (e) {
+                              debugPrint("Fehler beim Posten der Gruppennotiz: $e");
+                            }
+                          }
+
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('${selectedContacts.length} Kontakt(e) zur Gruppe hinzugefügt!')),
+                            );
+                          }
+                        } catch (e) {
+                          debugPrint("Fehler beim Hinzufügen der Kontakte zur Gruppe: $e");
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Fehler: $e')),
+                            );
+                          }
+                        }
+                      },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   void _showSettings() {
     final isContactChat = _roomRecord == null && !widget.isGroup;
 
@@ -4864,6 +5910,46 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   },
                 ),
               ] else ...[
+                if (widget.isGroup) ...[
+                  FutureBuilder<Contact?>(
+                    future: getContactById(widget.roomId),
+                    builder: (context, snapshot) {
+                      final groupContact = snapshot.data;
+                      final avatarProvider = groupContact != null ? getAvatarProvider(groupContact) : null;
+                      return Column(
+                        children: [
+                          CircleAvatar(
+                            radius: 36,
+                            backgroundColor: Colors.blueAccent.withValues(alpha: 0.2),
+                            backgroundImage: avatarProvider,
+                            child: avatarProvider == null
+                                ? const Icon(Icons.group, size: 36, color: Colors.blueAccent)
+                                : null,
+                          ),
+                          const SizedBox(height: 6),
+                          TextButton.icon(
+                            icon: const Icon(Icons.photo_camera, size: 16),
+                            label: const Text('Gruppenbild ändern', style: TextStyle(fontSize: 13)),
+                            onPressed: () async {
+                              final base64 = await _pickAvatarAsBase64();
+                              if (base64 != null) {
+                                await updateGroupAvatar(widget.roomId, base64, _pb, widget.serverUrl);
+                                _loadLocalContact();
+                                if (context.mounted) {
+                                  Navigator.pop(context);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Gruppenbild geändert & synchronisiert!')),
+                                  );
+                                }
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                      );
+                    },
+                  ),
+                ],
                 Text(widget.roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 10),
                 if (!isContactChat)
@@ -4910,6 +5996,24 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           padding: const EdgeInsets.all(12),
                           child: QrImageView(data: shareText, version: QrVersions.auto, size: 180.0),
                         ),
+                        if (widget.isGroup) ...[
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.blueAccent,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              icon: const Icon(Icons.group_add, size: 20),
+                              label: const Text('Kontakte zur Gruppe hinzufügen', style: TextStyle(fontWeight: FontWeight.bold)),
+                              onPressed: () {
+                                Navigator.pop(context);
+                                _showAddContactsToGroupDialog(key ?? '');
+                              },
+                            ),
+                          ),
+                        ],
                       ],
                     );
                   },
@@ -5152,17 +6256,39 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           _isUnlocked = true;
                         });
                       } else if (deletePin.isNotEmpty && val == deletePin) {
+                        // 1. Remove from contacts
+                        final contacts = await getContacts();
+                        contacts.removeWhere((c) => (widget.isGroup ? c.id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == widget.roomId || c.id == widget.roomId));
+                        await saveContacts(contacts);
+
+                        // 2. Remove from active chats
+                        final activeChats = prefs.getStringList('active_chats') ?? [];
+                        activeChats.removeWhere((id) => (widget.isGroup ? id == widget.roomId : EncryptionHelper.deriveRoomId(myContactId, id) == widget.roomId || id == widget.roomId));
+                        await prefs.setStringList('active_chats', activeChats);
+
+                        // 3. Remove from my_rooms
                         List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
                         mySavedRoomIds.remove(widget.roomId);
                         await prefs.setStringList('my_rooms', mySavedRoomIds);
+
+                        // 4. Remove room keys & pins
                         await prefs.remove('room_pin_${widget.roomId}');
                         await prefs.remove('room_delete_pin_${widget.roomId}');
+                        await prefs.remove('room_key_${widget.roomId}');
+
+                        // 5. If home assistant room, remove HA messages
+                        if (widget.roomId == 'homeassistant_bot') {
+                          await prefs.remove('ha_chat_messages_homeassistant_bot');
+                        }
+
+                        // 6. Sync vault
+                        syncCloudVault();
 
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('PIN ungültig!')),
+                            const SnackBar(content: Text('Chat wurde vom Gerät gelöscht.')),
                           );
-                          Navigator.pop(context);
+                          Navigator.pop(context, true);
                         }
                       } else {
                         _pinInputController.clear();
@@ -5251,6 +6377,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ),
         ),
         actions: [
+          if (widget.isGroup)
+            IconButton(
+              icon: const Icon(Icons.person_add_alt_1),
+              tooltip: 'Kontakte zur Gruppe hinzufügen',
+              onPressed: () => _showAddContactsToGroupDialog(_roomKey ?? ''),
+            ),
           IconButton(
             icon: const Icon(Icons.settings),
             onPressed: _showSettings,
@@ -5339,7 +6471,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
                 Widget messageWidget;
 
-                final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio'));
+                final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio' && type != 'task'));
 
                 if (hasImage && fileUrl.isNotEmpty) {
                   final isPlainUnencrypted = _isHomeAssistantRoom || 
@@ -5401,18 +6533,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   messageWidget = InkWell(
                     onTap: () async {
                       if (fileUrl.isNotEmpty) {
-                        if (_roomKey != null) {
-                          _playEncryptedVideo(fileUrl);
-                        } else {
-                          try {
-                            await launchUrl(
-                              Uri.parse(fileUrl),
-                              mode: LaunchMode.externalApplication,
-                            );
-                          } catch (e) {
-                            debugPrint("Fehler beim Abspielen des Videos: $e");
-                          }
-                        }
+                        _playEncryptedVideo(fileUrl);
                       }
                     },
                     borderRadius: BorderRadius.circular(12),
@@ -5431,7 +6552,44 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 } else if (type == 'audio') {
                   messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl, roomKey: _roomKey);
                 } else if (type == 'task') {
-                  messageWidget = TaskCardWidget(textPayload: text, fileUrl: fileUrl, roomKey: _roomKey);
+                  messageWidget = TaskCardWidget(textPayload: text, fileUrl: fileUrl, roomKey: _roomKey, roomId: widget.roomId);
+                } else if (type == 'group_invite') {
+                  messageWidget = GroupInviteCardWidget(
+                    textPayload: text,
+                    roomKey: _roomKey,
+                    roomId: widget.roomId,
+                    onOpenGroup: (id, name, server) {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => ChatRoomScreen(
+                            roomId: id,
+                            roomName: name,
+                            serverUrl: server.isNotEmpty ? server : widget.serverUrl,
+                            isGroup: true,
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                } else if (type == 'avatar_update') {
+                  messageWidget = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.account_circle, size: 18, color: Colors.blueAccent),
+                      const SizedBox(width: 6),
+                      Text(isMe ? 'Du hast dein Profilbild geändert' : '$sender hat das Profilbild geändert', style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+                    ],
+                  );
+                } else if (type == 'group_avatar_update') {
+                  messageWidget = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.group, size: 18, color: Colors.blueAccent),
+                      const SizedBox(width: 6),
+                      Text('$sender hat das Gruppenbild geändert', style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+                    ],
+                  );
                 } else {
                   messageWidget = _buildLinkifiedText(text);
                 }
@@ -5506,6 +6664,61 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           });
                         },
                         child: const Icon(Icons.close, size: 20, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_isUploading)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2A2A3E),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.4)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blueAccent),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _uploadStatusText,
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_uploadProgress > 0)
+                            Text(
+                              '${(_uploadProgress * 100).toInt()}%',
+                              style: const TextStyle(color: Colors.blueAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: _uploadProgress > 0 ? _uploadProgress : null,
+                          backgroundColor: Colors.white12,
+                          valueColor: const AlwaysStoppedAnimation<Color>(Colors.blueAccent),
+                          minHeight: 5,
+                        ),
                       ),
                     ],
                   ),
@@ -6263,10 +7476,121 @@ void onStart(ServiceInstance service) async {
                   final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
                   final taskMap = jsonDecode(decrypted);
                   taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
-                  await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender);
+                  final fileField = e.record!.getStringValue('file');
+                  String taskFileUrl = '';
+                  if (fileField.isNotEmpty) {
+                    taskFileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                  }
+                  await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender, fileUrl: taskFileUrl, roomKey: roomKey, roomId: roomId);
                 } catch (_) {}
               }
               content = '📌 Aufgabe: $taskTitle';
+            } else if (typeVal == 'group_invite') {
+              final rawText = e.record!.getStringValue('text');
+              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
+              String groupName = 'Gruppe';
+              if (rawText.isNotEmpty) {
+                try {
+                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+                  final parsed = jsonDecode(decrypted);
+                  if (parsed is Map<String, dynamic>) {
+                    final groupId = parsed['id']?.toString() ?? '';
+                    groupName = parsed['name']?.toString() ?? 'Gruppe';
+                    final groupKey = parsed['group_key']?.toString() ?? '';
+                    final homeServer = parsed['home_server']?.toString() ?? (prefs.getString('server_url') ?? 'https://pocket.nextbee.org');
+                    final groupPhoto = parsed['group_photo']?.toString();
+
+                    if (groupId.isNotEmpty && groupKey.isNotEmpty) {
+                      await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
+                      await EncryptionHelper.saveRoomKey(groupId, groupKey);
+
+                      final activeIds = prefs.getStringList('active_chats') ?? [];
+                      if (!activeIds.contains(groupId)) {
+                        activeIds.add(groupId);
+                        await prefs.setStringList('active_chats', activeIds);
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+              content = '👥 Du wurdest zur Gruppe "$groupName" hinzugefügt!';
+            } else if (typeVal == 'avatar_update') {
+              final rawText = e.record!.getStringValue('text');
+              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
+              String? newAvatar;
+              final fileField = e.record!.getStringValue('file');
+              if (fileField.isNotEmpty) {
+                try {
+                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                  final resp = await http.get(Uri.parse(fileUrl));
+                  if (resp.statusCode == 200) {
+                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey);
+                    newAvatar = base64Encode(decryptedBytes);
+                  }
+                } catch (_) {}
+              }
+
+              if (rawText.isNotEmpty) {
+                try {
+                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+                  final parsed = jsonDecode(decrypted);
+                  if (parsed is Map<String, dynamic>) {
+                    final contactId = parsed['contact_id']?.toString() ?? '';
+                    newAvatar ??= parsed['avatar_base64']?.toString();
+
+                    if (contactId.isNotEmpty && newAvatar != null && newAvatar.isNotEmpty) {
+                      final contactsJson = prefs.getString('contacts_list') ?? '[]';
+                      final List<dynamic> decoded = jsonDecode(contactsJson);
+                      final existingIndex = decoded.indexWhere((c) => c is Map && c['id'] == contactId);
+                      if (existingIndex >= 0) {
+                        decoded[existingIndex]['avatar_base64'] = newAvatar;
+                        await prefs.setString('contacts_list', jsonEncode(decoded));
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+              content = '👤 Profilbild wurde aktualisiert.';
+            } else if (typeVal == 'group_avatar_update') {
+              final rawText = e.record!.getStringValue('text');
+              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
+              String? newAvatar;
+              final fileField = e.record!.getStringValue('file');
+              if (fileField.isNotEmpty) {
+                try {
+                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
+                  final resp = await http.get(Uri.parse(fileUrl));
+                  if (resp.statusCode == 200) {
+                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey);
+                    newAvatar = base64Encode(decryptedBytes);
+                  }
+                } catch (_) {}
+              }
+
+              if (rawText.isNotEmpty) {
+                try {
+                  final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+                  final parsed = jsonDecode(decrypted);
+                  if (parsed is Map<String, dynamic>) {
+                    final groupId = parsed['group_id']?.toString() ?? roomId;
+                    newAvatar ??= parsed['group_photo']?.toString();
+
+                    if (groupId.isNotEmpty && newAvatar != null && newAvatar.isNotEmpty) {
+                      final contactsJson = prefs.getString('contacts_list') ?? '[]';
+                      final List<dynamic> decoded = jsonDecode(contactsJson);
+                      final existingIndex = decoded.indexWhere((c) => c is Map && c['id'] == groupId);
+                      if (existingIndex >= 0) {
+                        decoded[existingIndex]['avatar_base64'] = newAvatar;
+                        await prefs.setString('contacts_list', jsonEncode(decoded));
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+              content = '👥 Gruppenbild wurde aktualisiert.';
             } else if (typeVal == 'video') {
               content = '🎥 Video';
             } else if (typeVal == 'audio') {
@@ -7340,11 +8664,11 @@ class TaskAssignmentDialog extends StatefulWidget {
 
 class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
   final _titleController = TextEditingController();
-  DateTime? _selectedDate;
-  TimeOfDay? _selectedTime;
+  DateTime? _selectedDate = DateTime.now();
+  TimeOfDay? _selectedTime = const TimeOfDay(hour: 12, minute: 0);
   List<Contact> _availableContacts = [];
   final Set<String> _selectedContactIds = {};
-  File? _selectedPhoto;
+  Uint8List? _selectedPhotoBytes;
   bool _isSending = false;
 
   @override
@@ -7372,16 +8696,31 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
 
   Future<void> _pickPhoto(ImageSource source) async {
     try {
-      final picker = ImagePicker();
-      final XFile? file = await picker.pickImage(source: source, imageQuality: 80);
-      if (file != null) {
-        final photoFile = File(file.path);
-        if (await photoFile.exists()) {
+      if (!kIsWeb && Platform.isAndroid && source == ImageSource.camera) {
+        var status = await Permission.camera.request();
+        if (status.isDenied || status.isPermanentlyDenied) {
           if (mounted) {
-            setState(() {
-              _selectedPhoto = photoFile;
-            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
+            );
           }
+          return;
+        }
+      }
+
+      final picker = ImagePicker();
+      final XFile? file = await picker.pickImage(
+        source: source,
+        imageQuality: 70,
+        maxWidth: 1920,
+        maxHeight: 1920,
+      );
+      if (file != null) {
+        final bytes = await file.readAsBytes();
+        if (mounted) {
+          setState(() {
+            _selectedPhotoBytes = bytes;
+          });
         }
       }
     } catch (e) {
@@ -7397,16 +8736,10 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
   void _submitTask() async {
     final title = _titleController.text.trim();
 
-    final List<String> missingFields = [];
-    if (_selectedContactIds.isEmpty) missingFields.add('Person(en)');
-    if (_selectedDate == null) missingFields.add('Datum');
-    if (_selectedTime == null) missingFields.add('Uhrzeit');
-    if (title.isEmpty) missingFields.add('Name der Aufgabe / des Termins');
-
-    if (missingFields.isNotEmpty) {
+    if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Bitte fülle folgende Pflichtfelder aus: ${missingFields.join(', ')}'),
+        const SnackBar(
+          content: Text('Bitte gib einen Namen für die Aufgabe / den Termin ein'),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -7416,11 +8749,17 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
     setState(() => _isSending = true);
 
     try {
-      final selectedContacts = _availableContacts.where((c) => _selectedContactIds.contains(c.id)).toList();
-      final assignedNames = selectedContacts.map((c) => c.name).toList();
+      final selectedDate = _selectedDate ?? DateTime.now();
+      final selectedTime = _selectedTime ?? const TimeOfDay(hour: 12, minute: 0);
 
-      final dateStr = '${_selectedDate!.year}-${_selectedDate!.month.toString().padLeft(2, '0')}-${_selectedDate!.day.toString().padLeft(2, '0')}';
-      final timeStr = '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')}';
+      final selectedContacts = _availableContacts.where((c) => _selectedContactIds.contains(c.id)).toList();
+      List<String> assignedNames = selectedContacts.map((c) => c.name).toList();
+      if (assignedNames.isEmpty) {
+        assignedNames = [widget.roomName.isNotEmpty ? widget.roomName : 'Alle'];
+      }
+
+      final dateStr = '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}';
+      final timeStr = '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
 
       final Map<String, dynamic> taskPayload = {
         'type': 'task',
@@ -7429,55 +8768,88 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         'time': timeStr,
         'assignedTo': assignedNames,
         'assignedToIds': _selectedContactIds.toList(),
-        'hasPhoto': _selectedPhoto != null,
+        'hasPhoto': _selectedPhotoBytes != null,
       };
 
+      final effectiveKey = widget.roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
       final jsonString = jsonEncode(taskPayload);
       String textToSend = jsonString;
-      if (widget.roomKey != null) {
-        textToSend = EncryptionHelper.encryptText(jsonString, widget.roomKey!);
+      if (effectiveKey.isNotEmpty) {
+        textToSend = EncryptionHelper.encryptText(jsonString, effectiveKey);
       }
 
       http.MultipartFile? multipartFile;
-      File? tempEncryptedFile;
 
-      if (_selectedPhoto != null) {
+      if (_selectedPhotoBytes != null) {
         try {
           final timestamp = DateTime.now().millisecondsSinceEpoch;
-          if (widget.roomKey != null) {
-            final bytes = await _selectedPhoto!.readAsBytes();
-            final encryptedBytes = EncryptionHelper.encryptBytes(bytes, widget.roomKey!);
-            final tempDir = await getTemporaryDirectory();
-            tempEncryptedFile = File('${tempDir.path}/encrypted_task_photo_$timestamp.jpg');
-            await tempEncryptedFile.writeAsBytes(encryptedBytes);
-            multipartFile = await http.MultipartFile.fromPath('file', tempEncryptedFile.path, filename: 'task_photo_$timestamp.jpg');
-          } else {
-            multipartFile = await http.MultipartFile.fromPath('file', _selectedPhoto!.path, filename: 'task_photo_$timestamp.jpg');
+          Uint8List bytes = _selectedPhotoBytes!;
+
+          if (bytes.length > 4 * 1024 * 1024) {
+            try {
+              final decoded = img.decodeImage(bytes);
+              if (decoded != null) {
+                img.Image resized = decoded;
+                if (decoded.width > 2048 || decoded.height > 2048) {
+                  resized = img.copyResize(decoded, width: decoded.width > decoded.height ? 2048 : null, height: decoded.height >= decoded.width ? 2048 : null);
+                }
+                bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 80));
+              }
+            } catch (e) {
+              debugPrint("Fehler beim Komprimieren des Fotos: $e");
+            }
           }
+
+          final encryptedBytes = effectiveKey.isNotEmpty
+              ? EncryptionHelper.encryptBytes(bytes, effectiveKey)
+              : bytes;
+
+          multipartFile = http.MultipartFile.fromBytes(
+            'file',
+            encryptedBytes,
+            filename: 'task_photo_$timestamp.jpg',
+            contentType: MediaType('image', 'jpeg'),
+          );
         } catch (e) {
-          debugPrint("Fehler bei Foto-Verschlüsselung: $e");
-          multipartFile = await http.MultipartFile.fromPath('file', _selectedPhoto!.path, filename: 'task_photo_${DateTime.now().millisecondsSinceEpoch}.jpg');
+          debugPrint("Fehler bei Foto-Verarbeitung: $e");
         }
       }
+
+      final prefs = await SharedPreferences.getInstance();
+      final senderName = getSavedUsername(prefs);
+      final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
 
       final newRecord = await widget.pb.collection('messages').create(
         body: {
           'room': widget.roomId,
           'type': 'task',
           'text': textToSend,
-          'sender': myUsername,
+          'sender': effectiveSender,
         },
         files: multipartFile != null ? [multipartFile] : [],
+      );
+
+      // Save locally to scheduled_tasks as well
+      final uploadedFileField = newRecord.getStringValue('file');
+      String taskFileUrl = '';
+      if (uploadedFileField.isNotEmpty) {
+        taskFileUrl = widget.pb.files.getUrl(newRecord, uploadedFileField).toString();
+      }
+      final localPhotoBase64 = _selectedPhotoBytes != null ? base64Encode(_selectedPhotoBytes!) : null;
+      await saveIncomingTaskForCalendar(
+        taskPayload,
+        newRecord.id,
+        effectiveSender,
+        fileUrl: taskFileUrl,
+        roomKey: effectiveKey,
+        roomId: widget.roomId,
+        photoBase64: localPhotoBase64,
       );
 
       globalMessageStream.add(newRecord);
       try {
         await widget.pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
       } catch (_) {}
-
-      if (tempEncryptedFile != null) {
-        try { await tempEncryptedFile.delete(); } catch (_) {}
-      }
 
       if (mounted) {
         Navigator.pop(context);
@@ -7511,6 +8883,9 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         ? 'Uhrzeit auswählen *'
         : '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')} Uhr';
 
+    final screenWidth = MediaQuery.of(context).size.width;
+    final dialogWidth = screenWidth > 450 ? 400.0 : (screenWidth * 0.88);
+
     return AlertDialog(
       backgroundColor: const Color(0xFF1E1E2E),
       title: const Row(
@@ -7520,153 +8895,143 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
           Text('Aufgabe / Termin zuweisen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         ],
       ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Person(en) zuweisen *',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
-            ),
-            const SizedBox(height: 6),
-            if (_availableContacts.isEmpty)
-              const Text('Keine Kontakte vorhanden', style: TextStyle(color: Colors.grey, fontSize: 13))
-            else
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: _availableContacts.map((contact) {
-                  final isSelected = _selectedContactIds.contains(contact.id);
-                  final color = getDistinctPersonColor(contact.name);
-                  return FilterChip(
-                    label: Text(contact.name),
-                    selected: isSelected,
-                    selectedColor: color.withValues(alpha: 0.3),
-                    checkmarkColor: color,
-                    labelStyle: TextStyle(
-                      color: isSelected ? color : Colors.white70,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                    ),
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          _selectedContactIds.add(contact.id);
-                        } else {
-                          _selectedContactIds.remove(contact.id);
-                        }
-                      });
-                    },
-                  );
-                }).toList(),
+      content: SizedBox(
+        width: dialogWidth,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Person(en) zuweisen *',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _titleController,
-              decoration: const InputDecoration(
-                labelText: 'Name der Aufgabe / des Termins *',
-                hintText: 'z.B. Einkaufen, Zahnarzt...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(dateDisplay, style: const TextStyle(fontSize: 12)),
-                    onPressed: () async {
-                      final picked = await showDatePicker(
-                        context: context,
-                        initialDate: _selectedDate ?? DateTime.now(),
-                        firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                        lastDate: DateTime.now().add(const Duration(days: 3650)),
-                      );
-                      if (picked != null) {
-                        setState(() => _selectedDate = picked);
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.access_time, size: 18),
-                    label: Text(timeDisplay, style: const TextStyle(fontSize: 12)),
-                    onPressed: () async {
-                      final picked = await showTimePicker(
-                        context: context,
-                        initialTime: _selectedTime ?? TimeOfDay.now(),
-                      );
-                      if (picked != null) {
-                        setState(() => _selectedTime = picked);
-                      }
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Foto hinzufügen (optional)',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
-            ),
-            const SizedBox(height: 6),
-            if (_selectedPhoto != null)
-              Stack(
-                alignment: Alignment.topRight,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.file(
-                      _selectedPhoto!,
-                      height: 120,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        height: 120,
-                        width: double.infinity,
-                        color: Colors.black26,
-                        child: const Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.broken_image, color: Colors.white30, size: 32),
-                              SizedBox(height: 4),
-                              Text('Vorschau nicht verfügbar', style: TextStyle(color: Colors.white30, fontSize: 12)),
-                            ],
-                          ),
-                        ),
+              const SizedBox(height: 6),
+              if (_availableContacts.isEmpty)
+                const Text('Keine Kontakte vorhanden', style: TextStyle(color: Colors.grey, fontSize: 13))
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: _availableContacts.map((contact) {
+                    final isSelected = _selectedContactIds.contains(contact.id);
+                    final color = getDistinctPersonColor(contact.name);
+                    return FilterChip(
+                      label: Text(contact.name),
+                      selected: isSelected,
+                      selectedColor: color.withValues(alpha: 0.3),
+                      checkmarkColor: color,
+                      labelStyle: TextStyle(
+                        color: isSelected ? color : Colors.white70,
+                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                       ),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const CircleAvatar(
-                      backgroundColor: Colors.black54,
-                      child: Icon(Icons.close, color: Colors.white, size: 18),
-                    ),
-                    onPressed: () => setState(() => _selectedPhoto = null),
-                  ),
-                ],
-              )
-            else
+                      onSelected: (selected) {
+                        setState(() {
+                          if (selected) {
+                            _selectedContactIds.add(contact.id);
+                          } else {
+                            _selectedContactIds.remove(contact.id);
+                          }
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _titleController,
+                decoration: const InputDecoration(
+                  labelText: 'Name der Aufgabe / des Termins *',
+                  hintText: 'z.B. Einkaufen, Zahnarzt...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 16),
               Row(
                 children: [
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.photo_library, size: 18),
-                    label: const Text('Galerie'),
-                    onPressed: () => _pickPhoto(ImageSource.gallery),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.calendar_today, size: 18),
+                      label: Text(dateDisplay, style: const TextStyle(fontSize: 12)),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _selectedDate ?? DateTime.now(),
+                          firstDate: DateTime.now().subtract(const Duration(days: 365)),
+                          lastDate: DateTime.now().add(const Duration(days: 3650)),
+                        );
+                        if (picked != null) {
+                          setState(() => _selectedDate = picked);
+                        }
+                      },
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.camera_alt, size: 18),
-                    label: const Text('Kamera'),
-                    onPressed: () => _pickPhoto(ImageSource.camera),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.access_time, size: 18),
+                      label: Text(timeDisplay, style: const TextStyle(fontSize: 12)),
+                      onPressed: () async {
+                        final picked = await showTimePicker(
+                          context: context,
+                          initialTime: _selectedTime ?? TimeOfDay.now(),
+                        );
+                        if (picked != null) {
+                          setState(() => _selectedTime = picked);
+                        }
+                      },
+                    ),
                   ),
                 ],
               ),
-          ],
+              const SizedBox(height: 16),
+              const Text(
+                'Foto hinzufügen (optional)',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              ),
+              const SizedBox(height: 6),
+              if (_selectedPhotoBytes != null)
+                Stack(
+                  alignment: Alignment.topRight,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.memory(
+                        _selectedPhotoBytes!,
+                        height: 120,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const CircleAvatar(
+                        backgroundColor: Colors.black54,
+                        child: Icon(Icons.close, color: Colors.white, size: 18),
+                      ),
+                      onPressed: () => setState(() {
+                        _selectedPhotoBytes = null;
+                      }),
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.photo_library, size: 18),
+                      label: const Text('Galerie'),
+                      onPressed: () => _pickPhoto(ImageSource.gallery),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.camera_alt, size: 18),
+                      label: const Text('Kamera'),
+                      onPressed: () => _pickPhoto(ImageSource.camera),
+                    ),
+                  ],
+                ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -7691,12 +9056,14 @@ class TaskCardWidget extends StatelessWidget {
   final String textPayload;
   final String fileUrl;
   final String? roomKey;
+  final String? roomId;
 
   const TaskCardWidget({
     super.key,
     required this.textPayload,
     required this.fileUrl,
     required this.roomKey,
+    this.roomId,
   });
 
   @override
@@ -7797,9 +9164,13 @@ class TaskCardWidget extends StatelessWidget {
             const SizedBox(height: 10),
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: roomKey != null
-                  ? EncryptedImage(fileUrl: fileUrl, roomKey: roomKey!, height: 140)
-                  : Image.network(fileUrl, height: 140, width: double.infinity, fit: BoxFit.cover),
+              child: EncryptedImage(
+                fileUrl: fileUrl,
+                roomKey: (roomKey != null && roomKey!.isNotEmpty)
+                    ? roomKey!
+                    : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : ''),
+                height: 140,
+              ),
             ),
           ],
           const SizedBox(height: 12),
@@ -7815,7 +9186,7 @@ class TaskCardWidget extends StatelessWidget {
               icon: const Icon(Icons.calendar_month, size: 16),
               label: const Text('In AdlosCal öffnen', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () async {
-                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}';
+                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}';
                 final uri = Uri.parse(uriStr);
                 try {
                   final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -7836,6 +9207,110 @@ class TaskCardWidget extends StatelessWidget {
                   }
                 }
               },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// --- GROUP INVITE CARD WIDGET ---
+class GroupInviteCardWidget extends StatelessWidget {
+  final String textPayload;
+  final String? roomKey;
+  final String? roomId;
+  final Function(String id, String name, String serverUrl) onOpenGroup;
+
+  const GroupInviteCardWidget({
+    super.key,
+    required this.textPayload,
+    required this.roomKey,
+    this.roomId,
+    required this.onOpenGroup,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Map<String, dynamic> data = {};
+    try {
+      data = jsonDecode(textPayload);
+    } catch (_) {
+      data = {'name': 'Gruppe', 'id': '', 'home_server': ''};
+    }
+
+    final groupName = data['name']?.toString() ?? 'Gruppe';
+    final groupId = data['id']?.toString() ?? '';
+    final groupKey = data['group_key']?.toString() ?? '';
+    final homeServer = data['home_server']?.toString() ?? '';
+    final invitedBy = data['invited_by']?.toString() ?? '';
+
+    if (groupId.isNotEmpty && groupKey.isNotEmpty) {
+      EncryptionHelper.saveRoomKey(groupId, groupKey);
+      addContact(groupId, groupName, homeServer, isGroup: true);
+    }
+
+    return Container(
+      width: 250,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF2A2A3E),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const CircleAvatar(
+                radius: 18,
+                backgroundColor: Colors.blueAccent,
+                child: Icon(Icons.group, color: Colors.white, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Gruppeneinladung', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+                    Text(groupName, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (invitedBy.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text('Eingeladen von: $invitedBy', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+          ],
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.blueAccent,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              icon: const Icon(Icons.chat, size: 16),
+              label: const Text('Gruppe öffnen', style: TextStyle(fontSize: 13)),
+              onPressed: groupId.isNotEmpty
+                  ? () async {
+                      if (groupKey.isNotEmpty) {
+                        await addContact(groupId, groupName, homeServer, isGroup: true);
+                        await EncryptionHelper.saveRoomKey(groupId, groupKey);
+                        final prefs = await SharedPreferences.getInstance();
+                        final activeIds = prefs.getStringList('active_chats') ?? [];
+                        if (!activeIds.contains(groupId)) {
+                          activeIds.add(groupId);
+                          await prefs.setStringList('active_chats', activeIds);
+                        }
+                        syncCloudVault();
+                      }
+                      onOpenGroup(groupId, groupName, homeServer);
+                    }
+                  : null,
             ),
           ),
         ],

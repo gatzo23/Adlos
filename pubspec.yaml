@@ -27,6 +27,8 @@ dependencies:
   crypto: ^3.0.7
   intl: ^0.20.2              # Datums-Formatierung
   mobile_scanner: ^7.4.0
+  open_filex: ^4.7.0
+  video_compress: ^3.1.4
 dev_dependencies:
   flutter_test:
     sdk: flutter

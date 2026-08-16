@@ -155,8 +155,8 @@ class EncryptionHelper {
   /// Das Ergebnis enthält die ersten 16 Bytes als IV gefolgt von den verschlüsselten Daten.
   static Uint8List encryptBytes(Uint8List fileBytes, String keyBase64) {
     try {
-      final decodedKey = base64Url.decode(keyBase64);
-      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final keyBytes = _decodeKeyBytes(keyBase64);
+      final key = enc.Key(Uint8List.fromList(keyBytes));
       final iv = enc.IV.fromSecureRandom(16);
       final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
       
@@ -181,8 +181,8 @@ class EncryptionHelper {
       final cipherBytes = encryptedFileBytes.sublist(16);
       
       final iv = enc.IV(ivBytes);
-      final decodedKey = base64Url.decode(keyBase64);
-      final key = enc.Key(Uint8List.fromList(decodedKey));
+      final keyBytes = _decodeKeyBytes(keyBase64);
+      final key = enc.Key(Uint8List.fromList(keyBytes));
       final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
       
       final decrypted = encrypter.decryptBytes(enc.Encrypted(cipherBytes), iv: iv);
