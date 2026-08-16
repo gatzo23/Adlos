@@ -2315,7 +2315,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
-    globalMessageStream.add(record);
+    globalMessageStream.add(localMsg.toRecordModel());
 
     // Notifications
     if (!isMe && !kIsWeb && Platform.isAndroid) {
@@ -4206,16 +4206,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           _loadLocalContact();
           return;
         }
-        if (mounted) {
-          setState(() {
-            final index = messages.indexWhere((m) => m.id == record.id);
-            if (index == -1) {
-              messages.insert(0, record);
-            } else {
-              messages[index] = record;
-            }
-          });
-        }
+        _loadMessages();
       }
     });
 
@@ -6094,17 +6085,20 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
 
                 String fileUrl = '';
+                final fileLocalPath = message.getStringValue('file_local_path');
                 final fileField = message.getStringValue('file');
-                if (fileField.isNotEmpty) {
-                  if (fileField.startsWith('http://') || fileField.startsWith('https://')) {
+                if (fileLocalPath.isNotEmpty && File(fileLocalPath).existsSync()) {
+                  fileUrl = fileLocalPath;
+                } else if (fileField.isNotEmpty) {
+                  if (fileField.startsWith('/') || fileField.startsWith('file://') || fileField.startsWith('http://') || fileField.startsWith('https://')) {
                     fileUrl = fileField;
                   } else {
                     fileUrl = _pb.files.getUrl(message, fileField).toString();
                   }
                 } else {
                   final rawData = message.data;
-                  final attach = rawData['attachment'] ?? rawData['image'] ?? rawData['file_url'] ?? rawData['url'];
-                  if (attach is String && (attach.startsWith('http://') || attach.startsWith('https://'))) {
+                  final attach = rawData['file_local_path'] ?? rawData['file'] ?? rawData['attachment'] ?? rawData['image'] ?? rawData['file_url'] ?? rawData['url'];
+                  if (attach is String && attach.isNotEmpty) {
                     fileUrl = attach;
                   } else if (attach is Map) {
                     fileUrl = attach['url']?.toString() ?? '';
@@ -6116,46 +6110,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio' && type != 'task'));
 
                 if (hasImage && fileUrl.isNotEmpty) {
-                  final isPlainUnencrypted = _isHomeAssistantRoom || 
-                                             sender.toLowerCase().contains('assistant') || 
-                                             sender.toLowerCase().contains('home') ||
-                                             _roomKey == null;
                   final imageWidget = ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: !isPlainUnencrypted && _roomKey != null
-                        ? EncryptedImage(
-                            fileUrl: fileUrl,
-                            roomKey: _roomKey!,
-                            height: 200,
-                          )
-                        : GestureDetector(
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => FullScreenImageScreen(
-                                    imageUrl: fileUrl,
-                                  ),
-                                ),
-                              );
-                            },
-                            onLongPress: () {
-                              _showSharePhotoModal(context, imageUrl: fileUrl);
-                            },
-                            child: Image.network(
-                              fileUrl,
-                              height: 200,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) => Container(
-                                height: 200,
-                                width: 200,
-                                color: Colors.black26,
-                                child: const Center(
-                                  child: Icon(Icons.broken_image, color: Colors.white30, size: 40),
-                                ),
-                              ),
-                            ),
-                          ),
+                    child: EncryptedImage(
+                      fileUrl: fileUrl,
+                      roomKey: _roomKey ?? '',
+                      height: 200,
+                    ),
                   );
 
                   if (text.trim().isNotEmpty) {
@@ -7402,22 +7363,24 @@ class FullScreenImageScreen extends StatelessWidget {
               ? Image.memory(imageBytes!)
               : imageFile != null
                   ? Image.file(imageFile!)
-                  : Image.network(
-                      imageUrl!,
-                      loadingBuilder: (context, child, loadingProgress) {
-                        if (loadingProgress == null) return child;
-                        return Center(
-                          child: CircularProgressIndicator(
-                            value: loadingProgress.expectedTotalBytes != null
-                                ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
-                                : null,
+                  : (imageUrl != null && (imageUrl!.startsWith('/') || imageUrl!.startsWith('file://')))
+                      ? Image.file(File(imageUrl!.startsWith('file://') ? imageUrl!.replaceFirst('file://', '') : imageUrl!))
+                      : Image.network(
+                          imageUrl ?? '',
+                          loadingBuilder: (context, child, loadingProgress) {
+                            if (loadingProgress == null) return child;
+                            return Center(
+                              child: CircularProgressIndicator(
+                                value: loadingProgress.expectedTotalBytes != null
+                                    ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
+                                    : null,
+                              ),
+                            );
+                          },
+                          errorBuilder: (context, error, stackTrace) => const Center(
+                            child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
                           ),
-                        );
-                      },
-                      errorBuilder: (context, error, stackTrace) => const Center(
-                        child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
-                      ),
-                    ),
+                        ),
           ),
         ),
       ),
