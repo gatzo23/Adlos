@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'encryption_helper.dart';
+import 'database_helper.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -651,69 +652,9 @@ class Contact {
   };
 }
 
-bool _isSyncingVault = false;
 Future<void> syncCloudVault() async {
-  if (_isSyncingVault) return;
-  _isSyncingVault = true;
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final usernameVal = prefs.getString('username') ?? myUsername;
-    final contactIdVal = prefs.getString('my_contact_id') ?? myContactId;
-    final serverUrlVal = prefs.getString('server_url') ?? serverUrl;
-    if (contactIdVal.isEmpty) return;
-
-    final List<Contact> contacts = await getContacts();
-    final List<Map<String, dynamic>> contactsJson = contacts.where((c) => !c.isSelf).map((c) => c.toJson()).toList();
-    final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
-
-    final Map<String, String> roomKeys = {};
-    for (final c in contacts) {
-      final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(contactIdVal, c.id);
-      final key = prefs.getString('room_key_$roomId');
-      if (key != null && key.isNotEmpty) {
-        roomKeys[roomId] = key;
-      }
-    }
-
-    final haUrl = prefs.getString('ha_url') ?? '';
-    final haToken = prefs.getString('ha_token') ?? '';
-    final haAgentId = prefs.getString('ha_agent_id') ?? '';
-    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
-    final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
-    final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
-
-    final accountData = {
-      'version': 1,
-      'updated_at': DateTime.now().toUtc().toIso8601String(),
-      'username': usernameVal,
-      'my_contact_id': contactIdVal,
-      'server_url': serverUrlVal,
-      'my_avatar_base64': myAvatarBase64,
-      'contacts_list': contactsJson,
-      'active_chats': activeChats,
-      'room_keys': roomKeys,
-      'ha_url': haUrl,
-      'ha_token': haToken,
-      'ha_agent_id': haAgentId,
-      'ha_stt_engine_id': haSttEngineId,
-      'ha_chat_enabled': haChatEnabled,
-    };
-
-    final client = PocketBaseManager.getClient(serverUrlVal);
-    final vaultRoom = 'vault_$contactIdVal';
-
-    await client.collection('messages').create(body: {
-      'room': vaultRoom,
-      'type': 'vault_sync',
-      'sender': usernameVal,
-      'text': jsonEncode(accountData),
-    });
-    debugPrint("DEBUG_VAULT: Cloud Vault erfolgreich synchronisiert ($vaultRoom).");
-  } catch (e) {
-    debugPrint("DEBUG_VAULT: Fehler beim Cloud Vault Sync: $e");
-  } finally {
-    _isSyncingVault = false;
-  }
+  // Pure local storage - no cloud vault on server to ensure 100% ephemeral zero-storage
+  return;
 }
 
 Future<List<Contact>> getContacts() async {
@@ -1933,41 +1874,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _loadUnreadCounts() async {
-    final prefs = await SharedPreferences.getInstance();
-    Map<String, int> newCounts = {};
+    final Map<String, int> newCounts = {};
     for (final contact in _contacts) {
       final isHa = contact.id == 'homeassistant_bot';
       final roomId = (isHa || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
-      final lastReadStr = prefs.getString('last_read_$roomId');
-      try {
-        final client = PocketBaseManager.getClient(contact.serverUrl.isEmpty ? serverUrl : contact.serverUrl);
-        String filterStr;
-        if (lastReadStr != null && lastReadStr.isNotEmpty) {
-          filterStr = isHa
-              ? '(room="homeassistant_bot" || room="0z9upx664o2e94e" || sender ~ "Home Assistant") && created > "$lastReadStr"'
-              : 'room="$roomId" && created > "$lastReadStr"';
-        } else {
-          filterStr = isHa
-              ? '(room="homeassistant_bot" || room="0z9upx664o2e94e" || sender ~ "Home Assistant")'
-              : 'room="$roomId"';
-        }
-        final result = await client.collection('messages').getList(
-          page: 1,
-          perPage: 1,
-          filter: filterStr,
-        );
-        newCounts[roomId] = result.totalItems;
-      } catch (e) {
-        debugPrint('Fehler beim Laden der ungelesenen Nachrichten für $roomId: $e');
-        newCounts[roomId] = unreadCounts[roomId] ?? 0;
-      }
+      final count = await ChatDatabaseHelper.instance.getUnreadCount(roomId);
+      newCounts[contact.id] = count;
+      newCounts[roomId] = count;
     }
-    
-    if (mounted) setState(() { unreadCounts = newCounts; });
+    if (mounted) {
+      setState(() {
+        unreadCounts = newCounts;
+      });
+    }
   }
 
   Timer? _globalHaPollingTimer;
   Timer? _unreadPollTimer;
+  Timer? _pendingMessagesPollTimer;
 
   @override
   void initState() {
@@ -1975,10 +1899,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _initPocketBaseConnection();
     _loadUnreadCounts();
-    _handshakePollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      _checkForPendingHandshakes();
+    _pendingMessagesPollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      _fetchAndBurnPendingMessages();
     });
-    _unreadPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _unreadPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadUnreadCounts();
     });
   }
@@ -1986,6 +1910,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _pendingMessagesPollTimer?.cancel();
     _handshakePollTimer?.cancel();
     _unreadPollTimer?.cancel();
     _globalHaPollingTimer?.cancel();
@@ -1997,8 +1922,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      debugPrint("App wieder im Vordergrund. Aktualisiere Verbindung...");
+      debugPrint("App wieder im Vordergrund. Aktualisiere Verbindung & Relay...");
       _initPocketBaseConnection();
+      _fetchAndBurnPendingMessages();
     }
   }
 
@@ -2008,7 +1934,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _initPocketBaseConnection() async {
     await _loadContactsAndChats();
-    await _checkForPendingHandshakes();
+    await _fetchAndBurnPendingMessages();
     await _closePocketBaseConnection();
     _startGlobalHomeAssistantListener();
 
@@ -2018,118 +1944,393 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _roomStreamSubscription?.cancel();
       _roomStreamSubscription = globalRoomStream.stream.listen((_) {
         _loadContactsAndChats();
+        _loadUnreadCounts();
       });
     } catch (e) {
       debugPrint("PocketBase Abo-Fehler: $e");
     }
   }
 
-  bool _isCheckingHandshakes = false;
+  bool _isCheckingPendingMessages = false;
 
-  Future<void> _checkForPendingHandshakes() async {
-    if (myContactId.isEmpty || _isCheckingHandshakes) return;
-    _isCheckingHandshakes = true;
+  Future<void> _fetchAndBurnPendingMessages() async {
+    if (myContactId.isEmpty || _isCheckingPendingMessages) return;
+    _isCheckingPendingMessages = true;
     try {
-      final threeDaysAgo = DateTime.now().subtract(const Duration(days: 3)).toUtc().toString().substring(0, 19);
-      final client = PocketBaseManager.getClient(serverUrl);
-      final result = await client.collection('messages').getList(
-        page: 1,
-        perPage: 50,
-        filter: 'type = "handshake" && created >= "$threeDaysAgo"',
-        sort: '-created',
-      );
-
-      bool contactsUpdated = false;
-
-      for (final record in result.items) {
-        if (await isHandshakeProcessed(record.id)) continue;
-        try {
-          final payloadText = record.getStringValue('text');
-          final payload = jsonDecode(payloadText);
-          if (payload['type'] == 'handshake') {
-            final senderId = payload['sender_id']?.toString() ?? '';
-            final senderName = payload['sender_name']?.toString() ?? '';
-            final proposedServer = payload['server_url']?.toString() ?? serverUrl;
-            final roomKey = payload['room_key']?.toString() ?? '';
-            
-            if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
-              if (senderId == myContactId) {
-                // This is our own handshake, mark it as processed locally so we skip it,
-                // but do NOT delete it from the server so the recipient can still fetch it!
-                await markHandshakeProcessed(record.id);
-                continue;
-              }
-
-              final expectedRoomId = EncryptionHelper.deriveRoomId(myContactId, senderId);
-              if (record.getStringValue('room') == expectedRoomId) {
-                // This handshake is for us!
-                final contacts = await getContacts();
-                final existingIndex = contacts.indexWhere((c) => c.id == senderId);
-                bool needsUpdate = false;
-                if (existingIndex >= 0) {
-                  final existing = contacts[existingIndex];
-                  if (existing.name != senderName || existing.serverUrl != proposedServer) {
-                    contacts[existingIndex] = Contact(id: senderId, name: senderName, serverUrl: proposedServer);
-                    needsUpdate = true;
-                  }
-                } else {
-                  contacts.add(Contact(id: senderId, name: senderName, serverUrl: proposedServer));
-                  needsUpdate = true;
-                }
-
-                if (needsUpdate) {
-                  await saveContacts(contacts);
-                  await EncryptionHelper.saveRoomKey(expectedRoomId, roomKey);
-                  
-                  final prefs = await SharedPreferences.getInstance();
-                  final activeIds = prefs.getStringList('active_chats') ?? [];
-                  if (!activeIds.contains(senderId)) {
-                    activeIds.add(senderId);
-                    await prefs.setStringList('active_chats', activeIds);
-                  }
-                  contactsUpdated = true;
-                }
-
-                await markHandshakeProcessed(record.id);
-                try {
-                  await client.collection('messages').delete(record.id);
-                } catch (_) {}
-              } else {
-                // Not for us, but mark as processed locally so we don't query/parse it again
-                await markHandshakeProcessed(record.id);
-              }
-            } else {
-              // Invalid handshake fields, clean it up
-              await markHandshakeProcessed(record.id);
-              try {
-                await client.collection('messages').delete(record.id);
-              } catch (_) {}
-            }
-          } else {
-            // Not a handshake payload type, clean it up
-            await markHandshakeProcessed(record.id);
-            try {
-              await client.collection('messages').delete(record.id);
-            } catch (_) {}
-          }
-        } catch (e) {
-          debugPrint("Fehler beim Prüfen eines ausstehenden Handshakes: $e");
-          await markHandshakeProcessed(record.id);
-          try {
-            await client.collection('messages').delete(record.id);
-          } catch (_) {}
+      final Set<String> uniqueServers = { serverUrl };
+      for (final contact in _contacts) {
+        if (contact.serverUrl.isNotEmpty) {
+          uniqueServers.add(contact.serverUrl);
         }
       }
 
-      if (contactsUpdated) {
-        await _loadContactsAndChats();
-        await _closePocketBaseConnection();
-        await _startGlobalMessageListener();
+      for (final sUrl in uniqueServers) {
+        try {
+          final client = PocketBaseManager.getClient(sUrl);
+          final result = await client.collection('messages').getList(
+            page: 1,
+            perPage: 50,
+            sort: 'created',
+          );
+          for (final record in result.items) {
+            await processAndBurnIncomingRecord(client, record);
+          }
+        } catch (e) {
+          debugPrint("Fehler beim Abrufen ausstehender Nachrichten von $sUrl: $e");
+        }
       }
-    } catch (e) {
-      debugPrint("Fehler beim Abrufen ausstehender Handshakes: $e");
+      _loadUnreadCounts();
     } finally {
-      _isCheckingHandshakes = false;
+      _isCheckingPendingMessages = false;
+    }
+  }
+
+  Future<void> processAndBurnIncomingRecord(PocketBase client, RecordModel record) async {
+    final recordId = record.id;
+    final prefs = await SharedPreferences.getInstance();
+    final curContactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    final incomingRoomId = record.getStringValue('room');
+    final sender = record.getStringValue('sender');
+    final msgType = record.getStringValue('type');
+
+    final isMe = isMeSender(sender, prefs);
+
+    // 1. Handshake
+    if (msgType == 'handshake') {
+      if (await isHandshakeProcessed(recordId)) {
+        if (!isMe) {
+          try { await client.collection('messages').delete(recordId); } catch (_) {}
+        }
+        return;
+      }
+      try {
+        final payloadText = record.getStringValue('text');
+        final payload = jsonDecode(payloadText);
+        if (payload['type'] == 'handshake') {
+          final senderId = payload['sender_id']?.toString() ?? '';
+          final senderName = payload['sender_name']?.toString() ?? '';
+          final proposedServer = payload['server_url']?.toString() ?? serverUrl;
+          final roomKey = payload['room_key']?.toString() ?? '';
+          if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
+            if (senderId != curContactId) {
+              final expectedRoomId = EncryptionHelper.deriveRoomId(curContactId, senderId);
+              if (incomingRoomId == expectedRoomId) {
+                await addContact(senderId, senderName, proposedServer);
+                await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
+                
+                final activeIds = prefs.getStringList('active_chats') ?? [];
+                if (!activeIds.contains(senderId)) {
+                  activeIds.add(senderId);
+                  await prefs.setStringList('active_chats', activeIds);
+                }
+
+                await markHandshakeProcessed(recordId);
+                try {
+                  await client.collection('messages').delete(recordId);
+                } catch (_) {}
+
+                _loadContactsAndChats();
+                globalRoomStream.add(record);
+              }
+            } else {
+              await markHandshakeProcessed(recordId);
+            }
+          }
+        }
+      } catch (err) {
+        debugPrint("Error parsing handshake message: $err");
+      }
+      return;
+    }
+
+    // 2. Avatar Updates
+    if (msgType == 'avatar_update' || msgType == 'group_avatar_update') {
+      final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+      String? avatarBase64;
+      final fileField = record.getStringValue('file');
+      if (fileField.isNotEmpty) {
+        try {
+          final fileUrl = client.files.getUrl(record, fileField).toString();
+          final resp = await http.get(Uri.parse(fileUrl));
+          if (resp.statusCode == 200) {
+            final decryptedBytes = (key.isNotEmpty) ? EncryptionHelper.decryptBytes(resp.bodyBytes, key) : resp.bodyBytes;
+            avatarBase64 = base64Encode(decryptedBytes);
+          }
+        } catch (err) {
+          debugPrint("Error downloading avatar: $err");
+        }
+      }
+
+      final encryptedText = record.getStringValue('text');
+      try {
+        final decrypted = (key.isNotEmpty) ? EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId) : encryptedText;
+        final parsed = jsonDecode(decrypted);
+        if (parsed is Map<String, dynamic>) {
+          final contacts = await getContacts();
+          if (msgType == 'avatar_update') {
+            final contactId = parsed['contact_id']?.toString() ?? '';
+            avatarBase64 ??= parsed['avatar_base64']?.toString();
+            if (contactId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+              final cIdx = contacts.indexWhere((c) => c.id == contactId);
+              if (cIdx >= 0) {
+                contacts[cIdx] = Contact(
+                  id: contacts[cIdx].id,
+                  name: contacts[cIdx].name,
+                  serverUrl: contacts[cIdx].serverUrl,
+                  isGroup: contacts[cIdx].isGroup,
+                  avatarBase64: avatarBase64,
+                  creatorId: contacts[cIdx].creatorId,
+                );
+                await saveContacts(contacts);
+                _loadContactsAndChats();
+                globalRoomStream.add(record);
+              }
+            }
+          } else {
+            final groupId = parsed['group_id']?.toString() ?? incomingRoomId;
+            avatarBase64 ??= parsed['group_photo']?.toString();
+            if (groupId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
+              final cIdx = contacts.indexWhere((c) => c.id == groupId);
+              if (cIdx >= 0) {
+                contacts[cIdx] = Contact(
+                  id: contacts[cIdx].id,
+                  name: contacts[cIdx].name,
+                  serverUrl: contacts[cIdx].serverUrl,
+                  isGroup: true,
+                  avatarBase64: avatarBase64,
+                  creatorId: contacts[cIdx].creatorId,
+                );
+                await saveContacts(contacts);
+                _loadContactsAndChats();
+                globalRoomStream.add(record);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      if (!isMe) {
+        try {
+          await client.collection('messages').delete(recordId);
+        } catch (_) {}
+      }
+      return;
+    }
+
+    // 3. Vault Sync
+    if (msgType == 'vault_sync') {
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    // 4. Contact Removed / Chat Cleared / Group Dissolved
+    if (msgType == 'contact_removed') {
+      final contacts = await getContacts();
+      contacts.removeWhere((c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(curContactId, c.id) == incomingRoomId));
+      await saveContacts(contacts);
+
+      final activeIds = prefs.getStringList('active_chats') ?? [];
+      activeIds.removeWhere((id) => (EncryptionHelper.deriveRoomId(curContactId, id) == incomingRoomId || id == incomingRoomId));
+      await prefs.setStringList('active_chats', activeIds);
+      await ChatDatabaseHelper.instance.clearAllMessagesForRoom(incomingRoomId);
+      _loadContactsAndChats();
+      globalRoomStream.add(record);
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    if (msgType == 'chat_cleared') {
+      final activeIds = prefs.getStringList('active_chats') ?? [];
+      activeIds.remove(incomingRoomId);
+      await prefs.setStringList('active_chats', activeIds);
+      await ChatDatabaseHelper.instance.clearAllMessagesForRoom(incomingRoomId);
+      _loadContactsAndChats();
+      globalRoomStream.add(record);
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    if (msgType == 'group_dissolved') {
+      final contacts = await getContacts();
+      contacts.removeWhere((c) => c.id == incomingRoomId);
+      await saveContacts(contacts);
+      final activeIds = prefs.getStringList('active_chats') ?? [];
+      activeIds.remove(incomingRoomId);
+      await prefs.setStringList('active_chats', activeIds);
+      await ChatDatabaseHelper.instance.clearAllMessagesForRoom(incomingRoomId);
+      _loadContactsAndChats();
+      globalRoomStream.add(record);
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    // 5. Regular Message (Text, Link, Media, Video, Audio, Task, Group Invite)
+    final existing = await ChatDatabaseHelper.instance.getMessageById(recordId);
+    if (existing != null) {
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    // Notes to self
+    final selfRoomId = EncryptionHelper.deriveRoomId(curContactId, curContactId);
+    if (incomingRoomId == selfRoomId || incomingRoomId == curContactId) {
+      if (!isMe) {
+        try { await client.collection('messages').delete(recordId); } catch (_) {}
+      }
+      return;
+    }
+
+    final isHaBot = (sender.toLowerCase().contains('assistant') || 
+                     sender.toLowerCase().contains('home') || 
+                     incomingRoomId == 'homeassistant_bot' || 
+                     incomingRoomId == 'home_assistant_local' || 
+                     incomingRoomId == '0z9upx664o2e94e' || 
+                     incomingRoomId.toLowerCase().contains('homeassistant') || 
+                     incomingRoomId.toLowerCase().contains('home_assistant'));
+
+    final contactsList = await getContacts();
+    Contact? matchedContact;
+    if (isHaBot) {
+      matchedContact = Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl);
+    } else {
+      for (final c in contactsList) {
+        final expectedRoomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
+        if (expectedRoomId == incomingRoomId || c.id == incomingRoomId) {
+          matchedContact = c;
+          break;
+        }
+      }
+    }
+
+    final canonicalRoomId = isHaBot ? 'homeassistant_bot' : incomingRoomId;
+    final activeIds = prefs.getStringList('active_chats') ?? [];
+    if (!activeIds.contains(canonicalRoomId)) {
+      activeIds.add(canonicalRoomId);
+      await prefs.setStringList('active_chats', activeIds);
+    }
+
+    final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+    String decryptedText = '';
+    String localFilePath = '';
+
+    // Download media if present
+    final fileField = record.getStringValue('file');
+    if (fileField.isNotEmpty) {
+      try {
+        final fileUrl = client.files.getUrl(record, fileField).toString();
+        final resp = await http.get(Uri.parse(fileUrl));
+        if (resp.statusCode == 200) {
+          Uint8List bytes = resp.bodyBytes;
+          if (key.isNotEmpty) {
+            try {
+              bytes = EncryptionHelper.decryptBytes(bytes, key);
+            } catch (_) {}
+          }
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final targetFile = File('$mediaDir/${recordId}_$fileField');
+          await targetFile.writeAsBytes(bytes);
+          localFilePath = targetFile.path;
+        }
+      } catch (e) {
+        debugPrint("Error downloading media in processAndBurnIncomingRecord: $e");
+      }
+    }
+
+    // Decrypt text
+    final encryptedText = record.getStringValue('text');
+    if (encryptedText.isNotEmpty) {
+      if (isHaBot) {
+        decryptedText = encryptedText;
+      } else if (key.isNotEmpty) {
+        try {
+          decryptedText = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+        } catch (_) {
+          decryptedText = encryptedText;
+        }
+      } else {
+        decryptedText = encryptedText;
+      }
+    }
+
+    if (msgType == 'task') {
+      try {
+        final taskMap = jsonDecode(decryptedText);
+        await saveIncomingTaskForCalendar(taskMap, recordId, sender, fileUrl: localFilePath, roomKey: key, roomId: incomingRoomId);
+      } catch (_) {}
+    } else if (msgType == 'group_invite') {
+      try {
+        final parsed = jsonDecode(decryptedText);
+        if (parsed is Map<String, dynamic>) {
+          final groupId = parsed['id']?.toString() ?? '';
+          final groupName = parsed['name']?.toString() ?? 'Gruppe';
+          final groupKey = parsed['group_key']?.toString() ?? '';
+          final homeServer = parsed['home_server']?.toString() ?? serverUrl;
+          final groupPhoto = parsed['group_photo']?.toString();
+          if (groupId.isNotEmpty && groupKey.isNotEmpty) {
+            await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
+            await EncryptionHelper.saveRoomKey(groupId, groupKey);
+            final activeList = prefs.getStringList('active_chats') ?? [];
+            if (!activeList.contains(groupId)) {
+              activeList.add(groupId);
+              await prefs.setStringList('active_chats', activeList);
+            }
+            _loadContactsAndChats();
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Save to SQLite
+    final localMsg = LocalChatMessage(
+      id: recordId,
+      roomId: incomingRoomId,
+      sender: sender,
+      type: msgType.isNotEmpty ? msgType : (localFilePath.isNotEmpty ? 'image' : 'text'),
+      text: decryptedText,
+      fileLocalPath: localFilePath,
+      created: record.created.isNotEmpty ? record.created : DateTime.now().toUtc().toIso8601String(),
+      updated: record.updated.isNotEmpty ? record.updated : DateTime.now().toUtc().toIso8601String(),
+      isMe: isMe ? 1 : 0,
+      isRead: isMe ? 1 : 0,
+    );
+    await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+
+    // BURN IT IMMEDIATELY FROM SERVER!
+    if (!isMe) {
+      try {
+        await client.collection('messages').delete(recordId);
+        debugPrint("EPHEMERAL_RELAY: [BURN] Record $recordId deleted from PocketBase & MinIO.");
+      } catch (err) {
+        debugPrint("EPHEMERAL_RELAY: Delete error for $recordId: $err");
+      }
+    }
+
+    globalMessageStream.add(record);
+
+    // Notifications
+    if (!isMe && !kIsWeb && Platform.isAndroid) {
+      final displayTitle = matchedContact != null
+          ? (matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name)
+          : (sender.isNotEmpty ? sender : 'Neue Nachricht');
+
+      String notifContent = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
+      if (msgType == 'image') notifContent = '📷 Foto';
+      if (msgType == 'video') notifContent = '🎥 Video';
+      if (msgType == 'audio') notifContent = '🎤 Sprachnachricht';
+      if (msgType == 'task') notifContent = '📌 Aufgabe / Termin';
+      if (msgType == 'group_invite') notifContent = '👥 Gruppeneinladung';
+
+      showAppNotification(canonicalRoomId, displayTitle, notifContent);
     }
   }
 
@@ -2168,407 +2369,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final unsub = await client.collection('messages').subscribe('*', (e) async {
           debugPrint("SSE Event empfangen von $url: ${e.action} - Room: ${e.record?.getStringValue('room')} - Type: ${e.record?.getStringValue('type')}");
           if ((e.action == 'create' || e.action == 'update') && e.record != null) {
-            final incomingRoomId = e.record!.getStringValue('room');
-            final sender = e.record!.getStringValue('sender');
-
-            globalMessageStream.add(e.record!);
-
-            if (_notifiedMessageIds.contains(e.record!.id)) return;
-            _notifiedMessageIds.add(e.record!.id);
-
-            final msgType = e.record!.getStringValue('type');
-
-            // 1. Vault Sync & Revoke (Multi-device account live synchronization)
-            if (incomingRoomId == 'vault_$myContactId') {
-              if (msgType == 'vault_sync') {
-                try {
-                  final payloadText = e.record!.getStringValue('text');
-                  final Map<String, dynamic> data = jsonDecode(payloadText);
-                  final String updatedAt = data['updated_at'] ?? '';
-
-                  final prefs = await SharedPreferences.getInstance();
-                  final String lastSync = prefs.getString('last_vault_sync') ?? '';
-                  if (updatedAt.isNotEmpty && updatedAt == lastSync) return;
-                  await prefs.setString('last_vault_sync', updatedAt);
-
-                  if (data.containsKey('contacts_list')) {
-                    final List<dynamic> newContacts = data['contacts_list'] ?? [];
-                    await prefs.setString('contacts_list', jsonEncode(newContacts));
-                  }
-
-                  if (data.containsKey('active_chats')) {
-                    final List<dynamic> newActiveChats = data['active_chats'] ?? [];
-                    await prefs.setStringList('active_chats', newActiveChats.map((e) => e.toString()).toList());
-                  }
-
-                  if (data.containsKey('room_keys')) {
-                    final Map<String, dynamic> newKeys = data['room_keys'] ?? {};
-                    for (final entry in newKeys.entries) {
-                      await EncryptionHelper.saveRoomKey(entry.key, entry.value.toString());
-                    }
-                  }
-
-                  if (data.containsKey('my_avatar_base64') && (data['my_avatar_base64'] as String).isNotEmpty) {
-                    await prefs.setString('my_avatar_base64', data['my_avatar_base64']);
-                  }
-
-                  if (data.containsKey('ha_url')) await prefs.setString('ha_url', data['ha_url']);
-                  if (data.containsKey('ha_token')) await prefs.setString('ha_token', data['ha_token']);
-                  if (data.containsKey('ha_agent_id')) await prefs.setString('ha_agent_id', data['ha_agent_id']);
-                  if (data.containsKey('ha_stt_engine_id')) await prefs.setString('ha_stt_engine_id', data['ha_stt_engine_id']);
-                  if (data.containsKey('ha_chat_enabled')) await prefs.setBool('ha_chat_enabled', data['ha_chat_enabled']);
-
-                  _loadContactsAndChats();
-                  globalRoomStream.add(e.record!);
-                  debugPrint("DEBUG_VAULT: Vault-Update empfangen und synchronisiert.");
-                } catch (err) {
-                  debugPrint("DEBUG_VAULT ERROR: $err");
-                }
-                return;
-              } else if (msgType == 'vault_revoke') {
-                try {
-                  final prefs = await SharedPreferences.getInstance();
-                  await prefs.clear();
-                  myUsername = "";
-                  myContactId = "";
-                  if (mounted) {
-                    Navigator.pushAndRemoveUntil(
-                      context,
-                      MaterialPageRoute(builder: (context) => const UsernameScreen()),
-                      (route) => false,
-                    );
-                  }
-                } catch (_) {}
-                return;
-              }
-            }
-
-            // 2. Chat Cleared, Contact Removed & Group Dissolved handlers
-            if (msgType == 'contact_removed') {
-              final contacts = await getContacts();
-              contacts.removeWhere((c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId));
-              await saveContacts(contacts);
-
-              final prefs = await SharedPreferences.getInstance();
-              final activeIds = prefs.getStringList('active_chats') ?? [];
-              activeIds.removeWhere((id) => (EncryptionHelper.deriveRoomId(myContactId, id) == incomingRoomId || id == incomingRoomId));
-              await prefs.setStringList('active_chats', activeIds);
-              await prefs.remove('last_read_$incomingRoomId');
-
-              _loadContactsAndChats();
-              globalRoomStream.add(e.record!);
-              return;
-            }
-
-            if (msgType == 'chat_cleared') {
-              final prefs = await SharedPreferences.getInstance();
-              final activeIds = prefs.getStringList('active_chats') ?? [];
-              final matched = _contacts.firstWhere(
-                (c) => (c.isGroup ? c.id == incomingRoomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == incomingRoomId),
-                orElse: () => Contact(id: '', name: '', serverUrl: ''),
-              );
-              if (matched.id.isNotEmpty) {
-                activeIds.remove(matched.id);
-                activeIds.remove(incomingRoomId);
-                await prefs.setStringList('active_chats', activeIds);
-                await prefs.remove('last_read_$incomingRoomId');
-                _loadContactsAndChats();
-                globalRoomStream.add(e.record!);
-              }
-              return;
-            }
-
-            if (msgType == 'group_dissolved') {
-              final contacts = await getContacts();
-              contacts.removeWhere((c) => c.id == incomingRoomId);
-              await saveContacts(contacts);
-
-              final prefs = await SharedPreferences.getInstance();
-              final activeIds = prefs.getStringList('active_chats') ?? [];
-              activeIds.remove(incomingRoomId);
-              await prefs.setStringList('active_chats', activeIds);
-
-              _loadContactsAndChats();
-              globalRoomStream.add(e.record!);
-              return;
-            }
-
-            final prefs = await SharedPreferences.getInstance();
-            final curContactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
-            final curUsername = getSavedUsername(prefs);
-
-            debugPrint("DEBUG_TEST: [FG] Event erhalten: action=${e.action}, room=$incomingRoomId, sender=$sender, type=$msgType");
-            debugPrint("DEBUG_TEST: [FG] Eigene Daten: curUsername='$curUsername', curContactId='$curContactId', myUsername='$myUsername', myContactId='$myContactId'");
-
-            final isMe = isMeSender(sender, prefs);
-            debugPrint("DEBUG_TEST: [FG] isMeSender check: $isMe (sender='$sender')");
-
-            // 1. Don't notify if I am the sender of this message
-            if (isMe) {
-              debugPrint("DEBUG_TEST: [FG] Nachricht ist von mir selbst -> KEINE Benachrichtigung.");
-              return;
-            }
-
-            // 2. Don't notify for notes to self
-            final selfRoomId = EncryptionHelper.deriveRoomId(curContactId, curContactId);
-            if (incomingRoomId == selfRoomId || incomingRoomId == curContactId) {
-              debugPrint("DEBUG_TEST: [FG] Notizen an mich selbst -> KEINE Benachrichtigung.");
-              return;
-            }
-
-            // Check if this is a handshake message!
-            if (msgType == 'handshake') {
-              if (await isHandshakeProcessed(e.record!.id)) return;
-              try {
-                final payloadText = e.record!.getStringValue('text');
-                final payload = jsonDecode(payloadText);
-                if (payload['type'] == 'handshake') {
-                  final senderId = payload['sender_id']?.toString() ?? '';
-                  final senderName = payload['sender_name']?.toString() ?? '';
-                  final proposedServer = payload['server_url']?.toString() ?? serverUrl;
-                  final roomKey = payload['room_key']?.toString() ?? '';
-                  if (senderId.isNotEmpty && senderName.isNotEmpty && roomKey.isNotEmpty) {
-                    await addContact(senderId, senderName, proposedServer);
-                    await EncryptionHelper.saveRoomKey(incomingRoomId, roomKey);
-                    
-                    // Add to active chats list so it shows up in Chats tab!
-                    final activeIds = prefs.getStringList('active_chats') ?? [];
-                    if (!activeIds.contains(senderId)) {
-                      activeIds.add(senderId);
-                      await prefs.setStringList('active_chats', activeIds);
-                    }
-
-                    await markHandshakeProcessed(e.record!.id);
-                    try {
-                      await client.collection('messages').delete(e.record!.id);
-                    } catch (_) {}
-
-                    _initPocketBaseConnection(); // Reconnect listeners to include the new server!
-                    globalRoomStream.add(e.record!); // Signals other parts to reload
-                  }
-                }
-              } catch (err) {
-                debugPrint("Error parsing handshake message: $err");
-              }
-              return;
-            }
-
-            // Check if this room belongs to one of our contacts or is Home Assistant
-            final isHaBot = (sender.toLowerCase().contains('assistant') || 
-                             sender.toLowerCase().contains('home') || 
-                             incomingRoomId == 'homeassistant_bot' || 
-                             incomingRoomId == 'home_assistant_local' || 
-                             incomingRoomId == '0z9upx664o2e94e' || 
-                             incomingRoomId.toLowerCase().contains('homeassistant') || 
-                             incomingRoomId.toLowerCase().contains('home_assistant'));
-
-            final contactsList = await getContacts();
-            Contact? matchedContact;
-            if (isHaBot) {
-              matchedContact = Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl);
-            } else {
-              for (final c in contactsList) {
-                final expectedRoomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
-                if (expectedRoomId == incomingRoomId || c.id == incomingRoomId) {
-                  matchedContact = c;
-                  break;
-                }
-              }
-            }
-
-            debugPrint("DEBUG_TEST: [FG] Matched Contact: ${matchedContact?.name} (id: ${matchedContact?.id})");
-
-            final canonicalRoomId = isHaBot ? 'homeassistant_bot' : incomingRoomId;
-            final activeIds = prefs.getStringList('active_chats') ?? [];
-            if (!activeIds.contains(canonicalRoomId)) {
-              activeIds.add(canonicalRoomId);
-              await prefs.setStringList('active_chats', activeIds);
-            }
-
-            final type = e.record!.getStringValue('type');
-            final isAvatarUpdate = (type == 'avatar_update' || type == 'group_avatar_update');
-
-            if (!isAvatarUpdate && mounted) {
-              setState(() {
-                unreadCounts[canonicalRoomId] = (unreadCounts[canonicalRoomId] ?? 0) + 1;
-                if (incomingRoomId != canonicalRoomId) {
-                  unreadCounts[incomingRoomId] = (unreadCounts[incomingRoomId] ?? 0) + 1;
-                }
-              });
-            }
-
-            String content = 'Neue Nachricht';
-
-            if (type == 'text' || type == 'link') {
-              final encryptedText = e.record!.getStringValue('text');
-              if (isHaBot) {
-                content = encryptedText;
-              } else {
-                final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-                content = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-                debugPrint("DEBUG_TEST: [FG] Entschlüsselt: raw='$encryptedText' -> decrypted='$content'");
-              }
-            } else if (type == 'task') {
-              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-              final encryptedText = e.record!.getStringValue('text');
-              String taskTitle = 'Aufgabe / Termin';
-              try {
-                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-                final taskMap = jsonDecode(decrypted);
-                taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
-                final fileField = e.record!.getStringValue('file');
-                String taskFileUrl = '';
-                if (fileField.isNotEmpty) {
-                  taskFileUrl = pb.files.getUrl(e.record!, fileField).toString();
-                }
-                await saveIncomingTaskForCalendar(taskMap, e.record!.id, sender, fileUrl: taskFileUrl, roomKey: key, roomId: incomingRoomId);
-              } catch (_) {}
-              content = '📌 Aufgabe: $taskTitle';
-            } else if (type == 'group_invite') {
-              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-              final encryptedText = e.record!.getStringValue('text');
-              String groupName = 'Gruppe';
-              try {
-                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-                final parsed = jsonDecode(decrypted);
-                if (parsed is Map<String, dynamic>) {
-                  final groupId = parsed['id']?.toString() ?? '';
-                  groupName = parsed['name']?.toString() ?? 'Gruppe';
-                  final groupKey = parsed['group_key']?.toString() ?? '';
-                  final homeServer = parsed['home_server']?.toString() ?? serverUrl;
-                  final groupPhoto = parsed['group_photo']?.toString();
-
-                  if (groupId.isNotEmpty && groupKey.isNotEmpty) {
-                    await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
-                    await EncryptionHelper.saveRoomKey(groupId, groupKey);
-
-                    final prefs = await SharedPreferences.getInstance();
-                    final activeIds = prefs.getStringList('active_chats') ?? [];
-                    if (!activeIds.contains(groupId)) {
-                      activeIds.add(groupId);
-                      await prefs.setStringList('active_chats', activeIds);
-                    }
-
-                    syncCloudVault();
-                    _loadContactsAndChats();
-                  }
-                }
-              } catch (err) {
-                debugPrint("Fehler beim Verarbeiten von group_invite: $err");
-              }
-              content = '👥 Du wurdest zur Gruppe "$groupName" hinzugefügt!';
-            } else if (type == 'avatar_update') {
-              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-              String? avatarBase64;
-              final fileField = e.record!.getStringValue('file');
-              if (fileField.isNotEmpty) {
-                try {
-                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
-                  final resp = await http.get(Uri.parse(fileUrl));
-                  if (resp.statusCode == 200) {
-                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, key);
-                    avatarBase64 = base64Encode(decryptedBytes);
-                  }
-                } catch (err) {
-                  debugPrint("Error downloading/decrypting avatar: $err");
-                }
-              }
-
-              final encryptedText = e.record!.getStringValue('text');
-              try {
-                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-                final parsed = jsonDecode(decrypted);
-                if (parsed is Map<String, dynamic>) {
-                  final contactId = parsed['contact_id']?.toString() ?? '';
-                  avatarBase64 ??= parsed['avatar_base64']?.toString();
-
-                  if (contactId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
-                    final contacts = await getContacts();
-                    final cIdx = contacts.indexWhere((c) => c.id == contactId);
-                    if (cIdx >= 0) {
-                      contacts[cIdx] = Contact(
-                        id: contacts[cIdx].id,
-                        name: contacts[cIdx].name,
-                        serverUrl: contacts[cIdx].serverUrl,
-                        isGroup: contacts[cIdx].isGroup,
-                        avatarBase64: avatarBase64,
-                        creatorId: contacts[cIdx].creatorId,
-                      );
-                      await saveContacts(contacts);
-                      _loadContactsAndChats();
-                      globalRoomStream.add(e.record!);
-                    }
-                  }
-                }
-              } catch (err) {
-                debugPrint("Fehler beim Verarbeiten von avatar_update: $err");
-              }
-              content = '👤 Profilbild wurde aktualisiert.';
-            } else if (type == 'group_avatar_update') {
-              final key = await EncryptionHelper.getRoomKey(incomingRoomId);
-              String? avatarBase64;
-              final fileField = e.record!.getStringValue('file');
-              if (fileField.isNotEmpty) {
-                try {
-                  final fileUrl = pb.files.getUrl(e.record!, fileField).toString();
-                  final resp = await http.get(Uri.parse(fileUrl));
-                  if (resp.statusCode == 200) {
-                    final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, key);
-                    avatarBase64 = base64Encode(decryptedBytes);
-                  }
-                } catch (err) {
-                  debugPrint("Error downloading/decrypting group avatar: $err");
-                }
-              }
-
-              final encryptedText = e.record!.getStringValue('text');
-              try {
-                final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-                final parsed = jsonDecode(decrypted);
-                if (parsed is Map<String, dynamic>) {
-                  final groupId = parsed['group_id']?.toString() ?? incomingRoomId;
-                  avatarBase64 ??= parsed['group_photo']?.toString();
-
-                  if (groupId.isNotEmpty && avatarBase64 != null && avatarBase64.isNotEmpty) {
-                    final contacts = await getContacts();
-                    final cIdx = contacts.indexWhere((c) => c.id == groupId);
-                    if (cIdx >= 0) {
-                      contacts[cIdx] = Contact(
-                        id: contacts[cIdx].id,
-                        name: contacts[cIdx].name,
-                        serverUrl: contacts[cIdx].serverUrl,
-                        isGroup: true,
-                        avatarBase64: avatarBase64,
-                        creatorId: contacts[cIdx].creatorId,
-                      );
-                      await saveContacts(contacts);
-                      _loadContactsAndChats();
-                      globalRoomStream.add(e.record!);
-                    }
-                  }
-                }
-              } catch (err) {
-                debugPrint("Fehler beim Verarbeiten von group_avatar_update: $err");
-              }
-              content = '👥 Gruppenbild wurde aktualisiert.';
-            } else if (type == 'video') {
-              content = '🎥 Video';
-            } else if (type == 'audio') {
-              content = '🎤 Sprachnachricht';
-            } else if (type == 'image' || e.record!.getStringValue('file').isNotEmpty) {
-              final caption = e.record!.getStringValue('text').trim();
-              content = caption.isNotEmpty ? '📷 $caption' : '📷 Foto';
-            }
-
-            // Notification
-            final isAndroid = !kIsWeb && Platform.isAndroid;
-            if (isAndroid && !isAvatarUpdate) {
-              final displayTitle = matchedContact != null
-                  ? (matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name)
-                  : (sender.isNotEmpty ? sender : 'Neue Nachricht');
-              debugPrint("DEBUG_TEST: [FG] Rufe showAppNotification auf: Raum=$canonicalRoomId, Titel='$displayTitle', Text='$content'");
-              showAppNotification(canonicalRoomId, displayTitle, content);
-            }
+            await processAndBurnIncomingRecord(client, e.record!);
+            _loadUnreadCounts();
           }
         });
         _activeSubscriptions[url] = unsub;
@@ -4632,93 +4434,48 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   void _loadMessages() async {
-    if (_isHomeAssistantRoom) {
-      final prefs = await SharedPreferences.getInstance();
-      final jsonStr = prefs.getString('ha_chat_messages_homeassistant_bot') ?? '[]';
-      List<RecordModel> localMsgs = [];
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        for (final item in decoded) {
-          if (item is Map<String, dynamic>) {
-            Map<String, dynamic> cleanItem = Map<String, dynamic>.from(item);
-            if (cleanItem.containsKey('data') && cleanItem['data'] is Map<String, dynamic>) {
-              final nestedData = cleanItem['data'] as Map<String, dynamic>;
-              cleanItem.addAll(nestedData);
-              cleanItem.remove('data');
-            }
-            localMsgs.add(RecordModel.fromJson(cleanItem));
-          }
-        }
-      } catch (e) {
-        debugPrint("Error parsing HA local messages: $e");
-      }
-
-      try {
-        final pbResult = await _pb.collection('messages').getList(
-          filter: 'room = "${widget.roomId}" || room = "homeassistant_bot" || sender ~ "Home Assistant"',
-          sort: '-created',
-        );
-        for (final item in pbResult.items) {
-          localMsgs.add(item);
-        }
-      } catch (e) {
-        debugPrint("Error fetching PB HA messages: $e");
-      }
-
-      localMsgs = _deduplicateMessages(localMsgs);
-
-      if (mounted) {
-        setState(() {
-          messages = _deduplicateMessages(localMsgs);
-        });
-        _saveHomeAssistantMessages();
-      }
-      return;
-    }
-
     final key = await EncryptionHelper.getRoomKey(widget.roomId);
     if (key.isNotEmpty) {
       _roomKey = key;
     }
+
     try {
-      final result = await _pb.collection('messages').getList(filter: 'room = "${widget.roomId}"', sort: '-created');
-      
-      for (final item in result.items) {
-        final type = item.getStringValue('type');
-        if (type == 'avatar_update' || type == 'group_avatar_update') {
-          _processAvatarMessage(item);
-        }
-      }
-
-      final filteredMessages = result.items.where((m) {
-        final type = m.getStringValue('type');
-        return type != 'avatar_update' && type != 'group_avatar_update';
-      }).toList();
-
+      final localMsgs = await ChatDatabaseHelper.instance.getMessagesForRoom(widget.roomId);
       if (mounted) {
-        setState(() { messages = filteredMessages; });
+        setState(() {
+          messages = localMsgs.map((m) => m.toRecordModel()).toList();
+        });
       }
-      
-      // Speichere den exakten Zeitstempel der neuesten Nachricht auf dem Server als gelesen
-      if (filteredMessages.isNotEmpty) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('last_read_${widget.roomId}', filteredMessages.first.created);
-      }
+      await ChatDatabaseHelper.instance.markRoomAsRead(widget.roomId);
     } catch (e) {
-      debugPrint("Fehler beim Laden: $e");
+      debugPrint("Fehler beim Laden der Nachrichten aus SQLite: $e");
     }
   }
 
   Future<void> _playEncryptedVideo(String url) async {
-    if (_roomKey == null) return;
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
-      );
-    }
-
     try {
+      String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
+      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+        final result = await OpenFilex.open(cleanPath);
+        if (result.type != ResultType.done) {
+          try {
+            await launchUrl(
+              Uri.file(cleanPath),
+              mode: LaunchMode.externalApplication,
+            );
+          } catch (_) {}
+        }
+        return;
+      }
+
+      if (_roomKey == null) return;
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+        );
+      }
+
       final urlBytes = utf8.encode(url);
       final urlHash = sha256.convert(urlBytes).toString();
       final tempDir = await getTemporaryDirectory();
@@ -4764,192 +4521,22 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final isLink = text.startsWith('http://') || text.startsWith('https://');
     _messageController.clear();
 
-    if (_isHomeAssistantRoom) {
-      final userText = text;
-      final nowStr = DateTime.now().toIso8601String();
-      final userSender = myUsername.isEmpty ? 'Du' : myUsername;
-      final userMsgRecord = RecordModel.fromJson({
-        'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_user',
-        'created': nowStr,
-        'updated': nowStr,
-        'room': 'homeassistant_bot',
-        'text': userText,
-        'type': isLink ? 'link' : 'text',
-        'sender': userSender,
-      });
-
-      setState(() {
-        messages.insert(0, userMsgRecord);
-      });
-      _saveHomeAssistantMessages();
-
-      try {
-        await _pb.collection('messages').create(body: {
-          'room': 'homeassistant_bot',
-          'sender': userSender,
-          'text': userText,
-          'type': isLink ? 'link' : 'text',
-        });
-      } catch (e) {
-        debugPrint("Error persisting user HA msg to PB: $e");
-      }
-
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final haUrl = prefs.getString('ha_url') ?? widget.serverUrl;
-        final haToken = prefs.getString('ha_token') ?? '';
-
-        if (haToken.isEmpty) {
-          final errRecord = RecordModel.fromJson({
-            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
-            'created': DateTime.now().toIso8601String(),
-            'updated': DateTime.now().toIso8601String(),
-            'room': 'homeassistant_bot',
-            'text': '❌ Kein Access Token gespeichert. Bitte scanne den Home Assistant Token-QR-Code erneut.',
-            'type': 'text',
-            'sender': 'Home Assistant',
-          });
-          if (mounted) {
-            setState(() { messages.insert(0, errRecord); });
-            _saveHomeAssistantMessages();
-          }
-          return;
-        }
-
-        final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
-        final haWebhookId = prefs.getString('ha_webhook_id') ?? '';
-
-        http.Response response;
-        if (haWebhookId.isNotEmpty) {
-          final webhookEndpoint = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId');
-          response = await http.post(
-            webhookEndpoint,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'type': 'message',
-              'message': userText,
-              'text': userText,
-              'token': haToken,
-            }),
-          ).timeout(const Duration(seconds: 15));
-        } else {
-          final endpoint = Uri.parse('$cleanHaUrl/api/conversation/process');
-          response = await http.post(
-            endpoint,
-            headers: {
-              'Authorization': 'Bearer $haToken',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'text': userText,
-              'language': 'de',
-            }),
-          ).timeout(const Duration(seconds: 15));
-        }
-
-        if (response.statusCode == 200) {
-          final resData = jsonDecode(response.body);
-          String replyText = '';
-          if (resData is Map<String, dynamic>) {
-            final rawResp = resData['response'];
-            if (rawResp is String) {
-              replyText = rawResp;
-            } else if (rawResp is Map<String, dynamic>) {
-              replyText = rawResp['speech']?['plain']?['speech']?.toString() ??
-                          rawResp['speech']?['plain']?['text']?.toString() ??
-                          '';
-            }
-            if (replyText.isEmpty) {
-              replyText = resData['message']?.toString() ?? resData['text']?.toString() ?? '';
-            }
-          }
-          if (replyText.isEmpty) {
-            replyText = 'Aktion ausgeführt.';
-          }
-
-          final botRecord = RecordModel.fromJson({
-            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_bot',
-            'created': DateTime.now().toIso8601String(),
-            'updated': DateTime.now().toIso8601String(),
-            'room': 'homeassistant_bot',
-            'text': replyText,
-            'type': 'text',
-            'sender': 'Home Assistant',
-          });
-
-          if (mounted) {
-            setState(() { messages.insert(0, botRecord); });
-            _saveHomeAssistantMessages();
-          }
-
-          try {
-            await _pb.collection('messages').create(body: {
-              'room': 'homeassistant_bot',
-              'sender': 'Home Assistant',
-              'text': replyText,
-              'type': 'text',
-            });
-          } catch (e) {
-            debugPrint("Error persisting HA bot reply to PB: $e");
-          }
-        } else if (response.statusCode == 401) {
-          final errRecord = RecordModel.fromJson({
-            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
-            'created': DateTime.now().toIso8601String(),
-            'updated': DateTime.now().toIso8601String(),
-            'room': 'homeassistant_bot',
-            'text': '❌ Token ungültig oder abgelaufen (HTTP 401). Bitte scanne den Home Assistant Token-QR-Code erneut.',
-            'type': 'text',
-            'sender': 'Home Assistant',
-          });
-          if (mounted) {
-            setState(() { messages.insert(0, errRecord); });
-            _saveHomeAssistantMessages();
-          }
-        } else {
-          final errRecord = RecordModel.fromJson({
-            'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
-            'created': DateTime.now().toIso8601String(),
-            'updated': DateTime.now().toIso8601String(),
-            'room': 'homeassistant_bot',
-            'text': '❌ Home Assistant Fehler (${response.statusCode}): ${response.body}',
-            'type': 'text',
-            'sender': 'Home Assistant',
-          });
-          if (mounted) {
-            setState(() { messages.insert(0, errRecord); });
-            _saveHomeAssistantMessages();
-          }
-        }
-      } catch (e) {
-        debugPrint("HA conversation error: $e");
-        final errRecord = RecordModel.fromJson({
-          'id': 'ha_msg_${DateTime.now().millisecondsSinceEpoch}_err',
-          'created': DateTime.now().toIso8601String(),
-          'updated': DateTime.now().toIso8601String(),
-          'room': 'homeassistant_bot',
-          'text': '❌ Keine Verbindung zu Home Assistant. Bitte prüfe Netzwerk/IP-Adresse ($e).',
-          'type': 'text',
-          'sender': 'Home Assistant',
-        });
-        if (mounted) {
-          setState(() { messages.insert(0, errRecord); });
-          _saveHomeAssistantMessages();
-        }
-      }
-      return;
-    }
-
     String textToSend = text;
     if (_roomKey != null) {
       textToSend = EncryptionHelper.encryptText(text, _roomKey!);
     }
+
+    final prefs = await SharedPreferences.getInstance();
+    final curUsername = getSavedUsername(prefs);
+    final effectiveSender = curUsername.isNotEmpty ? curUsername : myUsername;
 
     if (_editingMessage != null) {
       final msgToUpdate = _editingMessage!;
       setState(() {
         _editingMessage = null;
       });
+      await ChatDatabaseHelper.instance.updateMessageText(msgToUpdate.id, text);
+      _loadMessages();
       try {
         final updatedRecord = await _pb.collection('messages').update(msgToUpdate.id, body: {
           'text': textToSend,
@@ -4960,18 +4547,35 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         debugPrint("Fehler beim Bearbeiten der Nachricht: $e");
       }
     } else {
-      final prefs = await SharedPreferences.getInstance();
-      final curUsername = getSavedUsername(prefs);
-      final newRecord = await _pb.collection('messages').create(body: {
-        'room': widget.roomId,
-        'text': textToSend,
-        'type': isLink ? 'link' : 'text',
-        'sender': curUsername.isNotEmpty ? curUsername : myUsername,
-      });
-      globalMessageStream.add(newRecord);
       try {
-        await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
-      } catch (_) {}
+        final newRecord = await _pb.collection('messages').create(body: {
+          'room': widget.roomId,
+          'text': textToSend,
+          'type': isLink ? 'link' : 'text',
+          'sender': effectiveSender,
+        });
+
+        final localMsg = LocalChatMessage(
+          id: newRecord.id,
+          roomId: widget.roomId,
+          sender: effectiveSender,
+          type: isLink ? 'link' : 'text',
+          text: text,
+          created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
+          updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+
+        globalMessageStream.add(newRecord);
+        try {
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+        } catch (_) {}
+      } catch (e) {
+        debugPrint("Fehler beim Senden der Nachricht an PB: $e");
+      }
     }
   }
 
@@ -5043,6 +4647,25 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             }
           },
         );
+
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final localSavedFile = File('$mediaDir/${newRecord.id}_voice.wav');
+        await File(path).copy(localSavedFile.path);
+
+        final localMsg = LocalChatMessage(
+          id: newRecord.id,
+          roomId: widget.roomId,
+          sender: myUsername,
+          type: 'audio',
+          text: '',
+          fileLocalPath: localSavedFile.path,
+          created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
+          updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
 
         if (mounted) {
           setState(() {
@@ -5293,6 +4916,25 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             }
           },
         );
+
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final localSavedFile = File('$mediaDir/${newRecord.id}_$fileName');
+        await localSavedFile.writeAsBytes(bytes);
+
+        final localMsg = LocalChatMessage(
+          id: newRecord.id,
+          roomId: widget.roomId,
+          sender: effectiveSender,
+          type: isVideo ? 'video' : 'image',
+          text: '',
+          fileLocalPath: localSavedFile.path,
+          created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
+          updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
 
         if (mounted) {
           setState(() {
@@ -7120,6 +6762,48 @@ class _AudioBubbleState extends State<AudioBubble> {
     });
 
     try {
+      String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
+      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+        final localFile = File(cleanPath);
+        final bytes = await localFile.readAsBytes();
+        // Check if WAV header (RIFF)
+        final isPlainWav = (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46);
+        if (isPlainWav || widget.roomKey == null) {
+          if (mounted) {
+            setState(() {
+              _decryptedFile = localFile;
+              _isDecrypting = false;
+            });
+            _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+          }
+          return;
+        } else {
+          try {
+            final decryptedBytes = EncryptionHelper.decryptBytes(bytes, widget.roomKey!);
+            final tempDir = await getTemporaryDirectory();
+            final tempDecrypted = File('${tempDir.path}/decrypted_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
+            await tempDecrypted.writeAsBytes(decryptedBytes);
+            if (mounted) {
+              setState(() {
+                _decryptedFile = tempDecrypted;
+                _isDecrypting = false;
+              });
+              _audioPlayer.setSource(DeviceFileSource(tempDecrypted.path)).catchError((_) {});
+            }
+            return;
+          } catch (_) {
+            if (mounted) {
+              setState(() {
+                _decryptedFile = localFile;
+                _isDecrypting = false;
+              });
+              _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+            }
+            return;
+          }
+        }
+      }
+
       final urlBytes = utf8.encode(widget.fileUrl);
       final urlHash = sha256.convert(urlBytes).toString();
       final tempDir = await getTemporaryDirectory();
@@ -7775,18 +7459,15 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
 
   void _loadMedia() async {
     try {
-      final result = await _pb.collection('messages').getFullList(
-        filter: 'room = "${widget.roomId}" && (type = "image" || type = "video")',
-        sort: '-created',
-      );
+      final localMedia = await ChatDatabaseHelper.instance.getMediaForRoom(widget.roomId);
       if (mounted) {
         setState(() {
-          _mediaMessages = result;
+          _mediaMessages = localMedia.map((m) => m.toRecordModel()).toList();
           _isLoading = false;
         });
       }
     } catch (e) {
-      debugPrint("Fehler beim Laden der Galerie: $e");
+      debugPrint("Fehler beim Laden der Galerie aus SQLite: $e");
       if (mounted) {
         setState(() {
           _error = e.toString();
@@ -7797,25 +7478,39 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
   }
 
   Future<void> _playEncryptedVideo(String url) async {
-    if (widget.roomKey == null) {
-      try {
-        await launchUrl(
-          Uri.parse(url),
-          mode: LaunchMode.externalApplication,
-        );
-      } catch (e) {
-        debugPrint("Fehler beim Abspielen des Videos: $e");
-      }
-      return;
-    }
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
-      );
-    }
-
     try {
+      String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
+      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+        final result = await OpenFilex.open(cleanPath);
+        if (result.type != ResultType.done) {
+          try {
+            await launchUrl(
+              Uri.file(cleanPath),
+              mode: LaunchMode.externalApplication,
+            );
+          } catch (_) {}
+        }
+        return;
+      }
+
+      if (widget.roomKey == null) {
+        try {
+          await launchUrl(
+            Uri.file(url),
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (e) {
+          debugPrint("Fehler beim Abspielen des Videos: $e");
+        }
+        return;
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+        );
+      }
+
       final urlBytes = utf8.encode(url);
       final urlHash = sha256.convert(urlBytes).toString();
       final tempDir = await getTemporaryDirectory();
@@ -7831,10 +7526,13 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
         }
       }
 
-      await launchUrl(
-        Uri.file(localFile.path),
-        mode: LaunchMode.externalApplication,
-      );
+      final result = await OpenFilex.open(localFile.path);
+      if (result.type != ResultType.done) {
+        await launchUrl(
+          Uri.file(localFile.path),
+          mode: LaunchMode.externalApplication,
+        );
+      }
     } catch (e) {
       debugPrint("Fehler beim Entschlüsseln/Abspielen des Videos: $e");
       if (mounted) {
@@ -8293,6 +7991,34 @@ class _EncryptedImageState extends State<EncryptedImage> {
     });
 
     try {
+      String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
+      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+        final localFile = File(cleanPath);
+        final bytes = await localFile.readAsBytes();
+        final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
+                             (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
+                             (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
+                             (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
+        Uint8List decryptedBytes;
+        if (isPlainImage || widget.roomKey.isEmpty) {
+          decryptedBytes = bytes;
+        } else {
+          try {
+            decryptedBytes = EncryptionHelper.decryptBytes(bytes, widget.roomKey);
+          } catch (_) {
+            decryptedBytes = bytes;
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _decryptedFile = localFile;
+            _decryptedBytes = decryptedBytes;
+            _isLoading = false;
+          });
+        }
+        return;
+      }
+
       if (!kIsWeb) {
         final urlBytes = utf8.encode(widget.fileUrl);
         final urlHash = sha256.convert(urlBytes).toString();
