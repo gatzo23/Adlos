@@ -178,13 +178,14 @@ void main() async {
       }
 
       final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
-        'adlos_chat_notifications',
-        'Adlos Nachrichten',
-        description: 'Benachrichtigungen für neue Chat-Nachrichten',
+        'adlos_chat_notifications_v3',
+        'Adlos Benachrichtigungen',
+        description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten',
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
-        vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+        vibrationPattern: Int64List.fromList([0, 250, 200, 250]),
+        audioAttributesUsage: AudioAttributesUsage.notification,
       );
 
       const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -201,6 +202,9 @@ void main() async {
               AndroidFlutterLocalNotificationsPlugin>();
       
       if (androidImplementation != null) {
+        try {
+          await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
+        } catch (_) {}
         await androidImplementation.createNotificationChannel(chatChannel);
         await androidImplementation.createNotificationChannel(foregroundChannel);
         await androidImplementation.requestNotificationsPermission();
@@ -1005,10 +1009,26 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
     final timeStr = taskMap['time']?.toString() ?? '12:00';
     final due = (dateStr.isNotEmpty) ? (dateStr.contains(' ') ? dateStr : '$dateStr $timeStr:00') : DateTime.now().toIso8601String();
 
-    final effectivePhotoBase64 = photoBase64 ?? taskMap['photoBase64'];
+    String? effectivePhotoBase64 = photoBase64 ?? taskMap['photoBase64'];
     final effectiveFileUrl = fileUrl ?? taskMap['fileUrl'];
     final effectiveRoomKey = roomKey ?? taskMap['roomKey'];
     final effectiveRoomId = roomId ?? taskMap['roomId'];
+
+    if (effectivePhotoBase64 == null && effectiveFileUrl != null && effectiveFileUrl.isNotEmpty) {
+      try {
+        final cleanPath = effectiveFileUrl.startsWith('file://') ? effectiveFileUrl.replaceFirst('file://', '') : effectiveFileUrl;
+        if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+          final raw = await File(cleanPath).readAsBytes();
+          final key = (effectiveRoomKey != null && effectiveRoomKey.isNotEmpty)
+              ? effectiveRoomKey
+              : (effectiveRoomId != null ? EncryptionHelper.deriveDeterministicRoomKey(effectiveRoomId) : '');
+          final decrypted = (key.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, key) : raw;
+          effectivePhotoBase64 = base64Encode(decrypted);
+        }
+      } catch (err) {
+        debugPrint("Error extracting photoBase64 from fileUrl in saveIncomingTaskForCalendar: $err");
+      }
+    }
 
     final newTaskMap = {
       'id': 'task_$recordId',
@@ -1017,7 +1037,7 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
       'due': due,
       'creator': senderName,
       'assignedTo': taskMap['assignedTo'] ?? [senderName],
-      if (effectivePhotoBase64 != null) 'photoBase64': effectivePhotoBase64,
+      if (effectivePhotoBase64 != null && effectivePhotoBase64.isNotEmpty) 'photoBase64': effectivePhotoBase64,
       if (effectiveFileUrl != null && effectiveFileUrl.isNotEmpty) 'fileUrl': effectiveFileUrl,
       if (effectiveRoomKey != null && effectiveRoomKey.isNotEmpty) 'roomKey': effectiveRoomKey,
       if (effectiveRoomId != null && effectiveRoomId.isNotEmpty) 'roomId': effectiveRoomId,
@@ -1767,18 +1787,24 @@ class AdlosLogo extends StatelessWidget {
 void showAppNotification(String roomId, String title, String body) async {
   debugPrint("DEBUG_NOTIF: showAppNotification aufgerufen für Raum $roomId, Titel: $title");
   try {
+    try {
+      HapticFeedback.vibrate();
+    } catch (_) {}
+
     final AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
-      'adlos_chat_notifications',
-      'Adlos Nachrichten',
-      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+      'adlos_chat_notifications_v3',
+      'Adlos Benachrichtigungen',
+      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten mit Ton und Vibration',
       importance: Importance.max,
       priority: Priority.high,
       icon: 'launcher_icon',
       showWhen: true,
       playSound: true,
       enableVibration: true,
-      vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+      vibrationPattern: Int64List.fromList([0, 250, 200, 250]),
+      category: AndroidNotificationCategory.message,
+      audioAttributesUsage: AudioAttributesUsage.notification,
       onlyAlertOnce: false,
     );
     final NotificationDetails platformChannelSpecifics =
@@ -7025,13 +7051,14 @@ void onStart(ServiceInstance service) async {
   
   if (androidImplementation != null) {
     final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
-      'adlos_chat_notifications',
-      'Adlos Nachrichten',
-      description: 'Benachrichtigungen für neue Chat-Nachrichten',
+      'adlos_chat_notifications_v3',
+      'Adlos Benachrichtigungen',
+      description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten',
       importance: Importance.max,
       playSound: true,
       enableVibration: true,
-      vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+      vibrationPattern: Int64List.fromList([0, 250, 200, 250]),
+      audioAttributesUsage: AudioAttributesUsage.notification,
     );
 
     const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -7043,6 +7070,9 @@ void onStart(ServiceInstance service) async {
       enableVibration: false,
     );
 
+    try {
+      await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
+    } catch (_) {}
     await androidImplementation.createNotificationChannel(chatChannel);
     await androidImplementation.createNotificationChannel(foregroundChannel);
   }
@@ -7351,16 +7381,18 @@ void onStart(ServiceInstance service) async {
             try {
               final AndroidNotificationDetails bgAndroidSpecifics =
                   AndroidNotificationDetails(
-                'adlos_chat_notifications',
-                'Adlos Nachrichten',
-                channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten',
+                'adlos_chat_notifications_v3',
+                'Adlos Benachrichtigungen',
+                channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten mit Ton und Vibration',
                 importance: Importance.max,
                 priority: Priority.high,
                 icon: 'launcher_icon',
                 showWhen: true,
                 playSound: true,
                 enableVibration: true,
-                vibrationPattern: Int64List.fromList([0, 300, 200, 300]),
+                vibrationPattern: Int64List.fromList([0, 250, 200, 250]),
+                category: AndroidNotificationCategory.message,
+                audioAttributesUsage: AudioAttributesUsage.notification,
                 onlyAlertOnce: false,
               );
               final NotificationDetails bgPlatformChannelSpecifics =
@@ -8623,10 +8655,37 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         files: multipartFile != null ? [multipartFile] : [],
       );
 
+      String localSavedFilePath = '';
+      if (_selectedPhotoBytes != null) {
+        try {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localFile = File('$mediaDir/${newRecord.id}_task_photo.jpg');
+          await localFile.writeAsBytes(_selectedPhotoBytes!);
+          localSavedFilePath = localFile.path;
+        } catch (err) {
+          debugPrint("Fehler beim lokalen Speichern des Task-Fotos in Chad: $err");
+        }
+      }
+
+      // Save to SQLite for local chat history
+      final localMsg = LocalChatMessage(
+        id: newRecord.id,
+        roomId: widget.roomId,
+        sender: effectiveSender,
+        type: 'task',
+        text: jsonString,
+        fileLocalPath: localSavedFilePath,
+        created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
+        updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
+        isMe: 1,
+        isRead: 1,
+      );
+      await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+
       // Save locally to scheduled_tasks as well
       final uploadedFileField = newRecord.getStringValue('file');
-      String taskFileUrl = '';
-      if (uploadedFileField.isNotEmpty) {
+      String taskFileUrl = localSavedFilePath;
+      if (taskFileUrl.isEmpty && uploadedFileField.isNotEmpty) {
         taskFileUrl = widget.pb.files.getUrl(newRecord, uploadedFileField).toString();
       }
       final localPhotoBase64 = _selectedPhotoBytes != null ? base64Encode(_selectedPhotoBytes!) : null;
@@ -8980,7 +9039,24 @@ class TaskCardWidget extends StatelessWidget {
               icon: const Icon(Icons.calendar_month, size: 16),
               label: const Text('In AdlosCal öffnen', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () async {
-                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}';
+                String? pBase64 = taskData['photoBase64']?.toString();
+                if ((pBase64 == null || pBase64.isEmpty) && fileUrl.isNotEmpty) {
+                  try {
+                    String cleanPath = fileUrl.startsWith('file://') ? fileUrl.replaceFirst('file://', '') : fileUrl;
+                    if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+                      final raw = await File(cleanPath).readAsBytes();
+                      final effectiveKey = (roomKey != null && roomKey!.isNotEmpty)
+                          ? roomKey!
+                          : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : '');
+                      final decrypted = (effectiveKey.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, effectiveKey) : raw;
+                      pBase64 = base64Encode(decrypted);
+                    }
+                  } catch (e) {
+                    debugPrint("Fehler beim Extrahieren von photoBase64 in TaskCardWidget: $e");
+                  }
+                }
+                final pBase64Param = (pBase64 != null && pBase64.isNotEmpty) ? '&photoBase64=${Uri.encodeComponent(pBase64)}' : '';
+                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param';
                 final uri = Uri.parse(uriStr);
                 try {
                   final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
