@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pocketbase/pocketbase.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 class LocalChatMessage {
@@ -87,7 +88,41 @@ class ChatDatabaseHelper {
   static final ChatDatabaseHelper instance = ChatDatabaseHelper._init();
   static Database? _database;
 
+  // Web storage in-memory cache
+  static final Map<String, LocalChatMessage> _webMessages = {};
+  static bool _webLoaded = false;
+
   ChatDatabaseHelper._init();
+
+  Future<void> _ensureWebLoaded() async {
+    if (_webLoaded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final jsonStr = prefs.getString('chat_db_messages_web');
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        final List list = jsonDecode(jsonStr);
+        for (final item in list) {
+          if (item is Map<String, dynamic>) {
+            final msg = LocalChatMessage.fromMap(item);
+            _webMessages[msg.id] = msg;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Error loading web chat storage: $e");
+    }
+    _webLoaded = true;
+  }
+
+  Future<void> _saveWebMessages() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = _webMessages.values.map((m) => m.toMap()).toList();
+      await prefs.setString('chat_db_messages_web', jsonEncode(list));
+    } catch (e) {
+      debugPrint("Error saving web chat storage: $e");
+    }
+  }
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -129,6 +164,12 @@ class ChatDatabaseHelper {
   }
 
   Future<void> insertOrUpdateMessage(LocalChatMessage message) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      _webMessages[message.id] = message;
+      await _saveWebMessages();
+      return;
+    }
     final db = await instance.database;
     await db.insert(
       'local_messages',
@@ -138,6 +179,16 @@ class ChatDatabaseHelper {
   }
 
   Future<List<LocalChatMessage>> getMessagesForRoom(String roomId, {int limit = 100, int offset = 0}) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      final list = _webMessages.values
+          .where((m) => m.roomId == roomId)
+          .toList();
+      list.sort((a, b) => b.created.compareTo(a.created));
+      if (offset >= list.length) return [];
+      final end = (offset + limit < list.length) ? offset + limit : list.length;
+      return list.sublist(offset, end);
+    }
     final db = await instance.database;
     final maps = await db.query(
       'local_messages',
@@ -152,6 +203,14 @@ class ChatDatabaseHelper {
   }
 
   Future<List<LocalChatMessage>> getMediaForRoom(String roomId) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      final list = _webMessages.values
+          .where((m) => m.roomId == roomId && (m.type == 'image' || m.type == 'video'))
+          .toList();
+      list.sort((a, b) => b.created.compareTo(a.created));
+      return list;
+    }
     final db = await instance.database;
     final maps = await db.query(
       'local_messages',
@@ -163,6 +222,10 @@ class ChatDatabaseHelper {
   }
 
   Future<LocalChatMessage?> getMessageById(String id) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      return _webMessages[id];
+    }
     final db = await instance.database;
     final maps = await db.query(
       'local_messages',
@@ -178,6 +241,12 @@ class ChatDatabaseHelper {
   }
 
   Future<void> deleteMessage(String id) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      _webMessages.remove(id);
+      await _saveWebMessages();
+      return;
+    }
     final db = await instance.database;
     final msg = await getMessageById(id);
     if (msg != null && msg.fileLocalPath.isNotEmpty) {
@@ -194,6 +263,27 @@ class ChatDatabaseHelper {
   }
 
   Future<void> updateMessageText(String id, String newText) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      final msg = _webMessages[id];
+      if (msg != null) {
+        _webMessages[id] = LocalChatMessage(
+          id: msg.id,
+          roomId: msg.roomId,
+          sender: msg.sender,
+          type: msg.type,
+          text: newText,
+          fileLocalPath: msg.fileLocalPath,
+          created: msg.created,
+          updated: DateTime.now().toUtc().toIso8601String(),
+          isMe: msg.isMe,
+          isRead: msg.isRead,
+          extraJson: msg.extraJson,
+        );
+        await _saveWebMessages();
+      }
+      return;
+    }
     final db = await instance.database;
     await db.update(
       'local_messages',
@@ -207,6 +297,12 @@ class ChatDatabaseHelper {
   }
 
   Future<void> clearAllMessagesForRoom(String roomId) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      _webMessages.removeWhere((key, val) => val.roomId == roomId);
+      await _saveWebMessages();
+      return;
+    }
     final db = await instance.database;
     final msgs = await getMessagesForRoom(roomId, limit: 10000);
     for (final m in msgs) {
@@ -221,6 +317,12 @@ class ChatDatabaseHelper {
   }
 
   Future<int> getUnreadCount(String roomId) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      return _webMessages.values
+          .where((m) => m.roomId == roomId && m.isRead == 0)
+          .length;
+    }
     final db = await instance.database;
     final res = await db.rawQuery(
       'SELECT COUNT(*) as count FROM local_messages WHERE room_id = ? AND is_read = 0',
@@ -233,6 +335,31 @@ class ChatDatabaseHelper {
   }
 
   Future<void> markRoomAsRead(String roomId) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      bool changed = false;
+      for (final key in _webMessages.keys.toList()) {
+        final m = _webMessages[key]!;
+        if (m.roomId == roomId && m.isRead == 0) {
+          _webMessages[key] = LocalChatMessage(
+            id: m.id,
+            roomId: m.roomId,
+            sender: m.sender,
+            type: m.type,
+            text: m.text,
+            fileLocalPath: m.fileLocalPath,
+            created: m.created,
+            updated: m.updated,
+            isMe: m.isMe,
+            isRead: 1,
+            extraJson: m.extraJson,
+          );
+          changed = true;
+        }
+      }
+      if (changed) await _saveWebMessages();
+      return;
+    }
     final db = await instance.database;
     await db.update(
       'local_messages',
@@ -243,6 +370,7 @@ class ChatDatabaseHelper {
   }
 
   static Future<String> getLocalMediaDirectory() async {
+    if (kIsWeb) return '';
     final appDir = await getApplicationDocumentsDirectory();
     final mediaDir = Directory(p.join(appDir.path, 'media'));
     if (!await mediaDir.exists()) {

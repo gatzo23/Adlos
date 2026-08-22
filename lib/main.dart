@@ -512,18 +512,20 @@ Future<String> _downloadAndSaveMediaFile(
   final trimmed = rawMedia.trim();
   if (trimmed.isEmpty) return '';
 
-  // 1. Local file path check
-  final cleanPath = trimmed.startsWith('file://') ? trimmed.replaceFirst('file://', '') : trimmed;
-  if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
-    return cleanPath;
+  // 1. Local file path check (non-web only)
+  if (!kIsWeb) {
+    final cleanPath = trimmed.startsWith('file://') ? trimmed.replaceFirst('file://', '') : trimmed;
+    if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      return cleanPath;
+    }
   }
-
-  final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-  final fileId = recordId ?? 'media_${DateTime.now().millisecondsSinceEpoch}';
 
   // 2. Base64 data URI check
   if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:video/') || trimmed.startsWith('data:')) {
+    if (kIsWeb) return trimmed;
     try {
+      final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+      final fileId = recordId ?? 'media_${DateTime.now().millisecondsSinceEpoch}';
       final commaIdx = trimmed.indexOf(',');
       final b64Str = commaIdx != -1 ? trimmed.substring(commaIdx + 1) : trimmed;
       final bytes = base64Decode(b64Str);
@@ -558,6 +560,10 @@ Future<String> _downloadAndSaveMediaFile(
     return '';
   }
 
+  if (kIsWeb) {
+    return targetUrl;
+  }
+
   try {
     final headers = <String, String>{};
     if (haToken.isNotEmpty && (targetUrl.contains('/api/') || (cleanHaUrl.isNotEmpty && targetUrl.startsWith(cleanHaUrl)))) {
@@ -583,6 +589,8 @@ Future<String> _downloadAndSaveMediaFile(
         } catch (_) {}
       }
 
+      final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+      final fileId = recordId ?? 'media_${DateTime.now().millisecondsSinceEpoch}';
       final isVideo = targetUrl.toLowerCase().endsWith('.mp4') || targetUrl.toLowerCase().endsWith('.mov');
       final ext = isVideo ? 'mp4' : 'jpg';
       final targetFile = File('$mediaDir/${fileId}_snapshot.$ext');
@@ -2482,10 +2490,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 bytes = EncryptionHelper.decryptBytes(bytes, key);
               } catch (_) {}
             }
-            final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-            final targetFile = File('$mediaDir/${recordId}_$fileField');
-            await targetFile.writeAsBytes(bytes);
-            localFilePath = targetFile.path;
+            if (kIsWeb) {
+              final isVideo = fileField.toLowerCase().endsWith('.mp4') || fileField.toLowerCase().endsWith('.mov');
+              final isPng = fileField.toLowerCase().endsWith('.png');
+              final mime = isVideo ? 'video/mp4' : (isPng ? 'image/png' : 'image/jpeg');
+              localFilePath = 'data:$mime;base64,${base64Encode(bytes)}';
+            } else {
+              final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+              final targetFile = File('$mediaDir/${recordId}_$fileField');
+              await targetFile.writeAsBytes(bytes);
+              localFilePath = targetFile.path;
+            }
           }
         } else {
           // External URL, HA camera proxy, relative HA path, or Base64 data URI
@@ -4944,9 +4959,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (path == null) return;
 
       if (_isSelfRoom) {
-        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-        final localSavedFile = File('$mediaDir/self_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
-        await File(path).copy(localSavedFile.path);
+        String savedAudioPath = '';
+        if (!kIsWeb) {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localSavedFile = File('$mediaDir/self_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
+          await File(path).copy(localSavedFile.path);
+          savedAudioPath = localSavedFile.path;
+        } else {
+          savedAudioPath = path;
+        }
 
         final localMsg = LocalChatMessage(
           id: 'self_${DateTime.now().millisecondsSinceEpoch}',
@@ -4954,7 +4975,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           sender: myUsername.isNotEmpty ? myUsername : 'Du',
           type: 'audio',
           text: '',
-          fileLocalPath: localSavedFile.path,
+          fileLocalPath: savedAudioPath,
           created: DateTime.now().toUtc().toIso8601String(),
           updated: DateTime.now().toUtc().toIso8601String(),
           isMe: 1,
@@ -5029,9 +5050,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           },
         );
 
-        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-        final localSavedFile = File('$mediaDir/${newRecord.id}_voice.wav');
-        await File(path).copy(localSavedFile.path);
+        String savedAudioPath = '';
+        if (!kIsWeb) {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localSavedFile = File('$mediaDir/${newRecord.id}_voice.wav');
+          await File(path).copy(localSavedFile.path);
+          savedAudioPath = localSavedFile.path;
+        } else {
+          savedAudioPath = path;
+        }
 
         final localMsg = LocalChatMessage(
           id: newRecord.id,
@@ -5039,7 +5066,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           sender: myUsername,
           type: 'audio',
           text: '',
-          fileLocalPath: localSavedFile.path,
+          fileLocalPath: savedAudioPath,
           created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
           updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
           isMe: 1,
@@ -5234,9 +5261,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       final effectiveSender = senderName.isNotEmpty ? senderName : (myUsername.isNotEmpty ? myUsername : 'Du');
 
       if (_isSelfRoom) {
-        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-        final localSavedFile = File('$mediaDir/self_media_${DateTime.now().millisecondsSinceEpoch}_$fileName');
-        await localSavedFile.writeAsBytes(bytes);
+        String savedLocalPath = '';
+        if (kIsWeb) {
+          final mime = isVideo ? 'video/mp4' : 'image/jpeg';
+          savedLocalPath = 'data:$mime;base64,${base64Encode(bytes)}';
+        } else {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localSavedFile = File('$mediaDir/self_media_${DateTime.now().millisecondsSinceEpoch}_$fileName');
+          await localSavedFile.writeAsBytes(bytes);
+          savedLocalPath = localSavedFile.path;
+        }
 
         final localMsg = LocalChatMessage(
           id: 'self_${DateTime.now().millisecondsSinceEpoch}',
@@ -5244,7 +5278,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           sender: effectiveSender,
           type: isVideo ? 'video' : 'image',
           text: '',
-          fileLocalPath: localSavedFile.path,
+          fileLocalPath: savedLocalPath,
           created: DateTime.now().toUtc().toIso8601String(),
           updated: DateTime.now().toUtc().toIso8601String(),
           isMe: 1,
@@ -5325,9 +5359,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           },
         );
 
-        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-        final localSavedFile = File('$mediaDir/${newRecord.id}_$fileName');
-        await localSavedFile.writeAsBytes(bytes);
+        String savedLocalPath = '';
+        if (kIsWeb) {
+          final mime = isVideo ? 'video/mp4' : 'image/jpeg';
+          savedLocalPath = 'data:$mime;base64,${base64Encode(bytes)}';
+        } else {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localSavedFile = File('$mediaDir/${newRecord.id}_$fileName');
+          await localSavedFile.writeAsBytes(bytes);
+          savedLocalPath = localSavedFile.path;
+        }
 
         final localMsg = LocalChatMessage(
           id: newRecord.id,
@@ -5335,7 +5376,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           sender: effectiveSender,
           type: isVideo ? 'video' : 'image',
           text: '',
-          fileLocalPath: localSavedFile.path,
+          fileLocalPath: savedLocalPath,
           created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
           updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
           isMe: 1,
