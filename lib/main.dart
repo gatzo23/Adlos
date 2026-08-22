@@ -411,6 +411,189 @@ String _extractTextFromHaJson(dynamic item) {
   return '';
 }
 
+String _extractMediaFromHaJson(dynamic item) {
+  if (item == null) return '';
+  if (item is String) {
+    final s = item.trim();
+    final lower = s.toLowerCase();
+    if (lower.startsWith('data:image/') ||
+        lower.startsWith('data:video/') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.mp4') ||
+        lower.endsWith('.mov') ||
+        lower.contains('/api/camera_proxy/') ||
+        lower.startsWith('camera.')) {
+      return s;
+    }
+    return '';
+  }
+  if (item is Map) {
+    // 1. Direct keys
+    final directKeys = [
+      'image',
+      'photo',
+      'picture',
+      'media_url',
+      'file_url',
+      'file',
+      'url',
+      'video',
+      'camera',
+      'entity_id',
+    ];
+    for (final k in directKeys) {
+      if (item.containsKey(k) && item[k] != null) {
+        final val = item[k];
+        if (val is String && val.trim().isNotEmpty) {
+          final trimmed = val.trim();
+          if (k == 'entity_id' || k == 'camera') {
+            if (trimmed.toLowerCase().startsWith('camera.')) {
+              return trimmed;
+            }
+          } else {
+            return trimmed;
+          }
+        } else if (val is Map) {
+          final extracted = _extractMediaFromHaJson(val);
+          if (extracted.isNotEmpty) return extracted;
+        }
+      }
+    }
+
+    // 2. String fields that could contain a camera entity or URL
+    final stringCandidates = ['text', 'message', 'title', 'body', 'description'];
+    for (final k in stringCandidates) {
+      if (item.containsKey(k) && item[k] != null) {
+        final val = item[k];
+        if (val is String && val.trim().isNotEmpty) {
+          final trimmed = val.trim();
+          final lower = trimmed.toLowerCase();
+          if (lower.startsWith('camera.') ||
+              lower.contains('/api/camera_proxy/') ||
+              lower.startsWith('data:image/') ||
+              lower.endsWith('.jpg') ||
+              lower.endsWith('.jpeg') ||
+              lower.endsWith('.png') ||
+              lower.endsWith('.webp') ||
+              lower.endsWith('.gif') ||
+              lower.endsWith('.mp4')) {
+            return trimmed;
+          }
+        }
+      }
+    }
+
+    // 3. Nested containers: data, notification, attachment, payload, event, params
+    final containerKeys = ['data', 'attachment', 'notification', 'payload', 'params', 'event'];
+    for (final c in containerKeys) {
+      if (item.containsKey(c) && item[c] != null) {
+        final extracted = _extractMediaFromHaJson(item[c]);
+        if (extracted.isNotEmpty) return extracted;
+      }
+    }
+  }
+  return '';
+}
+
+Future<String> _downloadAndSaveMediaFile(
+  String rawMedia, {
+  String? roomId,
+  String? recordId,
+  String? roomKey,
+}) async {
+  final trimmed = rawMedia.trim();
+  if (trimmed.isEmpty) return '';
+
+  // 1. Local file path check
+  final cleanPath = trimmed.startsWith('file://') ? trimmed.replaceFirst('file://', '') : trimmed;
+  if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+    return cleanPath;
+  }
+
+  final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+  final fileId = recordId ?? 'media_${DateTime.now().millisecondsSinceEpoch}';
+
+  // 2. Base64 data URI check
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:video/') || trimmed.startsWith('data:')) {
+    try {
+      final commaIdx = trimmed.indexOf(',');
+      final b64Str = commaIdx != -1 ? trimmed.substring(commaIdx + 1) : trimmed;
+      final bytes = base64Decode(b64Str);
+      final isVideo = trimmed.contains('video');
+      final ext = isVideo ? 'mp4' : 'jpg';
+      final targetFile = File('$mediaDir/${fileId}_snapshot.$ext');
+      await targetFile.writeAsBytes(bytes);
+      return targetFile.path;
+    } catch (e) {
+      debugPrint("Error decoding base64 data URI: $e");
+    }
+  }
+
+  // 3. Resolve Home Assistant / relative URLs
+  final prefs = await SharedPreferences.getInstance();
+  final haUrl = (prefs.getString('ha_url') ?? '').trim();
+  final haToken = (prefs.getString('ha_token') ?? '').trim();
+  final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
+
+  String targetUrl = trimmed;
+  if (targetUrl.toLowerCase().startsWith('camera.')) {
+    targetUrl = '$cleanHaUrl/api/camera_proxy/$targetUrl';
+  } else if (targetUrl.startsWith('/')) {
+    targetUrl = '$cleanHaUrl$targetUrl';
+  } else if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+    if (cleanHaUrl.isNotEmpty && (targetUrl.startsWith('api/') || targetUrl.startsWith('local/'))) {
+      targetUrl = '$cleanHaUrl/$targetUrl';
+    }
+  }
+
+  if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+    return '';
+  }
+
+  try {
+    final headers = <String, String>{};
+    if (haToken.isNotEmpty && (targetUrl.contains('/api/') || (cleanHaUrl.isNotEmpty && targetUrl.startsWith(cleanHaUrl)))) {
+      headers['Authorization'] = 'Bearer $haToken';
+    }
+
+    var resp = await http.get(Uri.parse(targetUrl), headers: headers);
+    if (resp.statusCode == 401 && haToken.isNotEmpty && !headers.containsKey('Authorization')) {
+      headers['Authorization'] = 'Bearer $haToken';
+      resp = await http.get(Uri.parse(targetUrl), headers: headers);
+    }
+
+    if (resp.statusCode >= 200 && resp.statusCode < 300) {
+      Uint8List bytes = resp.bodyBytes;
+      final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
+                           (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
+                           (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
+                           (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
+
+      if (!isPlainImage && roomKey != null && roomKey.isNotEmpty) {
+        try {
+          bytes = EncryptionHelper.decryptBytes(bytes, roomKey);
+        } catch (_) {}
+      }
+
+      final isVideo = targetUrl.toLowerCase().endsWith('.mp4') || targetUrl.toLowerCase().endsWith('.mov');
+      final ext = isVideo ? 'mp4' : 'jpg';
+      final targetFile = File('$mediaDir/${fileId}_snapshot.$ext');
+      await targetFile.writeAsBytes(bytes);
+      return targetFile.path;
+    } else {
+      debugPrint("HTTP media download failed with status ${resp.statusCode} for $targetUrl");
+    }
+  } catch (e) {
+    debugPrint("Error downloading media from $targetUrl: $e");
+  }
+
+  return '';
+}
+
 Future<void> _showHomeAssistantSetupModal(
   BuildContext context,
   HomeAssistantScanResult scanResult, {
@@ -1030,6 +1213,15 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
       }
     }
 
+    final durationMode = taskMap['durationMode']?.toString() ?? (taskMap['isAllDay'] == true ? 'allDay' : '1h');
+    final durationMinutes = taskMap['durationMinutes'] is int
+        ? taskMap['durationMinutes']
+        : (int.tryParse(taskMap['durationMinutes']?.toString() ?? '') ?? (durationMode == '30min' ? 30 : (durationMode == 'allDay' ? 1440 : 60)));
+    final endTimeStr = taskMap['endTime']?.toString() ?? '';
+    final isAllDay = taskMap['isAllDay'] == true || durationMode == 'allDay';
+    final recurrence = taskMap['recurrence']?.toString() ?? 'none';
+    final recurrenceEndDate = taskMap['recurrenceEndDate']?.toString();
+
     final newTaskMap = {
       'id': 'task_$recordId',
       'title': title,
@@ -1037,6 +1229,12 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
       'due': due,
       'creator': senderName,
       'assignedTo': taskMap['assignedTo'] ?? [senderName],
+      'durationMode': durationMode,
+      'durationMinutes': durationMinutes,
+      if (endTimeStr.isNotEmpty) 'endTime': endTimeStr,
+      'isAllDay': isAllDay,
+      'recurrence': recurrence,
+      if (recurrenceEndDate != null && recurrenceEndDate.isNotEmpty) 'recurrenceEndDate': recurrenceEndDate,
       if (effectivePhotoBase64 != null && effectivePhotoBase64.isNotEmpty) 'photoBase64': effectivePhotoBase64,
       if (effectiveFileUrl != null && effectiveFileUrl.isNotEmpty) 'fileUrl': effectiveFileUrl,
       if (effectiveRoomKey != null && effectiveRoomKey.isNotEmpty) 'roomKey': effectiveRoomKey,
@@ -2262,21 +2460,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // Download media if present
     final fileField = record.getStringValue('file');
-    if (fileField.isNotEmpty) {
+    final rawMedia = fileField.isNotEmpty ? fileField : _extractMediaFromHaJson(record.data);
+    if (rawMedia.isNotEmpty) {
       try {
-        final fileUrl = client.files.getUrl(record, fileField).toString();
-        final resp = await http.get(Uri.parse(fileUrl));
-        if (resp.statusCode == 200) {
-          Uint8List bytes = resp.bodyBytes;
-          if (key.isNotEmpty) {
-            try {
-              bytes = EncryptionHelper.decryptBytes(bytes, key);
-            } catch (_) {}
+        if (fileField.isNotEmpty &&
+            !fileField.startsWith('http') &&
+            !fileField.startsWith('/') &&
+            !fileField.startsWith('data:') &&
+            !fileField.startsWith('camera.')) {
+          // Standard PocketBase attachment
+          final fileUrl = client.files.getUrl(record, fileField).toString();
+          final resp = await http.get(Uri.parse(fileUrl));
+          if (resp.statusCode == 200) {
+            Uint8List bytes = resp.bodyBytes;
+            if (key.isNotEmpty && !isHaBot) {
+              try {
+                bytes = EncryptionHelper.decryptBytes(bytes, key);
+              } catch (_) {}
+            }
+            final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+            final targetFile = File('$mediaDir/${recordId}_$fileField');
+            await targetFile.writeAsBytes(bytes);
+            localFilePath = targetFile.path;
           }
-          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-          final targetFile = File('$mediaDir/${recordId}_$fileField');
-          await targetFile.writeAsBytes(bytes);
-          localFilePath = targetFile.path;
+        } else {
+          // External URL, HA camera proxy, relative HA path, or Base64 data URI
+          localFilePath = await _downloadAndSaveMediaFile(
+            rawMedia,
+            roomId: incomingRoomId,
+            recordId: recordId,
+            roomKey: key,
+          );
         }
       } catch (e) {
         debugPrint("Error downloading media in processAndBurnIncomingRecord: $e");
@@ -2296,6 +2510,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       } else {
         decryptedText = encryptedText;
+      }
+    }
+
+    // If text was empty or caption-only, check if rawMedia wasn't already assigned
+    if (localFilePath.isEmpty && decryptedText.isNotEmpty && isHaBot) {
+      final possibleMedia = _extractMediaFromHaJson(decryptedText);
+      if (possibleMedia.isNotEmpty) {
+        try {
+          localFilePath = await _downloadAndSaveMediaFile(
+            possibleMedia,
+            roomId: incomingRoomId,
+            recordId: recordId,
+            roomKey: key,
+          );
+        } catch (_) {}
       }
     }
 
@@ -2327,14 +2556,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (_) {}
     }
 
+    var effectiveType = msgType;
+    if (effectiveType.isEmpty || effectiveType == 'text') {
+      if (localFilePath.isNotEmpty || rawMedia.isNotEmpty) {
+        final lower = (localFilePath.isNotEmpty ? localFilePath : rawMedia).toLowerCase();
+        if (lower.endsWith('.mp4') || lower.endsWith('.mov')) {
+          effectiveType = 'video';
+        } else {
+          effectiveType = 'image';
+        }
+      } else {
+        effectiveType = 'text';
+      }
+    }
+
     // Save to SQLite
     final localMsg = LocalChatMessage(
       id: recordId,
-      roomId: incomingRoomId,
+      roomId: canonicalRoomId,
       sender: sender,
-      type: msgType.isNotEmpty ? msgType : (localFilePath.isNotEmpty ? 'image' : 'text'),
+      type: effectiveType,
       text: decryptedText,
-      fileLocalPath: localFilePath,
+      fileLocalPath: localFilePath.isNotEmpty ? localFilePath : rawMedia,
       created: record.created.isNotEmpty ? record.created : DateTime.now().toUtc().toIso8601String(),
       updated: record.updated.isNotEmpty ? record.updated : DateTime.now().toUtc().toIso8601String(),
       isMe: isMe ? 1 : 0,
@@ -4034,51 +4277,66 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   StreamSubscription? _haStreamSubscription;
   http.Client? _haHttpClient;
 
-  void _addHomeAssistantIncomingMessage(Map<String, dynamic> msgMap) {
+  void _addHomeAssistantIncomingMessage(Map<String, dynamic> msgMap) async {
     final text = _extractTextFromHaJson(msgMap);
-
-    final mediaUrl = msgMap['media_url']?.toString() ?? 
-                     msgMap['file_url']?.toString() ?? 
-                     msgMap['image']?.toString() ?? 
-                     msgMap['url']?.toString();
+    final rawMedia = _extractMediaFromHaJson(msgMap);
 
     // Ignore empty/generic ping responses
-    if (text.isEmpty) {
-      if (mediaUrl == null || mediaUrl.isEmpty) return;
-    }
+    if (text.isEmpty && rawMedia.isEmpty) return;
 
     final msgId = msgMap['id']?.toString() ?? 'ha_in_${DateTime.now().millisecondsSinceEpoch}_${msgMap.hashCode}';
-    if (messages.any((m) => m.id == msgId)) return;
 
-    var type = msgMap['type']?.toString() ?? 'text';
-    if (mediaUrl != null && mediaUrl.isNotEmpty) {
-      if (type == 'text' || type == 'media') {
-        final lower = mediaUrl.toLowerCase();
-        if (lower.endsWith('.jpg') || lower.endsWith('.png') || lower.endsWith('.jpeg') || lower.endsWith('.webp') || lower.endsWith('.gif')) {
-          type = 'image';
-        } else if (lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.mkv') || lower.endsWith('.webm')) {
+    var type = msgMap['type']?.toString();
+    if (type == null || type.isEmpty || type == 'text' || type == 'media') {
+      if (rawMedia.isNotEmpty) {
+        final lower = rawMedia.toLowerCase();
+        if (lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.mkv') || lower.endsWith('.webm')) {
           type = 'video';
         } else {
           type = 'image';
         }
+      } else {
+        type = 'text';
       }
     }
 
-    final nowStr = msgMap['created']?.toString() ?? DateTime.now().toIso8601String();
-    final newRecord = RecordModel.fromJson({
-      'id': msgId,
-      'created': nowStr,
-      'updated': nowStr,
-      'room': 'homeassistant_bot',
-      'text': text,
-      'type': type,
-      'file': mediaUrl ?? '',
-      'sender': msgMap['sender']?.toString() ?? 'Home Assistant',
-    });
+    String localFilePath = '';
+    if (rawMedia.isNotEmpty) {
+      try {
+        localFilePath = await _downloadAndSaveMediaFile(rawMedia, roomId: 'homeassistant_bot', recordId: msgId);
+      } catch (e) {
+        debugPrint("HA_SSE: Error downloading media '$rawMedia': $e");
+      }
+    }
+
+    final nowStr = msgMap['created']?.toString() ?? DateTime.now().toUtc().toIso8601String();
+    final localMsg = LocalChatMessage(
+      id: msgId,
+      roomId: 'homeassistant_bot',
+      sender: msgMap['sender']?.toString() ?? 'Home Assistant',
+      type: type,
+      text: text,
+      fileLocalPath: localFilePath.isNotEmpty ? localFilePath : rawMedia,
+      created: nowStr,
+      updated: nowStr,
+      isMe: 0,
+      isRead: 1,
+    );
+
+    // Persist to local database
+    await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+
+    // Notify listeners so UI updates immediately
+    globalMessageStream.add(localMsg.toRecordModel());
 
     if (mounted) {
       setState(() {
-        messages.insert(0, newRecord);
+        final existingIdx = messages.indexWhere((m) => m.id == msgId);
+        if (existingIdx >= 0) {
+          messages[existingIdx] = localMsg.toRecordModel();
+        } else {
+          messages.insert(0, localMsg.toRecordModel());
+        }
       });
       _saveHomeAssistantMessages();
       _playInAppFeedback(text.isNotEmpty ? text : (type == 'image' ? '📷 Foto' : 'Neue Nachricht'));
@@ -4130,8 +4388,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             .listen((line) {
           final trimmed = line.trim();
           debugPrint("HA_SSE: Incoming line: $trimmed");
+          String? dataJsonStr;
           if (trimmed.startsWith('data:')) {
-            final dataJsonStr = trimmed.substring(5).trim();
+            dataJsonStr = trimmed.substring(5).trim();
+          } else if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+            dataJsonStr = trimmed;
+          }
+
+          if (dataJsonStr != null && dataJsonStr.isNotEmpty) {
             try {
               final parsed = jsonDecode(dataJsonStr);
               if (parsed is Map<String, dynamic>) {
@@ -6221,18 +6485,29 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 if (fileLocalPath.isNotEmpty && File(fileLocalPath).existsSync()) {
                   fileUrl = fileLocalPath;
                 } else if (fileField.isNotEmpty) {
-                  if (fileField.startsWith('/') || fileField.startsWith('file://') || fileField.startsWith('http://') || fileField.startsWith('https://')) {
+                  if (fileField.startsWith('/') ||
+                      fileField.startsWith('file://') ||
+                      fileField.startsWith('http://') ||
+                      fileField.startsWith('https://') ||
+                      fileField.startsWith('data:') ||
+                      fileField.startsWith('camera.')) {
                     fileUrl = fileField;
                   } else {
                     fileUrl = _pb.files.getUrl(message, fileField).toString();
                   }
                 } else {
                   final rawData = message.data;
-                  final attach = rawData['file_local_path'] ?? rawData['file'] ?? rawData['attachment'] ?? rawData['image'] ?? rawData['file_url'] ?? rawData['url'];
+                  final attach = rawData['file_local_path'] ??
+                      rawData['file'] ??
+                      rawData['attachment'] ??
+                      rawData['image'] ??
+                      rawData['file_url'] ??
+                      rawData['url'] ??
+                      _extractMediaFromHaJson(rawData);
                   if (attach is String && attach.isNotEmpty) {
                     fileUrl = attach;
                   } else if (attach is Map) {
-                    fileUrl = attach['url']?.toString() ?? '';
+                    fileUrl = attach['url']?.toString() ?? attach['image']?.toString() ?? '';
                   }
                 }
 
@@ -7502,22 +7777,24 @@ class FullScreenImageScreen extends StatelessWidget {
                   ? Image.file(imageFile!)
                   : (imageUrl != null && (imageUrl!.startsWith('/') || imageUrl!.startsWith('file://')))
                       ? Image.file(File(imageUrl!.startsWith('file://') ? imageUrl!.replaceFirst('file://', '') : imageUrl!))
-                      : Image.network(
-                          imageUrl ?? '',
-                          loadingBuilder: (context, child, loadingProgress) {
-                            if (loadingProgress == null) return child;
-                            return Center(
-                              child: CircularProgressIndicator(
-                                value: loadingProgress.expectedTotalBytes != null
-                                    ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
-                                    : null,
+                      : (imageUrl != null && (imageUrl!.startsWith('data:image/') || imageUrl!.startsWith('data:')))
+                          ? Image.memory(base64Decode(imageUrl!.substring(imageUrl!.indexOf(',') + 1)))
+                          : Image.network(
+                              imageUrl ?? '',
+                              loadingBuilder: (context, child, loadingProgress) {
+                                if (loadingProgress == null) return child;
+                                return Center(
+                                  child: CircularProgressIndicator(
+                                    value: loadingProgress.expectedTotalBytes != null
+                                        ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
+                                        : null,
+                                  ),
+                                );
+                              },
+                              errorBuilder: (context, error, stackTrace) => const Center(
+                                child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
                               ),
-                            );
-                          },
-                          errorBuilder: (context, error, stackTrace) => const Center(
-                            child: Icon(Icons.broken_image, size: 64, color: Colors.white30),
-                          ),
-                        ),
+                            ),
           ),
         ),
       ),
@@ -8091,6 +8368,12 @@ class _EncryptedImageState extends State<EncryptedImage> {
     });
 
     try {
+      if (widget.fileUrl.isEmpty) {
+        if (mounted) setState(() { _isLoading = false; });
+        return;
+      }
+
+      // 1. Local file path check
       String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
       if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
         final localFile = File(cleanPath);
@@ -8119,16 +8402,49 @@ class _EncryptedImageState extends State<EncryptedImage> {
         return;
       }
 
+      // 2. Base64 data URI check
+      if (widget.fileUrl.startsWith('data:image/') || widget.fileUrl.startsWith('data:')) {
+        final commaIdx = widget.fileUrl.indexOf(',');
+        final b64Str = commaIdx != -1 ? widget.fileUrl.substring(commaIdx + 1) : widget.fileUrl;
+        final decryptedBytes = base64Decode(b64Str);
+        if (mounted) {
+          setState(() {
+            _decryptedBytes = decryptedBytes;
+            _isLoading = false;
+          });
+        }
+        return;
+      }
+
+      // 3. Resolve Home Assistant / relative URLs
+      final prefs = await SharedPreferences.getInstance();
+      final haUrl = (prefs.getString('ha_url') ?? '').trim();
+      final haToken = (prefs.getString('ha_token') ?? '').trim();
+      final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
+
+      String effectiveUrl = widget.fileUrl;
+      if (effectiveUrl.toLowerCase().startsWith('camera.')) {
+        effectiveUrl = '$cleanHaUrl/api/camera_proxy/$effectiveUrl';
+      } else if (effectiveUrl.startsWith('/')) {
+        effectiveUrl = '$cleanHaUrl$effectiveUrl';
+      } else if (!effectiveUrl.startsWith('http://') && !effectiveUrl.startsWith('https://')) {
+        if (cleanHaUrl.isNotEmpty && (effectiveUrl.startsWith('api/') || effectiveUrl.startsWith('local/'))) {
+          effectiveUrl = '$cleanHaUrl/$effectiveUrl';
+        }
+      }
+
       if (!kIsWeb) {
-        final urlBytes = utf8.encode(widget.fileUrl);
+        final urlBytes = utf8.encode(effectiveUrl);
         final urlHash = sha256.convert(urlBytes).toString();
         final tempDir = await getTemporaryDirectory();
         final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
 
         if (await localFile.exists()) {
+          final bytes = await localFile.readAsBytes();
           if (mounted) {
             setState(() {
               _decryptedFile = localFile;
+              _decryptedBytes = bytes;
               _isLoading = false;
             });
           }
@@ -8136,7 +8452,17 @@ class _EncryptedImageState extends State<EncryptedImage> {
         }
       }
 
-      final response = await http.get(Uri.parse(widget.fileUrl));
+      final headers = <String, String>{};
+      if (haToken.isNotEmpty && (effectiveUrl.contains('/api/') || (cleanHaUrl.isNotEmpty && effectiveUrl.startsWith(cleanHaUrl)))) {
+        headers['Authorization'] = 'Bearer $haToken';
+      }
+
+      var response = await http.get(Uri.parse(effectiveUrl), headers: headers);
+      if (response.statusCode == 401 && haToken.isNotEmpty && !headers.containsKey('Authorization')) {
+        headers['Authorization'] = 'Bearer $haToken';
+        response = await http.get(Uri.parse(effectiveUrl), headers: headers);
+      }
+
       if (response.statusCode != 200) {
         throw Exception('Download failed: ${response.statusCode}');
       }
@@ -8148,7 +8474,7 @@ class _EncryptedImageState extends State<EncryptedImage> {
                            (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
                            (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
 
-      if (isPlainImage) {
+      if (isPlainImage || widget.roomKey.isEmpty) {
         decryptedBytes = bytes;
       } else {
         try {
@@ -8160,7 +8486,7 @@ class _EncryptedImageState extends State<EncryptedImage> {
 
       if (!kIsWeb) {
         try {
-          final urlBytes = utf8.encode(widget.fileUrl);
+          final urlBytes = utf8.encode(effectiveUrl);
           final urlHash = sha256.convert(urlBytes).toString();
           final tempDir = await getTemporaryDirectory();
           final localFile = File('${tempDir.path}/decrypted_$urlHash.jpg');
@@ -8492,6 +8818,11 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
   final _titleController = TextEditingController();
   DateTime? _selectedDate = DateTime.now();
   TimeOfDay? _selectedTime = const TimeOfDay(hour: 12, minute: 0);
+  TimeOfDay? _manualEndTime = const TimeOfDay(hour: 13, minute: 0);
+  String _selectedDurationMode = '1h'; // '30min', '1h', 'allDay', 'manual'
+  String _selectedRecurrence = 'none'; // 'none', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'
+  bool _hasRecurrenceEndDate = false;
+  DateTime? _recurrenceEndDate;
   List<Contact> _availableContacts = [];
   final Set<String> _selectedContactIds = {};
   Uint8List? _selectedPhotoBytes;
@@ -8518,6 +8849,21 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         }
       });
     }
+  }
+
+  TimeOfDay _calculateEndTime(TimeOfDay start, int addMinutes) {
+    final startTotal = start.hour * 60 + start.minute;
+    final endTotal = (startTotal + addMinutes) % (24 * 60);
+    return TimeOfDay(hour: endTotal ~/ 60, minute: endTotal % 60);
+  }
+
+  int _calculateManualDurationMinutes(TimeOfDay start, TimeOfDay end) {
+    int startTotal = start.hour * 60 + start.minute;
+    int endTotal = end.hour * 60 + end.minute;
+    if (endTotal < startTotal) {
+      endTotal += 24 * 60;
+    }
+    return endTotal - startTotal;
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
@@ -8585,13 +8931,50 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
       }
 
       final dateStr = '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}';
-      final timeStr = '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
+      
+      final bool isAllDay = _selectedDurationMode == 'allDay';
+      String timeStr;
+      String endTimeStr;
+      int durationMinutes;
+
+      if (isAllDay) {
+        timeStr = '00:00';
+        endTimeStr = '23:59';
+        durationMinutes = 1440;
+      } else if (_selectedDurationMode == '30min') {
+        timeStr = '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
+        final end = _calculateEndTime(selectedTime, 30);
+        endTimeStr = '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
+        durationMinutes = 30;
+      } else if (_selectedDurationMode == '1h') {
+        timeStr = '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
+        final end = _calculateEndTime(selectedTime, 60);
+        endTimeStr = '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
+        durationMinutes = 60;
+      } else {
+        // manual
+        timeStr = '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
+        final end = _manualEndTime ?? _calculateEndTime(selectedTime, 60);
+        endTimeStr = '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
+        durationMinutes = _calculateManualDurationMinutes(selectedTime, end);
+      }
+
+      String? recurrenceEndDateStr;
+      if (_selectedRecurrence != 'none' && _hasRecurrenceEndDate && _recurrenceEndDate != null) {
+        recurrenceEndDateStr = '${_recurrenceEndDate!.year}-${_recurrenceEndDate!.month.toString().padLeft(2, '0')}-${_recurrenceEndDate!.day.toString().padLeft(2, '0')}';
+      }
 
       final Map<String, dynamic> taskPayload = {
         'type': 'task',
         'title': title,
         'date': dateStr,
         'time': timeStr,
+        'endTime': endTimeStr,
+        'durationMode': _selectedDurationMode,
+        'durationMinutes': durationMinutes,
+        'isAllDay': isAllDay,
+        'recurrence': _selectedRecurrence,
+        if (recurrenceEndDateStr != null) 'recurrenceEndDate': recurrenceEndDateStr,
         'assignedTo': assignedNames,
         'assignedToIds': _selectedContactIds.toList(),
         'hasPhoto': _selectedPhotoBytes != null,
@@ -8732,12 +9115,12 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
     final dateDisplay = _selectedDate == null
         ? 'Datum auswählen *'
         : '${_selectedDate!.day.toString().padLeft(2, '0')}.${_selectedDate!.month.toString().padLeft(2, '0')}.${_selectedDate!.year}';
-    final timeDisplay = _selectedTime == null
-        ? 'Uhrzeit auswählen *'
-        : '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')} Uhr';
+    
+    final startTime = _selectedTime ?? const TimeOfDay(hour: 12, minute: 0);
+    final startTimeDisplay = '${startTime.hour.toString().padLeft(2, '0')}:${startTime.minute.toString().padLeft(2, '0')} Uhr';
 
     final screenWidth = MediaQuery.of(context).size.width;
-    final dialogWidth = screenWidth > 450 ? 400.0 : (screenWidth * 0.88);
+    final dialogWidth = screenWidth > 450 ? 420.0 : (screenWidth * 0.90);
 
     return AlertDialog(
       backgroundColor: const Color(0xFF1E1E2E),
@@ -8800,44 +9183,234 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
+              
+              // --- DATUM ---
+              const Text(
+                'Datum *',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.calendar_today, size: 18),
+                  label: Text(dateDisplay, style: const TextStyle(fontSize: 13)),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: _selectedDate ?? DateTime.now(),
+                      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+                      lastDate: DateTime.now().add(const Duration(days: 3650)),
+                    );
+                    if (picked != null) {
+                      setState(() => _selectedDate = picked);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // --- DAUER DES TERMINS ---
+              const Text(
+                'Dauer des Termins *',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.calendar_today, size: 18),
-                      label: Text(dateDisplay, style: const TextStyle(fontSize: 12)),
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: context,
-                          initialDate: _selectedDate ?? DateTime.now(),
-                          firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                          lastDate: DateTime.now().add(const Duration(days: 3650)),
-                        );
-                        if (picked != null) {
-                          setState(() => _selectedDate = picked);
-                        }
-                      },
-                    ),
+                  ChoiceChip(
+                    label: const Text('30 Min.'),
+                    selected: _selectedDurationMode == '30min',
+                    onSelected: (selected) {
+                      if (selected) setState(() => _selectedDurationMode = '30min');
+                    },
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.access_time, size: 18),
-                      label: Text(timeDisplay, style: const TextStyle(fontSize: 12)),
-                      onPressed: () async {
-                        final picked = await showTimePicker(
-                          context: context,
-                          initialTime: _selectedTime ?? TimeOfDay.now(),
-                        );
-                        if (picked != null) {
-                          setState(() => _selectedTime = picked);
-                        }
-                      },
-                    ),
+                  ChoiceChip(
+                    label: const Text('1 Std.'),
+                    selected: _selectedDurationMode == '1h',
+                    onSelected: (selected) {
+                      if (selected) setState(() => _selectedDurationMode = '1h');
+                    },
+                  ),
+                  ChoiceChip(
+                    label: const Text('Ganztägig'),
+                    selected: _selectedDurationMode == 'allDay',
+                    onSelected: (selected) {
+                      if (selected) setState(() => _selectedDurationMode = 'allDay');
+                    },
+                  ),
+                  ChoiceChip(
+                    label: const Text('Manuell'),
+                    selected: _selectedDurationMode == 'manual',
+                    onSelected: (selected) {
+                      if (selected) setState(() => _selectedDurationMode = 'manual');
+                    },
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+
+              // Zeit-Auswahl basierend auf Dauer-Modus
+              if (_selectedDurationMode == 'allDay') ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.blueAccent.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.wb_sunny_outlined, size: 18, color: Colors.blueAccent),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Ganztägiger Termin (keine Uhrzeit erforderlich)',
+                          style: TextStyle(fontSize: 12, color: Colors.white70),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (_selectedDurationMode == 'manual') ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.access_time, size: 16),
+                        label: Text('Von: $startTimeDisplay', style: const TextStyle(fontSize: 12)),
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: _selectedTime ?? TimeOfDay.now(),
+                          );
+                          if (picked != null) {
+                            setState(() => _selectedTime = picked);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.access_time_filled, size: 16),
+                        label: Text(
+                          'Bis: ${_manualEndTime != null ? '${_manualEndTime!.hour.toString().padLeft(2, '0')}:${_manualEndTime!.minute.toString().padLeft(2, '0')} Uhr' : 'Endzeit'}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: _manualEndTime ?? _calculateEndTime(startTime, 60),
+                          );
+                          if (picked != null) {
+                            setState(() => _manualEndTime = picked);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                // 30min or 1h
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.access_time, size: 18),
+                  label: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Start: $startTimeDisplay', style: const TextStyle(fontSize: 12)),
+                      Text(
+                        'Ende: ${_selectedDurationMode == '30min' ? _calculateEndTime(startTime, 30).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 30).minute.toString().padLeft(2, '0') : _calculateEndTime(startTime, 60).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 60).minute.toString().padLeft(2, '0')} Uhr',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                  onPressed: () async {
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: _selectedTime ?? TimeOfDay.now(),
+                    );
+                    if (picked != null) {
+                      setState(() => _selectedTime = picked);
+                    }
+                  },
+                ),
+              ],
               const SizedBox(height: 16),
+
+              // --- SERIENTERMIN / WIEDERHOLUNG ---
+              const Text(
+                'Wiederholung (Serientermin)',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<String>(
+                value: _selectedRecurrence,
+                dropdownColor: const Color(0xFF28283E),
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.repeat, size: 18, color: Colors.blueAccent),
+                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'none', child: Text('Einmalig (Keine Wiederholung)', style: TextStyle(fontSize: 13))),
+                  DropdownMenuItem(value: 'daily', child: Text('Täglich', style: TextStyle(fontSize: 13))),
+                  DropdownMenuItem(value: 'weekly', child: Text('Wöchentlich', style: TextStyle(fontSize: 13))),
+                  DropdownMenuItem(value: 'biweekly', child: Text('Alle 2 Wochen', style: TextStyle(fontSize: 13))),
+                  DropdownMenuItem(value: 'monthly', child: Text('Monatlich', style: TextStyle(fontSize: 13))),
+                  DropdownMenuItem(value: 'yearly', child: Text('Jährlich', style: TextStyle(fontSize: 13))),
+                ],
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() => _selectedRecurrence = val);
+                  }
+                },
+              ),
+
+              if (_selectedRecurrence != 'none') ...[
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Enddatum für Wiederholung festlegen', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                  value: _hasRecurrenceEndDate,
+                  activeColor: Colors.blueAccent,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  onChanged: (val) {
+                    setState(() {
+                      _hasRecurrenceEndDate = val ?? false;
+                      if (_hasRecurrenceEndDate && _recurrenceEndDate == null) {
+                        _recurrenceEndDate = DateTime.now().add(const Duration(days: 90));
+                      }
+                    });
+                  },
+                ),
+                if (_hasRecurrenceEndDate) ...[
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.event_busy, size: 16),
+                    label: Text(
+                      _recurrenceEndDate == null
+                          ? 'Enddatum auswählen'
+                          : 'Wiederholen bis: ${_recurrenceEndDate!.day.toString().padLeft(2, '0')}.${_recurrenceEndDate!.month.toString().padLeft(2, '0')}.${_recurrenceEndDate!.year}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _recurrenceEndDate ?? DateTime.now().add(const Duration(days: 90)),
+                        firstDate: _selectedDate ?? DateTime.now(),
+                        lastDate: DateTime.now().add(const Duration(days: 3650)),
+                      );
+                      if (picked != null) {
+                        setState(() => _recurrenceEndDate = picked);
+                      }
+                    },
+                  ),
+                ],
+              ],
+              const SizedBox(height: 16),
+
               const Text(
                 'Foto hinzufügen (optional)',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
@@ -8919,6 +9492,23 @@ class TaskCardWidget extends StatelessWidget {
     this.roomId,
   });
 
+  String _getRecurrenceLabel(String rec) {
+    switch (rec) {
+      case 'daily':
+        return 'Täglich';
+      case 'weekly':
+        return 'Wöchentlich';
+      case 'biweekly':
+        return 'Alle 2 Wochen';
+      case 'monthly':
+        return 'Monatlich';
+      case 'yearly':
+        return 'Jährlich';
+      default:
+        return rec;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     Map<String, dynamic> taskData = {};
@@ -8931,6 +9521,14 @@ class TaskCardWidget extends StatelessWidget {
     final title = taskData['title'] ?? 'Aufgabe / Termin';
     final date = taskData['date'] ?? '';
     final time = taskData['time'] ?? '';
+    final endTime = taskData['endTime']?.toString() ?? '';
+    final durationMode = taskData['durationMode']?.toString() ?? '';
+    final durationMinutes = taskData['durationMinutes'] is int
+        ? taskData['durationMinutes'] as int
+        : int.tryParse(taskData['durationMinutes']?.toString() ?? '');
+    final bool isAllDay = taskData['isAllDay'] == true || durationMode == 'allDay';
+    final recurrence = taskData['recurrence']?.toString() ?? 'none';
+    final recurrenceEndDate = taskData['recurrenceEndDate']?.toString() ?? '';
     final List assignedTo = taskData['assignedTo'] is List ? taskData['assignedTo'] : [];
 
     String dateFormatted = date;
@@ -8938,6 +9536,35 @@ class TaskCardWidget extends StatelessWidget {
       final parts = date.split('-');
       if (parts.length == 3) {
         dateFormatted = '${parts[2]}.${parts[1]}.${parts[0]}';
+      }
+    }
+
+    String recEndDateFormatted = recurrenceEndDate;
+    if (recurrenceEndDate.isNotEmpty) {
+      final rParts = recurrenceEndDate.split('-');
+      if (rParts.length == 3) {
+        recEndDateFormatted = '${rParts[2]}.${rParts[1]}.${rParts[0]}';
+      }
+    }
+
+    String timeAndDurationDisplay = '';
+    if (isAllDay) {
+      timeAndDurationDisplay = 'Ganztägig';
+    } else if (time.isNotEmpty) {
+      if (endTime.isNotEmpty) {
+        String durLabel = '';
+        if (durationMinutes != null && durationMinutes > 0) {
+          if (durationMinutes % 60 == 0) {
+            durLabel = ' (${durationMinutes ~/ 60} Std.)';
+          } else if (durationMinutes < 60) {
+            durLabel = ' ($durationMinutes Min.)';
+          } else {
+            durLabel = ' (${durationMinutes ~/ 60} Std. ${durationMinutes % 60} Min.)';
+          }
+        }
+        timeAndDurationDisplay = '$time - $endTime Uhr$durLabel';
+      } else {
+        timeAndDurationDisplay = '$time Uhr';
       }
     }
 
@@ -8975,17 +9602,44 @@ class TaskCardWidget extends StatelessWidget {
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
           ),
           const SizedBox(height: 8),
-          if (dateFormatted.isNotEmpty || time.isNotEmpty)
+          if (dateFormatted.isNotEmpty || timeAndDurationDisplay.isNotEmpty)
             Row(
               children: [
-                const Icon(Icons.calendar_today, size: 14, color: Colors.grey),
+                Icon(isAllDay ? Icons.wb_sunny_outlined : Icons.calendar_today, size: 14, color: Colors.grey),
                 const SizedBox(width: 4),
-                Text(
-                  '$dateFormatted ${time.isNotEmpty ? '• $time Uhr' : ''}',
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                Expanded(
+                  child: Text(
+                    '$dateFormatted ${timeAndDurationDisplay.isNotEmpty ? '• $timeAndDurationDisplay' : ''}',
+                    style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  ),
                 ),
               ],
             ),
+          if (recurrence != 'none' && recurrence.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.purpleAccent.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.repeat, size: 13, color: Colors.purpleAccent),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      'Serientermin: ${_getRecurrenceLabel(recurrence)}${recEndDateFormatted.isNotEmpty ? ' (bis $recEndDateFormatted)' : ''}',
+                      style: const TextStyle(fontSize: 11, color: Colors.purpleAccent, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (assignedTo.isNotEmpty) ...[
             const SizedBox(height: 8),
             Wrap(
@@ -9056,7 +9710,8 @@ class TaskCardWidget extends StatelessWidget {
                   }
                 }
                 final pBase64Param = (pBase64 != null && pBase64.isNotEmpty) ? '&photoBase64=${Uri.encodeComponent(pBase64)}' : '';
-                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param';
+                final durParam = '&durationMode=${Uri.encodeComponent(durationMode)}&durationMinutes=${durationMinutes ?? ''}&endTime=${Uri.encodeComponent(endTime)}&isAllDay=$isAllDay&recurrence=${Uri.encodeComponent(recurrence)}&recurrenceEndDate=${Uri.encodeComponent(recurrenceEndDate)}';
+                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param$durParam';
                 final uri = Uri.parse(uriStr);
                 try {
                   final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
