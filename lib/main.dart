@@ -1646,6 +1646,20 @@ class _UsernameScreenState extends State<UsernameScreen> {
       for (final entry in roomKeys.entries) {
         await prefs.setString('room_key_${entry.key}', entry.value.toString());
       }
+
+      if (data.containsKey('chat_history') && data['chat_history'] is Map) {
+        final historyMap = data['chat_history'] as Map<String, dynamic>;
+        for (final entry in historyMap.entries) {
+          if (entry.value is List) {
+            for (final msgMap in entry.value) {
+              if (msgMap is Map<String, dynamic>) {
+                final localMsg = LocalChatMessage.fromMap(Map<String, dynamic>.from(msgMap));
+                await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+              }
+            }
+          }
+        }
+      }
       
       await prefs.setString('ha_url', haUrl);
       await prefs.setString('ha_token', haToken);
@@ -2413,6 +2427,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    // Catch-up Sync Handler for paired multi-devices
+    final syncRoom = 'sync_$curContactId';
+    if (incomingRoomId == syncRoom) {
+      if (msgType == 'sync_request') {
+        if (!isMe) {
+          try {
+            final contacts = await getContacts();
+            final Map<String, List<Map<String, dynamic>>> recentHistory = {};
+            for (final c in contacts) {
+              final rId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
+              final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(rId, limit: 100);
+              if (msgs.isNotEmpty) {
+                recentHistory[rId] = msgs.map((m) => m.toMap()).toList();
+              }
+            }
+            if (recentHistory.isNotEmpty) {
+              await client.collection('messages').create(body: {
+                'room': syncRoom,
+                'type': 'sync_data',
+                'sender': myUsername.isNotEmpty ? myUsername : 'Du',
+                'text': jsonEncode(recentHistory),
+              });
+            }
+            await client.collection('messages').delete(recordId);
+          } catch (e) {
+            debugPrint("Error responding to sync_request: $e");
+          }
+        }
+        return;
+      } else if (msgType == 'sync_data') {
+        try {
+          final payloadText = record.getStringValue('text');
+          if (payloadText.isNotEmpty) {
+            final Map<String, dynamic> history = jsonDecode(payloadText);
+            for (final entry in history.entries) {
+              if (entry.value is List) {
+                for (final item in entry.value) {
+                  if (item is Map<String, dynamic>) {
+                    final localMsg = LocalChatMessage.fromMap(Map<String, dynamic>.from(item));
+                    await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+                  }
+                }
+              }
+            }
+            _loadContactsAndChats();
+            _loadUnreadCounts();
+            globalRoomStream.add(record);
+          }
+          if (!isMe) {
+            await client.collection('messages').delete(recordId);
+          }
+        } catch (e) {
+          debugPrint("Error processing sync_data: $e");
+        }
+        return;
+      }
+    }
+
     // 5. Regular Message (Text, Link, Media, Video, Audio, Task, Group Invite)
     final existing = await ChatDatabaseHelper.instance.getMessageById(recordId);
     if (existing != null) {
@@ -2679,6 +2751,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         debugPrint("Global listener setup error on server $url: $e");
       }
     }
+
+    Future.delayed(const Duration(milliseconds: 600), () {
+      _requestCatchUpSync();
+    });
+  }
+
+  void _requestCatchUpSync() async {
+    if (myContactId.isEmpty || serverUrl.isEmpty) return;
+    try {
+      final pbClient = PocketBaseManager.getClient(serverUrl);
+      final syncRoom = 'sync_$myContactId';
+      await pbClient.collection('messages').create(body: {
+        'room': syncRoom,
+        'type': 'sync_request',
+        'sender': myUsername,
+        'text': DateTime.now().toUtc().toIso8601String(),
+      });
+    } catch (_) {}
   }
 
   void _openRoom(String roomId, String roomName, String chatServerUrl, {bool isGroup = false, bool isSelf = false}) async {
@@ -3029,12 +3119,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
 
                 final Map<String, String> roomKeys = {};
+                final Map<String, List<Map<String, dynamic>>> chatHistory = {};
                 for (final c in contacts) {
                   final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
                   final key = prefs.getString('room_key_$roomId');
                   if (key != null && key.isNotEmpty) {
                     roomKeys[roomId] = key;
                   }
+                  try {
+                    final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 300);
+                    if (msgs.isNotEmpty) {
+                      chatHistory[roomId] = msgs.map((m) => m.toMap()).toList();
+                    }
+                  } catch (_) {}
                 }
 
                 final haUrl = prefs.getString('ha_url') ?? '';
@@ -3050,6 +3147,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   'contacts_list': contactsJson,
                   'active_chats': activeChats,
                   'room_keys': roomKeys,
+                  'chat_history': chatHistory,
                   'ha_url': haUrl,
                   'ha_token': haToken,
                   'ha_agent_id': haAgentId,
@@ -4059,12 +4157,19 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
       final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
 
       final Map<String, String> roomKeys = {};
+      final Map<String, List<Map<String, dynamic>>> chatHistory = {};
       for (final c in contacts) {
         final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
         final key = prefs.getString('room_key_$roomId');
         if (key != null && key.isNotEmpty) {
           roomKeys[roomId] = key;
         }
+        try {
+          final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 300);
+          if (msgs.isNotEmpty) {
+            chatHistory[roomId] = msgs.map((m) => m.toMap()).toList();
+          }
+        } catch (_) {}
       }
 
       final haUrl = prefs.getString('ha_url') ?? '';
@@ -4080,6 +4185,7 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
         'contacts_list': contactsJson,
         'active_chats': activeChats,
         'room_keys': roomKeys,
+        'chat_history': chatHistory,
         'ha_url': haUrl,
         'ha_token': haToken,
         'ha_agent_id': haAgentId,
