@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'encryption_helper.dart';
 import 'database_helper.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -130,6 +131,11 @@ bool isMeSender(String sender, [SharedPreferences? prefs]) {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
+  if (!kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+
   final prefs = await SharedPreferences.getInstance();
   serverUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
   pb = PocketBase(
