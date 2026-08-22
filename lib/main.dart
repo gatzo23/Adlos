@@ -1334,6 +1334,61 @@ class _FamilyChatAppState extends State<FamilyChatApp> {
   }
 }
 
+class MultipartRequestWithProgress extends http.MultipartRequest {
+  final void Function(int bytes, int totalBytes) onProgress;
+
+  MultipartRequestWithProgress(
+    super.method,
+    super.url, {
+    required this.onProgress,
+  });
+
+  @override
+  http.ByteStream finalize() {
+    final byteStream = super.finalize();
+    final total = contentLength;
+    int bytes = 0;
+
+    final transformer = StreamTransformer<List<int>, List<int>>.fromHandlers(
+      handleData: (data, sink) {
+        bytes += data.length;
+        onProgress(bytes, total);
+        sink.add(data);
+      },
+    );
+
+    return http.ByteStream(byteStream.transform(transformer));
+  }
+}
+
+Future<RecordModel> uploadMessageRecord({
+  required String serverUrl,
+  required Map<String, String> fields,
+  required http.MultipartFile file,
+  required void Function(double progress, int sentBytes, int totalBytes) onProgress,
+}) async {
+  final uri = Uri.parse('${serverUrl.trim()}/api/collections/messages/records');
+  final request = MultipartRequestWithProgress('POST', uri, onProgress: (sent, total) {
+    if (total > 0) {
+      final p = sent / total;
+      onProgress(p.clamp(0.0, 1.0), sent, total);
+    }
+  });
+
+  request.fields.addAll(fields);
+  request.files.add(file);
+
+  final streamedResponse = await request.send();
+  final response = await http.Response.fromStream(streamedResponse);
+
+  if (response.statusCode >= 200 && response.statusCode < 300) {
+    final Map<String, dynamic> data = jsonDecode(utf8.decode(response.bodyBytes));
+    return RecordModel.fromJson(data);
+  } else {
+    throw Exception('Upload fehlgeschlagen (HTTP ${response.statusCode}): ${response.body}');
+  }
+}
+
 // --- NAMENSABFRAGE ---
 class UsernameScreen extends StatefulWidget {
   const UsernameScreen({super.key});
@@ -1401,12 +1456,24 @@ class _UsernameScreenState extends State<UsernameScreen> {
     });
   }
 
-  void _handleIncomingPairingRecord(RecordModel? record) {
+  void _handleIncomingPairingRecord(RecordModel? record) async {
     if (record == null) return;
     final recordRoom = record.getStringValue('room');
     final recordType = record.getStringValue('type');
     if (recordRoom == _pairingSessionId && recordType == 'pairing_data') {
-      final payload = record.getStringValue('text');
+      var payload = record.getStringValue('text');
+      final fileField = record.getStringValue('file');
+      if (fileField.isNotEmpty && (payload == 'FILE_PAYLOAD' || payload.isEmpty)) {
+        try {
+          final fileUrl = pb.files.getUrl(record, fileField).toString();
+          final resp = await http.get(Uri.parse(fileUrl));
+          if (resp.statusCode == 200) {
+            payload = utf8.decode(resp.bodyBytes);
+          }
+        } catch (e) {
+          debugPrint("Fehler beim Lesen des Pairing-Datei-Payloads: $e");
+        }
+      }
       if (payload.isNotEmpty && mounted) {
         final isFirstTime = !_receivedPairingData;
         setState(() {
@@ -2443,12 +2510,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
             if (recentHistory.isNotEmpty) {
-              await client.collection('messages').create(body: {
-                'room': syncRoom,
-                'type': 'sync_data',
-                'sender': myUsername.isNotEmpty ? myUsername : 'Du',
-                'text': jsonEncode(recentHistory),
-              });
+              final historyJson = jsonEncode(recentHistory);
+              if (historyJson.length > 4000) {
+                final multipartFile = http.MultipartFile.fromBytes(
+                  'file',
+                  utf8.encode(historyJson),
+                  filename: 'sync_data.json',
+                  contentType: MediaType('application', 'json'),
+                );
+                await uploadMessageRecord(
+                  serverUrl: serverUrl,
+                  fields: {
+                    'room': syncRoom,
+                    'type': 'sync_data',
+                    'sender': myUsername.isNotEmpty ? myUsername : 'Du',
+                    'text': 'FILE_PAYLOAD',
+                  },
+                  file: multipartFile,
+                  onProgress: (p, s, t) {},
+                );
+              } else {
+                await client.collection('messages').create(body: {
+                  'room': syncRoom,
+                  'type': 'sync_data',
+                  'sender': myUsername.isNotEmpty ? myUsername : 'Du',
+                  'text': historyJson,
+                });
+              }
             }
             await client.collection('messages').delete(recordId);
           } catch (e) {
@@ -2458,7 +2546,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       } else if (msgType == 'sync_data') {
         try {
-          final payloadText = record.getStringValue('text');
+          var payloadText = record.getStringValue('text');
+          final fileField = record.getStringValue('file');
+          if (fileField.isNotEmpty && (payloadText == 'FILE_PAYLOAD' || payloadText.isEmpty)) {
+            try {
+              final fileUrl = client.files.getUrl(record, fileField).toString();
+              final resp = await http.get(Uri.parse(fileUrl));
+              if (resp.statusCode == 200) {
+                payloadText = utf8.decode(resp.bodyBytes);
+              }
+            } catch (e) {
+              debugPrint("Error reading sync file payload: $e");
+            }
+          }
           if (payloadText.isNotEmpty) {
             final Map<String, dynamic> history = jsonDecode(payloadText);
             for (final entry in history.entries) {
@@ -3159,13 +3259,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, password);
                 final syncPayload = 'ADLOS_SYNC:$encryptedData';
 
-                final pairingPb = PocketBase(targetServer.isNotEmpty ? targetServer : serverUrl);
-                await pairingPb.collection('messages').create(body: {
-                  'room': sessionId,
-                  'type': 'pairing_data',
-                  'sender': username,
-                  'text': syncPayload,
-                });
+                final serverToUse = targetServer.isNotEmpty ? targetServer : serverUrl;
+                if (syncPayload.length > 4000) {
+                  final multipartFile = http.MultipartFile.fromBytes(
+                    'file',
+                    utf8.encode(syncPayload),
+                    filename: 'pairing_data.json',
+                    contentType: MediaType('application', 'json'),
+                  );
+                  await uploadMessageRecord(
+                    serverUrl: serverToUse,
+                    fields: {
+                      'room': sessionId,
+                      'type': 'pairing_data',
+                      'sender': username,
+                      'text': 'FILE_PAYLOAD',
+                    },
+                    file: multipartFile,
+                    onProgress: (p, s, t) {},
+                  );
+                } else {
+                  final pairingPb = PocketBase(serverToUse);
+                  await pairingPb.collection('messages').create(body: {
+                    'room': sessionId,
+                    'type': 'pairing_data',
+                    'sender': username,
+                    'text': syncPayload,
+                  });
+                }
 
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -4344,33 +4465,6 @@ class ChatRoomScreen extends StatefulWidget {
   State<ChatRoomScreen> createState() => _ChatRoomScreenState();
 }
 
-class MultipartRequestWithProgress extends http.MultipartRequest {
-  final void Function(int bytes, int totalBytes) onProgress;
-
-  MultipartRequestWithProgress(
-    super.method,
-    super.url, {
-    required this.onProgress,
-  });
-
-  @override
-  http.ByteStream finalize() {
-    final byteStream = super.finalize();
-    final total = contentLength;
-    int bytes = 0;
-
-    final transformer = StreamTransformer<List<int>, List<int>>.fromHandlers(
-      handleData: (data, sink) {
-        bytes += data.length;
-        onProgress(bytes, total);
-        sink.add(data);
-      },
-    );
-
-    return http.ByteStream(byteStream.transform(transformer));
-  }
-}
-
 class _ChatRoomScreenState extends State<ChatRoomScreen> {
   PocketBase get _pb => PocketBaseManager.getClient(widget.serverUrl);
 
@@ -4394,27 +4488,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     required Map<String, String> fields,
     required http.MultipartFile file,
     required void Function(double progress, int sentBytes, int totalBytes) onProgress,
-  }) async {
-    final uri = Uri.parse('${serverUrl.trim()}/api/collections/messages/records');
-    final request = MultipartRequestWithProgress('POST', uri, onProgress: (sent, total) {
-      if (total > 0) {
-        final p = sent / total;
-        onProgress(p.clamp(0.0, 1.0), sent, total);
-      }
-    });
-
-    request.fields.addAll(fields);
-    request.files.add(file);
-
-    final streamedResponse = await request.send();
-    final response = await http.Response.fromStream(streamedResponse);
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      final Map<String, dynamic> data = jsonDecode(utf8.decode(response.bodyBytes));
-      return RecordModel.fromJson(data);
-    } else {
-      throw Exception('Upload fehlgeschlagen (HTTP ${response.statusCode}): ${response.body}');
-    }
+  }) {
+    return uploadMessageRecord(
+      serverUrl: serverUrl,
+      fields: fields,
+      file: file,
+      onProgress: onProgress,
+    );
   }
 
   Contact? _localContact;
