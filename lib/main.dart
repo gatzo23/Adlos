@@ -1075,6 +1075,36 @@ Future<void> updateMyAvatar(String base64Image) async {
     }
   }
 
+  try {
+    final syncRoom = 'sync_$myContactId';
+    final syncPb = PocketBase(currentServer);
+    final List<http.MultipartFile> syncFiles = [];
+    if (rawAvatarBytes.isNotEmpty) {
+      syncFiles.add(http.MultipartFile.fromBytes(
+        'file',
+        rawAvatarBytes,
+        filename: 'avatar.jpg',
+        contentType: MediaType('image', 'jpeg'),
+      ));
+    }
+    await syncPb.collection('messages').create(
+      body: {
+        'room': syncRoom,
+        'type': 'avatar_update',
+        'text': jsonEncode({
+          'action': 'avatar_update',
+          'contact_id': myContactId,
+          'name': effectiveSender,
+        }),
+        'sender': effectiveSender,
+      },
+      files: syncFiles,
+    );
+    debugPrint("avatar_update an eigene Sync-Geräte gesendet!");
+  } catch (e) {
+    debugPrint("Fehler beim Senden von avatar_update an Sync-Geräte: $e");
+  }
+
   syncCloudVault();
 }
 
@@ -1718,6 +1748,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
       
       for (final entry in roomKeys.entries) {
         await prefs.setString('room_key_${entry.key}', entry.value.toString());
+      }
+
+      final myAvatar = data['my_avatar_base64']?.toString() ?? '';
+      if (myAvatar.isNotEmpty) {
+        await prefs.setString('my_avatar_base64', myAvatar);
       }
 
       if (data.containsKey('chat_history') && data['chat_history'] is Map) {
@@ -2512,7 +2547,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final rId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
               final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(rId, limit: 100);
               if (msgs.isNotEmpty) {
-                recentHistory[rId] = msgs.map((m) => m.toMap()).toList();
+                final List<Map<String, dynamic>> exportedMsgs = [];
+                for (final m in msgs) {
+                  final map = m.toMap();
+                  if (m.type == 'image' && m.fileLocalPath.isNotEmpty && !kIsWeb) {
+                    try {
+                      final file = File(m.fileLocalPath);
+                      if (file.existsSync()) {
+                        final bytes = await file.readAsBytes();
+                        if (bytes.length <= 1500000) {
+                          map['file_local_path'] = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+                        }
+                      }
+                    } catch (_) {}
+                  }
+                  exportedMsgs.add(map);
+                }
+                recentHistory[rId] = exportedMsgs;
               }
             }
             if (recentHistory.isNotEmpty) {
@@ -2547,6 +2598,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await client.collection('messages').delete(recordId);
           } catch (e) {
             debugPrint("Error responding to sync_request: $e");
+          }
+        }
+        return;
+      } else if (msgType == 'avatar_update') {
+        if (!isMe) {
+          try {
+            String? newAvatarBase64;
+            final fileField = record.getStringValue('file');
+            if (fileField.isNotEmpty) {
+              final fileUrl = client.files.getUrl(record, fileField).toString();
+              final resp = await http.get(Uri.parse(fileUrl));
+              if (resp.statusCode == 200) {
+                newAvatarBase64 = base64Encode(resp.bodyBytes);
+              }
+            }
+            if (newAvatarBase64 != null && newAvatarBase64.isNotEmpty) {
+              await prefs.setString('my_avatar_base64', newAvatarBase64);
+              _loadContactsAndChats();
+            }
+            await client.collection('messages').delete(recordId);
+          } catch (e) {
+            debugPrint("Error processing sync avatar_update: $e");
           }
         }
         return;
@@ -3217,11 +3290,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final serverUrlVal = prefs.getString('server_url') ?? '';
 
                 final List<Contact> contacts = await getContacts();
-                final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
-                  final map = c.toJson();
-                  map.remove('avatar_base64');
-                  return map;
-                }).toList();
+                final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
+                final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
                 final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
 
                 final Map<String, String> roomKeys = {};
@@ -3235,7 +3305,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   try {
                     final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 300);
                     if (msgs.isNotEmpty) {
-                      chatHistory[roomId] = msgs.map((m) => m.toMap()).toList();
+                      final List<Map<String, dynamic>> exportedMsgs = [];
+                      for (final m in msgs) {
+                        final map = m.toMap();
+                        if (m.type == 'image' && m.fileLocalPath.isNotEmpty && !kIsWeb) {
+                          try {
+                            final file = File(m.fileLocalPath);
+                            if (file.existsSync()) {
+                              final bytes = await file.readAsBytes();
+                              if (bytes.length <= 1500000) {
+                                map['file_local_path'] = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+                              }
+                            }
+                          } catch (_) {}
+                        }
+                        exportedMsgs.add(map);
+                      }
+                      chatHistory[roomId] = exportedMsgs;
                     }
                   } catch (_) {}
                 }
@@ -3251,6 +3337,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   'my_contact_id': contactIdVal,
                   'server_url': serverUrlVal,
                   'contacts_list': contactsJson,
+                  'my_avatar_base64': myAvatarBase64,
                   'active_chats': activeChats,
                   'room_keys': roomKeys,
                   'chat_history': chatHistory,
@@ -4276,11 +4363,8 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
       final serverUrlVal = prefs.getString('server_url') ?? '';
 
       final List<Contact> contacts = await getContacts();
-      final List<Map<String, dynamic>> contactsJson = contacts.map((c) {
-        final map = c.toJson();
-        map.remove('avatar_base64');
-        return map;
-      }).toList();
+      final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
+      final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
       final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
 
       final Map<String, String> roomKeys = {};
@@ -4294,7 +4378,23 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
         try {
           final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 300);
           if (msgs.isNotEmpty) {
-            chatHistory[roomId] = msgs.map((m) => m.toMap()).toList();
+            final List<Map<String, dynamic>> exportedMsgs = [];
+            for (final m in msgs) {
+              final map = m.toMap();
+              if (m.type == 'image' && m.fileLocalPath.isNotEmpty && !kIsWeb) {
+                try {
+                  final file = File(m.fileLocalPath);
+                  if (file.existsSync()) {
+                    final bytes = await file.readAsBytes();
+                    if (bytes.length <= 1500000) {
+                      map['file_local_path'] = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+                    }
+                  }
+                } catch (_) {}
+              }
+              exportedMsgs.add(map);
+            }
+            chatHistory[roomId] = exportedMsgs;
           }
         } catch (_) {}
       }
@@ -4310,6 +4410,7 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
         'my_contact_id': contactIdVal,
         'server_url': serverUrlVal,
         'contacts_list': contactsJson,
+        'my_avatar_base64': myAvatarBase64,
         'active_chats': activeChats,
         'room_keys': roomKeys,
         'chat_history': chatHistory,
