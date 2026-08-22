@@ -263,6 +263,14 @@ HomeAssistantScanResult? _parseHomeAssistantPayload(String scannedData) {
   }
   if (raw.isEmpty) return null;
 
+  // Exclude Adlos specific non-HA payloads
+  if (raw.startsWith('ADLOS_PAIR:') ||
+      raw.startsWith('ADLOS_SYNC:') ||
+      raw.startsWith('ADLOS_DEVICE:') ||
+      raw.startsWith('adloscal://')) {
+    return null;
+  }
+
   // 1. Check JSON payload
   try {
     final parsed = jsonDecode(raw);
@@ -319,12 +327,8 @@ HomeAssistantScanResult? _parseHomeAssistantPayload(String scannedData) {
     }
   }
 
-  // 3. Raw Token string fallback
-  if (!raw.contains(' ') && !raw.contains('\n') && raw.length >= 16) {
-    if (raw.length == 15 && !raw.contains('.')) {
-      return null;
-    }
-
+  // 3. Raw JWT Token string fallback (Home Assistant Long Lived Access Tokens are 3-part JWTs starting with eyJ)
+  if (raw.startsWith('eyJ') && !raw.contains(' ') && !raw.contains('\n') && raw.length >= 16) {
     String? extractedUrl;
     if (raw.contains('.')) {
       final parts = raw.split('.');
@@ -3163,6 +3167,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     MaterialPageRoute(
                       builder: (context) => QRScannerScreen(
                         onScanSuccess: (scannedData) async {
+                          if (scannedData.startsWith('ADLOS_PAIR:')) {
+                            Future.delayed(const Duration(milliseconds: 300), () {
+                              if (mounted) {
+                                _performWebPairing(scannedData);
+                              }
+                            });
+                            return;
+                          }
+
                           final haResult = _parseHomeAssistantPayload(scannedData);
                           if (haResult != null) {
                             await _showHomeAssistantSetupModal(
@@ -3318,6 +3331,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (context) => QRScannerScreen(
           onManualAdd: _showAddContactDialog,
           onScanSuccess: (scannedData) async {
+            if (scannedData.startsWith('ADLOS_PAIR:')) {
+              Future.delayed(const Duration(milliseconds: 300), () {
+                if (mounted) {
+                  _performWebPairing(scannedData);
+                }
+              });
+              return;
+            }
+
             final haResult = _parseHomeAssistantPayload(scannedData);
             if (haResult != null) {
               await _showHomeAssistantSetupModal(
