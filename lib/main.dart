@@ -1344,7 +1344,7 @@ class UsernameScreen extends StatefulWidget {
 
 class _UsernameScreenState extends State<UsernameScreen> {
   final _nameController = TextEditingController();
-  bool _showManualCreate = !kIsWeb;
+  bool _showManualCreate = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   String _pairingSessionId = '';
   UnsubscribeFunc? _pairingUnsubscribe;
   Timer? _pairingPollingTimer;
@@ -1355,7 +1355,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
   void initState() {
     super.initState();
     _checkSiblingProfile();
-    if (kIsWeb) {
+    if (!_showManualCreate) {
       _initWebPairingSession();
     }
   }
@@ -1776,7 +1776,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                   const SizedBox(height: 28),
                   if (!_showManualCreate) ...[
                     const Text(
-                      'Willkommen bei Adlos Web',
+                      'Willkommen bei Adlos',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.bold),
                     ),
@@ -1865,20 +1865,18 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         },
                       ),
                     ],
-                    if (!kIsWeb) ...[
-                      const SizedBox(height: 12),
-                      TextButton(
-                        onPressed: () {
-                          setState(() {
-                            _showManualCreate = true;
-                          });
-                        },
-                        child: const Text(
-                          'Neues Konto auf diesem Gerät erstellen',
-                          style: TextStyle(color: Colors.white38, fontSize: 12),
-                        ),
+                    const SizedBox(height: 12),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _showManualCreate = true;
+                        });
+                      },
+                      child: const Text(
+                        'Neues Konto auf diesem Gerät erstellen',
+                        style: TextStyle(color: Colors.white38, fontSize: 12),
                       ),
-                    ],
+                    ),
                   ] else ...[
                     const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
                     const SizedBox(height: 16),
@@ -1927,11 +1925,14 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     const SizedBox(height: 16),
                     TextButton.icon(
                       icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF6366F1)),
-                      label: const Text('Zurück zum QR-Code Web-Pairing', style: TextStyle(color: Color(0xFF6366F1))),
+                      label: const Text('Zurück zum QR-Code Pairing', style: TextStyle(color: Color(0xFF6366F1))),
                       onPressed: () {
                         setState(() {
                           _showManualCreate = false;
                         });
+                        if (_pairingSessionId.isEmpty) {
+                          _initWebPairingSession();
+                        }
                       },
                     ),
                   ],
