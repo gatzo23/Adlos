@@ -8732,7 +8732,7 @@ class _EncryptedImageState extends State<EncryptedImage> {
 
       // 1. Local file path check
       String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
-      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
         final localFile = File(cleanPath);
         final bytes = await localFile.readAsBytes();
         final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
@@ -8759,11 +8759,27 @@ class _EncryptedImageState extends State<EncryptedImage> {
         return;
       }
 
-      // 2. Base64 data URI check
+      // If it's a foreign device file path that doesn't exist locally and isn't a HA endpoint
+      if (cleanPath.startsWith('/') &&
+          !cleanPath.startsWith('/api/') &&
+          !cleanPath.startsWith('/local/') &&
+          !cleanPath.startsWith('/media/') &&
+          !cleanPath.startsWith('/auth/')) {
+        if (mounted) {
+          setState(() {
+            _error = 'Datei auf diesem Gerät nicht lokal gefunden.';
+            _isLoading = false;
+          });
+        }
+        return;
+      }
+
+      // 2. Base64 data URI or raw base64 check
       if (widget.fileUrl.startsWith('data:image/') || widget.fileUrl.startsWith('data:')) {
         final commaIdx = widget.fileUrl.indexOf(',');
         final b64Str = commaIdx != -1 ? widget.fileUrl.substring(commaIdx + 1) : widget.fileUrl;
-        final decryptedBytes = base64Decode(b64Str);
+        final cleanB64 = b64Str.replaceAll(RegExp(r'\s+'), '');
+        final decryptedBytes = base64Decode(cleanB64);
         if (mounted) {
           setState(() {
             _decryptedBytes = decryptedBytes;
@@ -8771,6 +8787,23 @@ class _EncryptedImageState extends State<EncryptedImage> {
           });
         }
         return;
+      } else if (!widget.fileUrl.startsWith('http://') &&
+                 !widget.fileUrl.startsWith('https://') &&
+                 !widget.fileUrl.startsWith('/') &&
+                 !widget.fileUrl.toLowerCase().startsWith('camera.') &&
+                 widget.fileUrl.length > 50 &&
+                 !widget.fileUrl.contains(' ')) {
+        try {
+          final cleanB64 = widget.fileUrl.replaceAll(RegExp(r'\s+'), '');
+          final decryptedBytes = base64Decode(cleanB64);
+          if (mounted) {
+            setState(() {
+              _decryptedBytes = decryptedBytes;
+              _isLoading = false;
+            });
+          }
+          return;
+        } catch (_) {}
       }
 
       // 3. Resolve Home Assistant / relative URLs
@@ -8910,11 +8943,27 @@ class _EncryptedImageState extends State<EncryptedImage> {
                 _decryptedBytes!,
                 height: widget.height,
                 fit: widget.fit,
+                errorBuilder: (context, error, stackTrace) => Container(
+                  height: widget.height ?? 140,
+                  width: double.infinity,
+                  color: Colors.black26,
+                  child: const Center(
+                    child: Icon(Icons.broken_image, color: Colors.white30, size: 36),
+                  ),
+                ),
               )
             : Image.file(
                 _decryptedFile!,
                 height: widget.height,
                 fit: widget.fit,
+                errorBuilder: (context, error, stackTrace) => Container(
+                  height: widget.height ?? 140,
+                  width: double.infinity,
+                  color: Colors.black26,
+                  child: const Center(
+                    child: Icon(Icons.broken_image, color: Colors.white30, size: 36),
+                  ),
+                ),
               ),
       );
     }
@@ -9887,6 +9936,17 @@ class TaskCardWidget extends StatelessWidget {
     final recurrence = taskData['recurrence']?.toString() ?? 'none';
     final recurrenceEndDate = taskData['recurrenceEndDate']?.toString() ?? '';
     final List assignedTo = taskData['assignedTo'] is List ? taskData['assignedTo'] : [];
+    final pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
+    String effectivePhotoUrl = fileUrl;
+    if (effectivePhotoUrl.isEmpty && pBase64 != null && pBase64.isNotEmpty) {
+      effectivePhotoUrl = pBase64.startsWith('data:') ? pBase64 : 'data:image/jpeg;base64,$pBase64';
+    } else if (effectivePhotoUrl.isNotEmpty && effectivePhotoUrl.startsWith('/') && !kIsWeb && !File(effectivePhotoUrl).existsSync()) {
+      if (pBase64 != null && pBase64.isNotEmpty) {
+        effectivePhotoUrl = pBase64.startsWith('data:') ? pBase64 : 'data:image/jpeg;base64,$pBase64';
+      } else {
+        effectivePhotoUrl = '';
+      }
+    }
 
     String dateFormatted = date;
     if (date.isNotEmpty) {
@@ -10024,12 +10084,12 @@ class TaskCardWidget extends StatelessWidget {
               }).toList(),
             ),
           ],
-          if (fileUrl.isNotEmpty) ...[
+          if (effectivePhotoUrl.isNotEmpty) ...[
             const SizedBox(height: 10),
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: EncryptedImage(
-                fileUrl: fileUrl,
+                fileUrl: effectivePhotoUrl,
                 roomKey: (roomKey != null && roomKey!.isNotEmpty)
                     ? roomKey!
                     : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : ''),
