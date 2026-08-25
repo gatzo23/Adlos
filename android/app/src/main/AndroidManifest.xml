@@ -13,6 +13,16 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+    <queries>
+        <package android:name="com.example.adlos.adlos_calendar" />
+        <provider android:authorities="com.example.adlos.adlos_calendar.provider" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="adloscal" />
+        </intent>
+    </queries>
+
     <application
         android:label="Adlos"
         android:name="${applicationName}"
@@ -20,8 +30,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
-            android:taskAffinity=""
+            android:launchMode="singleTask"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"

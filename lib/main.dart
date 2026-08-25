@@ -9936,13 +9936,23 @@ class TaskCardWidget extends StatelessWidget {
     final recurrence = taskData['recurrence']?.toString() ?? 'none';
     final recurrenceEndDate = taskData['recurrenceEndDate']?.toString() ?? '';
     final List assignedTo = taskData['assignedTo'] is List ? taskData['assignedTo'] : [];
+    final taskRoomKey = (taskData['room_key']?.toString().isNotEmpty == true ? taskData['room_key']?.toString() : null) ??
+        (taskData['roomKey']?.toString().isNotEmpty == true ? taskData['roomKey']?.toString() : null);
+    final effectiveRoomKey = taskRoomKey ??
+        ((roomKey != null && roomKey!.isNotEmpty)
+            ? roomKey!
+            : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : ''));
+
     final pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
-    String effectivePhotoUrl = fileUrl;
+    final taskFileUrl = taskData['fileUrl']?.toString() ?? taskData['file_url']?.toString() ?? '';
+    String effectivePhotoUrl = fileUrl.isNotEmpty ? fileUrl : taskFileUrl;
     if (effectivePhotoUrl.isEmpty && pBase64 != null && pBase64.isNotEmpty) {
       effectivePhotoUrl = pBase64.startsWith('data:') ? pBase64 : 'data:image/jpeg;base64,$pBase64';
     } else if (effectivePhotoUrl.isNotEmpty && effectivePhotoUrl.startsWith('/') && !kIsWeb && !File(effectivePhotoUrl).existsSync()) {
       if (pBase64 != null && pBase64.isNotEmpty) {
         effectivePhotoUrl = pBase64.startsWith('data:') ? pBase64 : 'data:image/jpeg;base64,$pBase64';
+      } else if (taskFileUrl.isNotEmpty && (!taskFileUrl.startsWith('/') || File(taskFileUrl).existsSync())) {
+        effectivePhotoUrl = taskFileUrl;
       } else {
         effectivePhotoUrl = '';
       }
@@ -10090,9 +10100,7 @@ class TaskCardWidget extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
               child: EncryptedImage(
                 fileUrl: effectivePhotoUrl,
-                roomKey: (roomKey != null && roomKey!.isNotEmpty)
-                    ? roomKey!
-                    : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : ''),
+                roomKey: effectiveRoomKey,
                 height: 140,
               ),
             ),
@@ -10110,16 +10118,13 @@ class TaskCardWidget extends StatelessWidget {
               icon: const Icon(Icons.calendar_month, size: 16),
               label: const Text('In AdlosCal öffnen', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () async {
-                String? pBase64 = taskData['photoBase64']?.toString();
-                if ((pBase64 == null || pBase64.isEmpty) && fileUrl.isNotEmpty) {
+                String? pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
+                if ((pBase64 == null || pBase64.isEmpty) && effectivePhotoUrl.isNotEmpty) {
                   try {
-                    String cleanPath = fileUrl.startsWith('file://') ? fileUrl.replaceFirst('file://', '') : fileUrl;
+                    String cleanPath = effectivePhotoUrl.startsWith('file://') ? effectivePhotoUrl.replaceFirst('file://', '') : effectivePhotoUrl;
                     if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
                       final raw = await File(cleanPath).readAsBytes();
-                      final effectiveKey = (roomKey != null && roomKey!.isNotEmpty)
-                          ? roomKey!
-                          : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : '');
-                      final decrypted = (effectiveKey.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, effectiveKey) : raw;
+                      final decrypted = (effectiveRoomKey.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, effectiveRoomKey) : raw;
                       pBase64 = base64Encode(decrypted);
                     }
                   } catch (e) {
@@ -10128,7 +10133,7 @@ class TaskCardWidget extends StatelessWidget {
                 }
                 final pBase64Param = (pBase64 != null && pBase64.isNotEmpty) ? '&photoBase64=${Uri.encodeComponent(pBase64)}' : '';
                 final durParam = '&durationMode=${Uri.encodeComponent(durationMode)}&durationMinutes=${durationMinutes ?? ''}&endTime=${Uri.encodeComponent(endTime)}&isAllDay=$isAllDay&recurrence=${Uri.encodeComponent(recurrence)}&recurrenceEndDate=${Uri.encodeComponent(recurrenceEndDate)}';
-                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(fileUrl)}&roomKey=${Uri.encodeComponent(roomKey ?? '')}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param$durParam';
+                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=$date&time=$time&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(effectivePhotoUrl)}&roomKey=${Uri.encodeComponent(effectiveRoomKey)}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param$durParam';
                 final uri = Uri.parse(uriStr);
                 try {
                   final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
