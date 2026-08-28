@@ -267,6 +267,17 @@ class ChatDatabaseHelper {
     await db.delete('local_messages', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<void> deleteMessagesForRoom(String roomId) async {
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      _webMessages.removeWhere((key, msg) => msg.roomId == roomId);
+      await _saveWebMessages();
+      return;
+    }
+    final db = await instance.database;
+    await db.delete('local_messages', where: 'room_id = ?', whereArgs: [roomId]);
+  }
+
   Future<void> updateMessageText(String id, String newText) async {
     if (kIsWeb) {
       await _ensureWebLoaded();

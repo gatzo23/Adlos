@@ -11,6 +11,10 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:app_links/app_links.dart';
+import 'package:local_auth/local_auth.dart';
+import 'webrtc_call_manager.dart';
+import 'call_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,6 +78,36 @@ void _handleNotificationTap(String payload) async {
   } catch (e) {
     debugPrint("Notification Tap Error: $e");
   }
+}
+
+const int CALL_NOTIFICATION_ID = 99999;
+
+void _handleCallAcceptFromNotification(String? payload) async {
+  flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  if (payload == null || payload.isEmpty) return;
+  try {
+    final data = jsonDecode(payload);
+    final isVideo = data['isVideo'] == true;
+    final callerName = data['callerName']?.toString() ?? 'Anrufer';
+    final sdp = data['sdp']?.toString() ?? '';
+    navigatorKey.currentState?.push(
+      MaterialPageRoute(
+        builder: (context) => CallScreen(
+          isCaller: false,
+          isVideo: isVideo,
+          peerName: callerName,
+          sdpOffer: sdp,
+        ),
+      ),
+    );
+  } catch (e) {
+    debugPrint("Error handling call accept from notification: $e");
+  }
+}
+
+void _handleCallRejectFromNotification(String? payload) async {
+  flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  WebRTCCallManager().rejectCall();
 }
 
 String serverUrl = 'https://pocket.nextbee.org';
@@ -162,7 +196,7 @@ void main() async {
 
     try {
       const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('launcher_icon');
+          AndroidInitializationSettings('@mipmap/launcher_icon');
       const InitializationSettings initializationSettings = InitializationSettings(
         android: initializationSettingsAndroid,
       );
@@ -170,7 +204,12 @@ void main() async {
         initializationSettings,
         onDidReceiveNotificationResponse: (NotificationResponse response) {
           final payload = response.payload;
-          if (payload != null && payload.isNotEmpty) {
+          final actionId = response.actionId;
+          if (actionId == 'action_call_accept') {
+            _handleCallAcceptFromNotification(payload);
+          } else if (actionId == 'action_call_reject') {
+            _handleCallRejectFromNotification(payload);
+          } else if (payload != null && payload.isNotEmpty) {
             _handleNotificationTap(payload);
           }
         },
@@ -184,14 +223,25 @@ void main() async {
       }
 
       final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
-        'adlos_chat_notifications_v3',
+        'adlos_chat_notifications_v4',
         'Adlos Benachrichtigungen',
-        description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten',
+        description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten und Termine',
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
         vibrationPattern: Int64List.fromList([0, 250, 200, 250]),
         audioAttributesUsage: AudioAttributesUsage.notification,
+      );
+
+      final AndroidNotificationChannel callChannel = AndroidNotificationChannel(
+        'adlos_calls_channel_v2',
+        'Adlos Anrufe',
+        description: 'Eingehende Sprach- und Videoanrufe mit Klingelton & Vibration',
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
+        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
       );
 
       const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
@@ -210,8 +260,10 @@ void main() async {
       if (androidImplementation != null) {
         try {
           await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
+          await androidImplementation.deleteNotificationChannel('adlos_chat_notifications_v3');
         } catch (_) {}
         await androidImplementation.createNotificationChannel(chatChannel);
+        await androidImplementation.createNotificationChannel(callChannel);
         await androidImplementation.createNotificationChannel(foregroundChannel);
         await androidImplementation.requestNotificationsPermission();
       }
@@ -366,6 +418,65 @@ HomeAssistantScanResult? _parseHomeAssistantPayload(String scannedData) {
   }
 
   return null;
+}
+
+Future<void> registerUserWithHomeAssistant({
+  required String haUrl,
+  required String haToken,
+  String? webhookId,
+}) async {
+  final cleanUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
+  if (cleanUrl.isEmpty || haToken.isEmpty) return;
+
+  final prefs = await SharedPreferences.getInstance();
+  final contactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+  final name = getSavedUsername(prefs);
+  if (contactId.isEmpty) return;
+
+  final regMap = {
+    'contact_id': contactId,
+    'name': name.isNotEmpty ? name : 'Adlos User',
+  };
+  final payload = jsonEncode(regMap);
+
+  // a) HTTP POST an /api/services/adlos/register_user mit Header Authorization: Bearer $finalToken
+  try {
+    final endpoint = Uri.parse('$cleanUrl/api/services/adlos/register_user');
+    final resp = await http.post(
+      endpoint,
+      headers: {
+        'Authorization': 'Bearer $haToken',
+        'Content-Type': 'application/json',
+      },
+      body: payload,
+    ).timeout(const Duration(seconds: 6));
+    debugPrint("HA Registration (/api/services/adlos/register_user): Status ${resp.statusCode}");
+  } catch (e) {
+    debugPrint("HA Registration service call warning: $e");
+  }
+
+  // b) Falls im gescannten QR-Code eine webhookId vorhanden ist: POST an /api/webhook/$webhookId
+  final effectiveWebhookId = (webhookId != null && webhookId.isNotEmpty)
+      ? webhookId
+      : (prefs.getString('ha_webhook_id') ?? '');
+
+  if (effectiveWebhookId.isNotEmpty) {
+    try {
+      final webhookEndpoint = Uri.parse('$cleanUrl/api/webhook/$effectiveWebhookId');
+      final resp = await http.post(
+        webhookEndpoint,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'type': 'register_user',
+          'contact_id': contactId,
+          'name': name.isNotEmpty ? name : 'Adlos User',
+        }),
+      ).timeout(const Duration(seconds: 6));
+      debugPrint("HA Registration (/api/webhook/$effectiveWebhookId): Status ${resp.statusCode}");
+    } catch (e) {
+      debugPrint("HA Registration webhook call warning: $e");
+    }
+  }
 }
 
 bool _isGenericHaPingResponse(String str) {
@@ -589,10 +700,16 @@ Future<String> _downloadAndSaveMediaFile(
                            (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
                            (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
 
-      if (!isPlainImage && roomKey != null && roomKey.isNotEmpty) {
-        try {
-          bytes = EncryptionHelper.decryptBytes(bytes, roomKey);
-        } catch (_) {}
+      if (!isPlainImage) {
+        String effectiveKey = roomKey ?? '';
+        if (effectiveKey.isEmpty && roomId != null && roomId.isNotEmpty) {
+          effectiveKey = await EncryptionHelper.getRoomKey(roomId);
+        }
+        if (effectiveKey.isNotEmpty) {
+          try {
+            bytes = EncryptionHelper.decryptBytes(bytes, effectiveKey);
+          } catch (_) {}
+        }
       }
 
       final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
@@ -803,6 +920,13 @@ Future<void> _showHomeAssistantSetupModal(
                 await prefs.setStringList('active_chats', activeIds);
               }
 
+              // Automatische Registrierung bei Home Assistant
+              registerUserWithHomeAssistant(
+                haUrl: cleanUrl,
+                haToken: finalToken,
+                webhookId: scanResult.webhookId,
+              );
+
               Navigator.pop(dialogContext);
               if (onComplete != null) {
                 onComplete(cleanUrl);
@@ -898,13 +1022,17 @@ Future<List<Contact>> getContacts() async {
   }
 
   final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
-  if (!isHaDeleted) {
+  final haToken = (prefs.getString('ha_token') ?? '').trim();
+  final haUrl = (prefs.getString('ha_url') ?? '').trim();
+  final isHaConfigured = haToken.isNotEmpty && !isHaDeleted;
+
+  if (isHaConfigured) {
     final haIndex = list.indexWhere((c) => c.id == 'homeassistant_bot');
     if (haIndex >= 0) {
       list[haIndex] = Contact(
         id: 'homeassistant_bot',
         name: 'Home Assistant',
-        serverUrl: currentServer,
+        serverUrl: haUrl.isNotEmpty ? haUrl : currentServer,
         isGroup: false,
         avatarBase64: list[haIndex].avatarBase64,
         isSelf: false,
@@ -922,6 +1050,12 @@ Future<void> saveContacts(List<Contact> contacts) async {
   final jsonStr = jsonEncode(contacts.where((c) => !c.isSelf).map((e) => e.toJson()).toList());
   await prefs.setString('contacts_list', jsonStr);
   syncCloudVault();
+}
+
+Future<void> removeContact(String id) async {
+  final contacts = await getContacts();
+  contacts.removeWhere((c) => c.id == id);
+  await saveContacts(contacts);
 }
 
 Future<Contact?> getContactById(String id) async {
@@ -1226,6 +1360,20 @@ Future<void> markHandshakeProcessed(String messageId) async {
   }
 }
 
+const MethodChannel interlockingChannel = MethodChannel('com.example.adlos/interlocking');
+
+Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap) async {
+  if (kIsWeb || !Platform.isAndroid) return false;
+  try {
+    final result = await interlockingChannel.invokeMethod<bool>('insertTaskToCalendar', taskMap);
+    debugPrint("DEBUG_INTERLOCKING: Task ${taskMap['id']} to AdlosCal Provider result: $result");
+    return result ?? false;
+  } catch (e) {
+    debugPrint("DEBUG_INTERLOCKING: Error inserting task into AdlosCal Provider: $e");
+    return false;
+  }
+}
+
 Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String recordId, String senderName, {String? fileUrl, String? roomKey, String? roomId, String? photoBase64}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -1273,6 +1421,8 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
     final newTaskMap = {
       'id': 'task_$recordId',
       'title': title,
+      'date': dateStr,
+      'time': timeStr,
       'description': taskMap['description']?.toString() ?? 'Aus Adlos Chat von $senderName',
       'due': due,
       'creator': senderName,
@@ -1294,6 +1444,9 @@ Future<void> saveIncomingTaskForCalendar(Map<String, dynamic> taskMap, String re
       scheduledTasks.add(newTaskMap);
       await prefs.setString('scheduled_tasks', jsonEncode(scheduledTasks));
     }
+
+    // Direct insertion into AdlosCal ContentProvider
+    await insertTaskToAdlosCalProvider(newTaskMap);
   } catch (e) {
     debugPrint("Fehler beim Speichern der Aufgabe in scheduled_tasks: $e");
   }
@@ -1329,6 +1482,120 @@ Future<bool> sendContactHandshake(String targetContactId, String targetHomeServe
   }
 }
 
+final ValueNotifier<bool> appLockStateNotifier = ValueNotifier<bool>(false);
+
+class BiometricLockHelper {
+  static final LocalAuthentication _auth = LocalAuthentication();
+
+  static Future<bool> isBiometricAvailable() async {
+    if (kIsWeb) return false;
+    try {
+      final bool canAuthenticateWithBiometrics = await _auth.canCheckBiometrics;
+      final bool canAuthenticate = canAuthenticateWithBiometrics || await _auth.isDeviceSupported();
+      return canAuthenticate;
+    } catch (e) {
+      debugPrint("isBiometricAvailable error: $e");
+      return false;
+    }
+  }
+
+  static Future<bool> authenticate({String reason = 'Bitte bestätige deine Identität, um Adlos zu öffnen.'}) async {
+    if (kIsWeb) return true;
+    try {
+      return await _auth.authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(
+          stickyAuth: true,
+          biometricOnly: false,
+          useErrorDialogs: true,
+        ),
+      );
+    } catch (e) {
+      debugPrint("Biometric auth error: $e");
+      return false;
+    }
+  }
+}
+
+class AppLockScreen extends StatelessWidget {
+  final VoidCallback onUnlock;
+  const AppLockScreen({super.key, required this.onUnlock});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0B131B),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32.0),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 100,
+                  height: 100,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFF162736),
+                    border: Border.all(color: const Color(0xFF00E5FF).withValues(alpha: 0.4), width: 2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF00E5FF).withValues(alpha: 0.2),
+                        blurRadius: 24,
+                        spreadRadius: 4,
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.lock_rounded,
+                    size: 48,
+                    color: Color(0xFF00E5FF),
+                  ),
+                ),
+                const SizedBox(height: 32),
+                const Text(
+                  'Adlos ist gesperrt',
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Bitte bestätige deine Identität, um fortzufahren.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(height: 40),
+                ElevatedButton.icon(
+                  onPressed: onUnlock,
+                  icon: const Icon(Icons.fingerprint, size: 28, color: Colors.white),
+                  label: const Text(
+                    'Jetzt entsperren',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF00B4D8),
+                    padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    elevation: 4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class FamilyChatApp extends StatefulWidget {
   final String? initialRoutePayload;
   const FamilyChatApp({super.key, this.initialRoutePayload});
@@ -1337,10 +1604,21 @@ class FamilyChatApp extends StatefulWidget {
   State<FamilyChatApp> createState() => _FamilyChatAppState();
 }
 
-class _FamilyChatAppState extends State<FamilyChatApp> {
+class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserver {
+  late final AppLinks _appLinks;
+  StreamSubscription<Uri>? _linkSubscription;
+  bool _isAppLockEnabled = false;
+  bool _isAppLocked = false;
+  bool _isAuthenticating = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appLinks = AppLinks();
+    _initDeepLinks();
+    _initAppLock();
+    appLockStateNotifier.addListener(_onAppLockPreferenceChanged);
     if (widget.initialRoutePayload != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (myUsername.isNotEmpty) {
@@ -1348,6 +1626,136 @@ class _FamilyChatAppState extends State<FamilyChatApp> {
         }
       });
     }
+  }
+
+  void _onAppLockPreferenceChanged() {
+    setState(() {
+      _isAppLockEnabled = appLockStateNotifier.value;
+      if (!_isAppLockEnabled) {
+        _isAppLocked = false;
+      }
+    });
+  }
+
+  void _initAppLock() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool('app_lock_biometric_enabled') ?? false;
+    appLockStateNotifier.value = enabled;
+    if (enabled && myUsername.isNotEmpty) {
+      setState(() {
+        _isAppLockEnabled = true;
+        _isAppLocked = true;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _authenticateBiometric();
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (_isAppLockEnabled && myUsername.isNotEmpty) {
+        setState(() {
+          _isAppLocked = true;
+        });
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty && !_isAuthenticating) {
+        _authenticateBiometric();
+      }
+    }
+  }
+
+  Future<void> _authenticateBiometric() async {
+    if (_isAuthenticating || !_isAppLocked) return;
+    _isAuthenticating = true;
+    try {
+      final success = await BiometricLockHelper.authenticate();
+      if (success && mounted) {
+        setState(() {
+          _isAppLocked = false;
+        });
+      }
+    } finally {
+      _isAuthenticating = false;
+    }
+  }
+
+  void _initDeepLinks() async {
+    try {
+      final initialUri = await _appLinks.getInitialLink();
+      if (initialUri != null) {
+        _processIncomingDeepLink(initialUri);
+      }
+    } catch (e) {
+      debugPrint("Initial DeepLink Error: $e");
+    }
+
+    _linkSubscription = _appLinks.uriLinkStream.listen(
+      (Uri uri) {
+        _processIncomingDeepLink(uri);
+      },
+      onError: (err) {
+        debugPrint("DeepLink Stream Error: $err");
+      },
+    );
+  }
+
+  void _processIncomingDeepLink(Uri uri) {
+    debugPrint("DeepLink empfangen: $uri");
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final path = uri.path.toLowerCase();
+
+    if (scheme == 'adlos' && (host == 'add_task' || path.contains('add_task'))) {
+      try {
+        HapticFeedback.heavyImpact();
+      } catch (_) {}
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showIncomingTaskDialog(uri);
+      });
+    }
+  }
+
+  bool _isTaskDialogShowing = false;
+
+  void _showIncomingTaskDialog(Uri uri) {
+    if (_isTaskDialogShowing) return;
+    final navContext = navigatorKey.currentContext;
+    if (navContext != null) {
+      _isTaskDialogShowing = true;
+      showDialog(
+        context: navContext,
+        barrierDismissible: false,
+        builder: (ctx) => IncomingTaskDialog(data: IncomingTaskData.fromUri(uri)),
+      ).whenComplete(() {
+        _isTaskDialogShowing = false;
+      });
+    } else {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (_isTaskDialogShowing) return;
+        final retryContext = navigatorKey.currentContext;
+        if (retryContext != null) {
+          _isTaskDialogShowing = true;
+          showDialog(
+            context: retryContext,
+            barrierDismissible: false,
+            builder: (ctx) => IncomingTaskDialog(data: IncomingTaskData.fromUri(uri)),
+          ).whenComplete(() {
+            _isTaskDialogShowing = false;
+          });
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    appLockStateNotifier.removeListener(_onAppLockPreferenceChanged);
+    _linkSubscription?.cancel();
+    super.dispose();
   }
 
   @override
@@ -1358,13 +1766,94 @@ class _FamilyChatAppState extends State<FamilyChatApp> {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
+        brightness: Brightness.dark,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.deepPurple,
+          seedColor: const Color(0xFF00B4D8),
           brightness: Brightness.dark,
-          surface: const Color(0xFF1E1E2E),
+          primary: const Color(0xFF00B4D8),
+          onPrimary: Colors.white,
+          secondary: const Color(0xFF10B981),
+          onSecondary: Colors.white,
+          tertiary: const Color(0xFF38BDF8),
+          surface: const Color(0xFF12202C),
+          surfaceContainer: const Color(0xFF162736),
+          surfaceContainerHigh: const Color(0xFF1A2F40),
+          onSurface: const Color(0xFFF1F5F9),
         ),
-        scaffoldBackgroundColor: const Color(0xFF121218),
+        scaffoldBackgroundColor: const Color(0xFF0B131B),
+        cardColor: const Color(0xFF162736),
+        dialogBackgroundColor: const Color(0xFF12202C),
+        dividerColor: const Color(0xFF00B4D8).withValues(alpha: 0.12),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          foregroundColor: Color(0xFFF1F5F9),
+        ),
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          backgroundColor: Color(0xFF0A1219),
+          selectedItemColor: Color(0xFF00E5FF),
+          unselectedItemColor: Color(0xFF64748B),
+          type: BottomNavigationBarType.fixed,
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF00B4D8),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF00B4D8),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFF00E5FF),
+            side: const BorderSide(color: Color(0xFF00B4D8)),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: const Color(0xFF0F1B24),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
+          ),
+        ),
+        textSelectionTheme: TextSelectionThemeData(
+          cursorColor: const Color(0xFF00E5FF),
+          selectionColor: const Color(0xFF00B4D8).withValues(alpha: 0.35),
+          selectionHandleColor: const Color(0xFF00E5FF),
+        ),
+        progressIndicatorTheme: const ProgressIndicatorThemeData(
+          color: Color(0xFF00E5FF),
+        ),
       ),
+      builder: (context, child) {
+        if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty) {
+          return AppLockScreen(
+            onUnlock: _authenticateBiometric,
+          );
+        }
+        return child ?? const SizedBox();
+      },
+      onUnknownRoute: (settings) {
+        return MaterialPageRoute(
+          builder: (context) => myUsername.isEmpty ? const UsernameScreen() : const HomeScreen(),
+        );
+      },
       home: myUsername.isEmpty ? const UsernameScreen() : const HomeScreen(),
     );
   }
@@ -1539,7 +2028,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E2E),
+        backgroundColor: const Color(0xFF12202C),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+        ),
         title: const Text('Konto-Daten empfangen', style: TextStyle(color: Colors.white)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1567,7 +2060,10 @@ class _UsernameScreenState extends State<UsernameScreen> {
             child: const Text('Abbrechen', style: TextStyle(color: Colors.white54)),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6366F1)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF00B4D8),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
             onPressed: () {
               final password = passwordController.text.trim();
               if (password.isEmpty) return;
@@ -1592,11 +2088,14 @@ class _UsernameScreenState extends State<UsernameScreen> {
           showDialog(
             context: context,
             builder: (ctx) => AlertDialog(
-              backgroundColor: const Color(0xFF1E1E2E),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              backgroundColor: const Color(0xFF12202C),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+              ),
               title: const Row(
                 children: [
-                  Icon(Icons.link, color: Color(0xFF6366F1)),
+                  Icon(Icons.link, color: Color(0xFF00E5FF)),
                   SizedBox(width: 10),
                   Text('AdlosCal-Profil gefunden', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 ],
@@ -1623,7 +2122,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6366F1),
+                    backgroundColor: const Color(0xFF00B4D8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                   onPressed: () async {
@@ -1894,7 +2393,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const AdlosLogo(fontSize: 40),
+                  const AdlosLogo(fontSize: 42),
                   const SizedBox(height: 28),
                   if (!_showManualCreate) ...[
                     const Text(
@@ -1915,8 +2414,8 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         borderRadius: BorderRadius.circular(20),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFF6366F1).withValues(alpha: 0.25),
-                            blurRadius: 20,
+                            color: const Color(0xFF00B4D8).withValues(alpha: 0.35),
+                            blurRadius: 24,
                             spreadRadius: 4,
                           ),
                         ],
@@ -1933,23 +2432,23 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       decoration: BoxDecoration(
                         color: _receivedPairingData
-                            ? Colors.green.withValues(alpha: 0.2)
-                            : Colors.white.withValues(alpha: 0.05),
+                            ? const Color(0xFF10B981).withValues(alpha: 0.2)
+                            : const Color(0xFF00B4D8).withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: _receivedPairingData ? Colors.green : Colors.white12,
+                          color: _receivedPairingData ? const Color(0xFF10B981) : const Color(0xFF00B4D8).withValues(alpha: 0.3),
                         ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (_receivedPairingData)
-                            const Icon(Icons.check_circle, color: Colors.green, size: 18)
+                            const Icon(Icons.check_circle, color: Color(0xFF10B981), size: 18)
                           else
                             const SizedBox(
                               width: 14,
                               height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF6366F1)),
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00E5FF)),
                             ),
                           const SizedBox(width: 10),
                           Text(
@@ -1957,7 +2456,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                                 ? 'Daten empfangen! Passwort eingeben...'
                                 : 'Warte auf Scan vom Smartphone...',
                             style: TextStyle(
-                              color: _receivedPairingData ? Colors.greenAccent : Colors.white70,
+                              color: _receivedPairingData ? const Color(0xFF34D399) : Colors.white70,
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1976,7 +2475,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                         icon: const Icon(Icons.lock_open, color: Colors.white),
                         label: const Text('Passwort eingeben & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF6366F1),
+                          backgroundColor: const Color(0xFF00B4D8),
                           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
@@ -1996,7 +2495,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       },
                       child: const Text(
                         'Neues Konto auf diesem Gerät erstellen',
-                        style: TextStyle(color: Colors.white38, fontSize: 12),
+                        style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
                       ),
                     ),
                   ] else ...[
@@ -2006,15 +2505,23 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       controller: _nameController,
                       autofocus: true,
                       style: const TextStyle(fontSize: 18),
-                      decoration: const InputDecoration(labelText: 'Dein Name', border: OutlineInputBorder(), filled: true, fillColor: Color(0xFF1E1E2E)),
+                      decoration: const InputDecoration(
+                        labelText: 'Dein Name',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Color(0xFF12202C),
+                      ),
                     ),
                     const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
                         onPressed: _saveName,
-                        style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-                        child: const Text('Neues Konto erstellen (Los geht\'s!)', style: TextStyle(fontSize: 16)),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF00B4D8),
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                        child: const Text('Neues Konto erstellen (Los geht\'s!)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -2023,10 +2530,10 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
-                        icon: const Icon(Icons.qr_code_scanner, color: Colors.yellowAccent),
-                        label: const Text('Bestehendes Konto synchronisieren / QR scannen', style: TextStyle(color: Colors.yellowAccent)),
+                        icon: const Icon(Icons.qr_code_scanner, color: Color(0xFF00E5FF)),
+                        label: const Text('Bestehendes Konto synchronisieren / QR scannen', style: TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.w600)),
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: Colors.yellowAccent),
+                          side: const BorderSide(color: Color(0xFF00B4D8)),
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
@@ -2046,8 +2553,8 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     ),
                     const SizedBox(height: 16),
                     TextButton.icon(
-                      icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF6366F1)),
-                      label: const Text('Zurück zum QR-Code Pairing', style: TextStyle(color: Color(0xFF6366F1))),
+                      icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF38BDF8)),
+                      label: const Text('Zurück zum QR-Code Pairing', style: TextStyle(color: Color(0xFF38BDF8))),
                       onPressed: () {
                         setState(() {
                           _showManualCreate = false;
@@ -2075,15 +2582,27 @@ class AdlosLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _buildALetter(),
-        _build3DLetter('D'),
-        _build3DLetter('L'),
-        _build3DLetter('O'),
-        _build3DLetter('S'),
-      ],
+    return ShaderMask(
+      shaderCallback: (bounds) => const LinearGradient(
+        colors: [
+          Color(0xFF00E5FF),
+          Color(0xFF38BDF8),
+          Color(0xFF34D399),
+          Color(0xFF10B981),
+        ],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ).createShader(bounds),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildALetter(),
+          _build3DLetter('D'),
+          _build3DLetter('L'),
+          _build3DLetter('O'),
+          _build3DLetter('S'),
+        ],
+      ),
     );
   }
 
@@ -2091,13 +2610,13 @@ class AdlosLogo extends StatelessWidget {
     return Text(
       char,
       style: TextStyle(
-        color: Colors.yellowAccent,
+        color: Colors.white,
         fontSize: fontSize,
         fontWeight: FontWeight.w900,
         letterSpacing: 2,
         shadows: [
-          Shadow(offset: const Offset(2, 2), color: Colors.orange.shade900, blurRadius: 2),
-          Shadow(offset: const Offset(3, 3), color: Colors.black, blurRadius: 5),
+          Shadow(offset: const Offset(1.5, 1.5), color: const Color(0xFF004D40), blurRadius: 2),
+          Shadow(offset: const Offset(2.5, 2.5), color: Colors.black54, blurRadius: 4),
         ],
       ),
     );
@@ -2110,7 +2629,7 @@ class AdlosLogo extends StatelessWidget {
         _build3DLetter('A'),
         Positioned(
           top: fontSize * 0.42,
-          child: Icon(Icons.star, size: fontSize * 0.35, color: const Color(0xFF121218)),
+          child: Icon(Icons.star, size: fontSize * 0.35, color: const Color(0xFF0B131B)),
         ),
       ],
     );
@@ -2126,12 +2645,12 @@ void showAppNotification(String roomId, String title, String body) async {
 
     final AndroidNotificationDetails androidPlatformChannelSpecifics =
         AndroidNotificationDetails(
-      'adlos_chat_notifications_v3',
+      'adlos_chat_notifications_v4',
       'Adlos Benachrichtigungen',
-      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten mit Ton und Vibration',
+      channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten und Termine mit Ton und Vibration',
       importance: Importance.max,
       priority: Priority.high,
-      icon: 'launcher_icon',
+      icon: '@mipmap/launcher_icon',
       showWhen: true,
       playSound: true,
       enableVibration: true,
@@ -2348,6 +2867,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  BuildContext? _activeIncomingCallDialogContext;
+
   Future<void> processAndBurnIncomingRecord(PocketBase client, RecordModel record) async {
     final recordId = record.id;
     final prefs = await SharedPreferences.getInstance();
@@ -2535,6 +3056,200 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    // WebRTC Signaling Handlers (call_offer, call_answer, call_candidate, call_hangup, call_reject)
+    if (msgType == 'call_offer' ||
+        msgType == 'call_answer' ||
+        msgType == 'call_candidate' ||
+        msgType == 'call_hangup' ||
+        msgType == 'call_reject') {
+      if (!isMe) {
+        try {
+          final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+          final encryptedText = record.getStringValue('text');
+          final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
+          final payload = jsonDecode(decrypted) as Map<String, dynamic>;
+          debugPrint("WebRTC [SIGNAL] Received $msgType in $incomingRoomId from $sender: $payload");
+
+          if (msgType == 'call_offer') {
+            final callId = payload['callId']?.toString() ?? '';
+            final callerName = payload['callerName']?.toString() ?? sender;
+            final isVideo = payload['isVideo'] == true;
+            final rawSdp = payload['sdp']?.toString() ?? '';
+            final isZipped = payload['sdp_z'] == true;
+            final sdp = isZipped ? decompressSdp(rawSdp) : rawSdp;
+            final sdpType = payload['type']?.toString() ?? 'offer';
+
+            if (callId.isNotEmpty && sdp.isNotEmpty) {
+              await WebRTCCallManager().handleIncomingOffer(
+                roomId: incomingRoomId,
+                targetServerUrl: client.baseUrl,
+                callId: callId,
+                callerName: callerName,
+                isVideo: isVideo,
+                sdp: sdp,
+                sdpType: sdpType,
+              );
+
+              // Show Ringing & Vibration Notification with Action Buttons
+              final callPayload = jsonEncode({
+                'callId': callId,
+                'callerName': callerName,
+                'isVideo': isVideo,
+                'sdp': sdp,
+              });
+
+              final androidDetails = AndroidNotificationDetails(
+                'adlos_calls_channel_v2',
+                'Adlos Anrufe',
+                channelDescription: 'Eingehende Sprach- und Videoanrufe',
+                importance: Importance.max,
+                priority: Priority.max,
+                fullScreenIntent: true,
+                category: AndroidNotificationCategory.call,
+                visibility: NotificationVisibility.public,
+                ongoing: true,
+                autoCancel: true,
+                playSound: true,
+                enableVibration: true,
+                vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
+                audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+                actions: <AndroidNotificationAction>[
+                  const AndroidNotificationAction(
+                    'action_call_reject',
+                    'Ablehnen',
+                    showsUserInterface: true,
+                    cancelNotification: true,
+                  ),
+                  const AndroidNotificationAction(
+                    'action_call_accept',
+                    'Annehmen',
+                    showsUserInterface: true,
+                    cancelNotification: true,
+                  ),
+                ],
+              );
+
+              try {
+                await flutterLocalNotificationsPlugin.show(
+                  CALL_NOTIFICATION_ID,
+                  isVideo ? '📹 Eingehender Videoanruf' : '📞 Eingehender Anruf',
+                  '$callerName ruft an...',
+                  NotificationDetails(android: androidDetails),
+                  payload: callPayload,
+                );
+              } catch (e) {
+                debugPrint("Error showing call notification: $e");
+              }
+
+              void showIncomingDialog([int attempts = 0]) {
+                final navCtx = navigatorKey.currentContext;
+                if (navCtx == null) {
+                  if (attempts < 10) {
+                    debugPrint("WebRTC: navigatorKey.currentContext is null, retry $attempts in 200ms...");
+                    Future.delayed(const Duration(milliseconds: 200), () => showIncomingDialog(attempts + 1));
+                  }
+                  return;
+                }
+                debugPrint("WebRTC: Showing IncomingCallDialog for $callerName");
+                showDialog(
+                  context: navCtx,
+                  barrierDismissible: false,
+                  builder: (dialogCtx) {
+                    _activeIncomingCallDialogContext = dialogCtx;
+                    return IncomingCallDialog(
+                      callerName: callerName,
+                      isVideo: isVideo,
+                      onAccept: () {
+                        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+                        _activeIncomingCallDialogContext = null;
+                        Navigator.of(dialogCtx).pop();
+                        navigatorKey.currentState?.push(
+                          MaterialPageRoute(
+                            builder: (context) => CallScreen(
+                              isCaller: false,
+                              isVideo: isVideo,
+                              peerName: callerName,
+                              sdpOffer: sdp,
+                            ),
+                          ),
+                        );
+                      },
+                      onReject: () {
+                        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+                        _activeIncomingCallDialogContext = null;
+                        Navigator.of(dialogCtx).pop();
+                        WebRTCCallManager().rejectCall();
+                      },
+                    );
+                  },
+                ).whenComplete(() {
+                  _activeIncomingCallDialogContext = null;
+                });
+              }
+
+              showIncomingDialog();
+            }
+          } else if (msgType == 'call_answer') {
+            final callId = payload['callId']?.toString() ?? '';
+            final rawSdp = payload['sdp']?.toString() ?? '';
+            final isZipped = payload['sdp_z'] == true;
+            final sdp = isZipped ? decompressSdp(rawSdp) : rawSdp;
+            final sdpType = payload['type']?.toString() ?? 'answer';
+            if (callId.isNotEmpty && sdp.isNotEmpty) {
+              await WebRTCCallManager().handleAnswer(
+                callId: callId,
+                sdp: sdp,
+                sdpType: sdpType,
+              );
+            }
+          } else if (msgType == 'call_candidate') {
+            final callId = payload['callId']?.toString() ?? '';
+            final candidate = payload['candidate']?.toString() ?? '';
+            final sdpMid = payload['sdpMid']?.toString() ?? '';
+            final sdpMLineIndex = payload['sdpMLineIndex'] is int
+                ? payload['sdpMLineIndex'] as int
+                : int.tryParse(payload['sdpMLineIndex']?.toString() ?? '0') ?? 0;
+            if (callId.isNotEmpty && candidate.isNotEmpty) {
+              await WebRTCCallManager().handleIceCandidate(
+                callId: callId,
+                candidate: candidate,
+                sdpMid: sdpMid,
+                sdpMLineIndex: sdpMLineIndex,
+              );
+            }
+          } else if (msgType == 'call_hangup') {
+            flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+            final callId = payload['callId']?.toString() ?? '';
+            if (_activeIncomingCallDialogContext != null) {
+              try {
+                Navigator.of(_activeIncomingCallDialogContext!).pop();
+              } catch (_) {}
+              _activeIncomingCallDialogContext = null;
+            }
+            await WebRTCCallManager().handleRemoteHangup(callId: callId);
+          } else if (msgType == 'call_reject') {
+            flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+            final callId = payload['callId']?.toString() ?? '';
+            if (_activeIncomingCallDialogContext != null) {
+              try {
+                Navigator.of(_activeIncomingCallDialogContext!).pop();
+              } catch (_) {}
+              _activeIncomingCallDialogContext = null;
+            }
+            await WebRTCCallManager().handleRemoteReject(callId: callId);
+          }
+        } catch (err) {
+          debugPrint("Error handling WebRTC signaling message: $err");
+        }
+        // Instantly delete / burn signaling records from PocketBase once processed by recipient
+        try {
+          await client.collection('messages').delete(recordId);
+          debugPrint("EPHEMERAL_RELAY: [BURN] WebRTC signal $msgType ($recordId) deleted by recipient.");
+        } catch (_) {}
+      }
+      return;
+    }
+
     // Catch-up Sync Handler for paired multi-devices
     final syncRoom = 'sync_$curContactId';
     if (incomingRoomId == syncRoom) {
@@ -2680,21 +3395,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final isHaBot = (sender.toLowerCase().contains('assistant') || 
-                     sender.toLowerCase().contains('home') || 
-                     incomingRoomId == 'homeassistant_bot' || 
-                     incomingRoomId == 'home_assistant_local' || 
-                     incomingRoomId == '0z9upx664o2e94e' || 
-                     incomingRoomId.toLowerCase().contains('homeassistant') || 
-                     incomingRoomId.toLowerCase().contains('home_assistant'));
-
     final contactsList = await getContacts();
+    final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
+    final haToken = (prefs.getString('ha_token') ?? '').trim();
+    final isHaConfigured = haToken.isNotEmpty && !isHaDeleted && contactsList.any((c) => c.id == 'homeassistant_bot');
+
+    final expectedHaRoomId = EncryptionHelper.deriveRoomId(curContactId, 'homeassistant_bot');
+    final isHaBot = isHaConfigured && (
+      incomingRoomId == 'homeassistant_bot' || 
+      incomingRoomId == 'home_assistant_local' ||
+      incomingRoomId == expectedHaRoomId
+    );
+
     Contact? matchedContact;
     if (isHaBot) {
-      matchedContact = Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl);
+      matchedContact = contactsList.firstWhere(
+        (c) => c.id == 'homeassistant_bot',
+        orElse: () => Contact(id: 'homeassistant_bot', name: 'Home Assistant', serverUrl: serverUrl),
+      );
     } else {
       for (final c in contactsList) {
-        if (c.isSelf) continue; // Never match self contact from external incoming room
+        if (c.isSelf || c.id == 'homeassistant_bot') continue; // Never match self or unconfigured HA from generic room
         final expectedRoomId = c.isGroup ? c.id : EncryptionHelper.deriveRoomId(curContactId, c.id);
         if (expectedRoomId == incomingRoomId || c.id == incomingRoomId) {
           matchedContact = c;
@@ -2737,7 +3458,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final resp = await http.get(Uri.parse(fileUrl));
           if (resp.statusCode == 200) {
             Uint8List bytes = resp.bodyBytes;
-            if (key.isNotEmpty && !isHaBot) {
+            if (key.isNotEmpty) {
               try {
                 bytes = EncryptionHelper.decryptBytes(bytes, key);
               } catch (_) {}
@@ -2771,15 +3492,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Decrypt text
     final encryptedText = record.getStringValue('text');
     if (encryptedText.isNotEmpty) {
-      if (isHaBot) {
-        decryptedText = encryptedText;
-      } else if (key.isNotEmpty) {
-        try {
-          decryptedText = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
-        } catch (_) {
-          decryptedText = encryptedText;
-        }
-      } else {
+      try {
+        decryptedText = EncryptionHelper.decryptText(
+          encryptedText,
+          key.isNotEmpty ? key : null,
+          roomId: incomingRoomId,
+        );
+      } catch (_) {
         decryptedText = encryptedText;
       }
     }
@@ -2878,7 +3597,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (msgType == 'image') notifContent = '📷 Foto';
       if (msgType == 'video') notifContent = '🎥 Video';
       if (msgType == 'audio') notifContent = '🎤 Sprachnachricht';
-      if (msgType == 'task') notifContent = '📌 Aufgabe / Termin';
+      if (msgType == 'task') {
+        String taskTitle = 'Aufgabe / Termin';
+        try {
+          final taskMap = jsonDecode(decryptedText);
+          if (taskMap is Map && taskMap['title'] != null && taskMap['title'].toString().trim().isNotEmpty) {
+            taskTitle = taskMap['title'].toString().trim();
+          }
+        } catch (_) {}
+        notifContent = '📌 Termin: $taskTitle';
+      }
       if (msgType == 'group_invite') notifContent = '👥 Gruppeneinladung';
 
       showAppNotification(canonicalRoomId, displayTitle, notifContent);
@@ -3005,15 +3733,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           children: [
                             CircleAvatar(
                               radius: 40,
-                              backgroundColor: const Color(0xFF6366F1).withValues(alpha: 0.25),
+                              backgroundColor: const Color(0xFF00B4D8).withValues(alpha: 0.2),
                               backgroundImage: avatarProvider,
                               child: avatarProvider == null
-                                  ? const Icon(Icons.person, size: 44, color: Color(0xFF818cf8))
+                                  ? const Icon(Icons.person, size: 44, color: Color(0xFF00E5FF))
                                   : null,
                             ),
                             CircleAvatar(
                               radius: 14,
-                              backgroundColor: Colors.blueAccent,
+                              backgroundColor: const Color(0xFF00B4D8),
                               child: IconButton(
                                 padding: EdgeInsets.zero,
                                 icon: const Icon(Icons.camera_alt, size: 14, color: Colors.white),
@@ -3037,7 +3765,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         const SizedBox(height: 8),
                         TextButton.icon(
                           icon: const Icon(Icons.photo_library, size: 16),
-                          label: const Text('Profilbild ändern', style: TextStyle(fontSize: 13)),
+                          label: const Text('Profilbild ändern', style: TextStyle(fontSize: 13, color: Color(0xFF38BDF8))),
                           onPressed: () async {
                             final base64 = await _pickAvatarAsBase64();
                             if (base64 != null) {
@@ -3076,6 +3804,67 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 16),
               const Divider(),
               const SizedBox(height: 16),
+              const Text('Sicherheit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              StatefulBuilder(
+                builder: (dialogCtx, setDialogState) {
+                  return FutureBuilder<bool>(
+                    future: SharedPreferences.getInstance().then((p) => p.getBool('app_lock_biometric_enabled') ?? false),
+                    builder: (ctx, snap) {
+                      final isLockOn = snap.data ?? appLockStateNotifier.value;
+                      return Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F1B24),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                        ),
+                        child: SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          secondary: const Icon(Icons.fingerprint, color: Color(0xFF00E5FF), size: 28),
+                          title: const Text('App-Sperre (Biometrie)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                          subtitle: const Text(
+                            'Sichert Adlos beim Start und im Hintergrund mit Fingerabdruck / Gesichtserkennung ab.',
+                            style: TextStyle(fontSize: 11, color: Colors.white70),
+                          ),
+                          value: isLockOn,
+                          activeColor: const Color(0xFF00E5FF),
+                          onChanged: (bool enable) async {
+                            if (enable) {
+                              final canAuth = await BiometricLockHelper.isBiometricAvailable();
+                              if (!canAuth) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Keine Biometrie oder Gerätesperre auf diesem Gerät eingerichtet.')),
+                                  );
+                                }
+                                return;
+                              }
+                              final ok = await BiometricLockHelper.authenticate(
+                                reason: 'Bestätige deinen Fingerabdruck, um die App-Sperre zu aktivieren.',
+                              );
+                              if (!ok) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Authentifizierung abgebrochen oder fehlgeschlagen.')),
+                                  );
+                                }
+                                return;
+                              }
+                            }
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('app_lock_biometric_enabled', enable);
+                            appLockStateNotifier.value = enable;
+                            setDialogState(() {});
+                          },
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
               const Text('Datensynchronisation', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 8),
               SizedBox(
@@ -3084,7 +3873,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.qr_code_scanner, color: Colors.white),
                   label: const Text('Web-Gerät verknüpfen (QR scannen)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6366F1),
+                    backgroundColor: const Color(0xFF00B4D8),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
@@ -3098,8 +3887,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  icon: const Icon(Icons.sync_alt, color: Colors.yellowAccent),
-                  label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Colors.yellowAccent)),
+                  icon: const Icon(Icons.sync_alt, color: Color(0xFF00E5FF)),
+                  label: const Text('Konto exportieren (Sync QR)', style: TextStyle(color: Color(0xFF00E5FF))),
                   onPressed: () {
                     Navigator.pop(context);
                     _exportAccount(this.context);
@@ -3957,17 +4746,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.12)),
+          ),
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
               backgroundColor: contact.id == 'homeassistant_bot'
-                  ? const Color(0xFF03A9F4).withValues(alpha: 0.25)
+                  ? const Color(0xFF00B4D8).withValues(alpha: 0.2)
                   : (contact.isSelf 
-                      ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                      ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
                       : (contact.isGroup 
-                          ? Colors.orange.withValues(alpha: 0.2) 
-                          : Theme.of(context).colorScheme.primaryContainer)),
+                          ? const Color(0xFF10B981).withValues(alpha: 0.2) 
+                          : const Color(0xFF38BDF8).withValues(alpha: 0.15))),
               backgroundImage: getAvatarProvider(contact),
               child: getAvatarProvider(contact) != null 
                   ? null 
@@ -3978,10 +4770,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               ? Icons.bookmark_rounded 
                               : (contact.isGroup ? Icons.group : Icons.person)), 
                       color: contact.id == 'homeassistant_bot'
-                          ? const Color(0xFF03A9F4)
+                          ? const Color(0xFF00E5FF)
                           : (contact.isSelf 
-                              ? const Color(0xFF818cf8) 
-                              : (contact.isGroup ? Colors.orange : Colors.white)),
+                              ? const Color(0xFF00E5FF) 
+                              : (contact.isGroup ? const Color(0xFF34D399) : const Color(0xFF38BDF8))),
                     ),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -3993,18 +4785,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 if ((unreadCounts[derivedRoomId] ?? 0) > 0)
                   Container(
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     margin: const EdgeInsets.only(right: 8),
-                    decoration: const BoxDecoration(
-                      color: Colors.red,
-                      shape: BoxShape.circle,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF00B4D8), Color(0xFF10B981)],
+                      ),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${unreadCounts[derivedRoomId]}',
                       style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
                     ),
                   ),
-                const Icon(Icons.arrow_forward_ios, size: 16),
+                const Icon(Icons.arrow_forward_ios, size: 16, color: Color(0xFF64748B)),
               ],
             ),
             onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup, isSelf: contact.isSelf),
@@ -4079,19 +4873,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 }
               }
 
+              final contacts = await getContacts();
+              contacts.removeWhere((c) => c.id == contact.id);
+              await saveContacts(contacts);
+
               final prefs = await SharedPreferences.getInstance();
               final activeIds = prefs.getStringList('active_chats') ?? [];
               activeIds.remove(contact.id);
               activeIds.remove(derivedRoomId);
               await prefs.setStringList('active_chats', activeIds);
 
-              if (contact.isGroup) {
-                final contacts = await getContacts();
-                contacts.removeWhere((c) => c.id == contact.id);
-                await saveContacts(contacts);
-              }
-
               syncCloudVault();
+
+              await ChatDatabaseHelper.instance.deleteMessagesForRoom(derivedRoomId);
               _loadContactsAndChats();
             },
             child: Text(contact.isGroup ? (isCreator ? 'Auflösen' : 'Verlassen') : 'Löschen'),
@@ -4123,7 +4917,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final prefs = await SharedPreferences.getInstance();
               if (contact.id == 'homeassistant_bot') {
                 await prefs.setBool('ha_bot_deleted', true);
+                await prefs.remove('ha_url');
+                await prefs.remove('ha_token');
+                await prefs.remove('ha_webhook_id');
+                await prefs.remove('ha_chat_enabled');
                 await prefs.remove('ha_chat_messages_homeassistant_bot');
+                await ChatDatabaseHelper.instance.deleteMessagesForRoom('homeassistant_bot');
+                await removeContact('homeassistant_bot');
+                final activeIds = prefs.getStringList('active_chats') ?? [];
+                activeIds.remove('homeassistant_bot');
+                await prefs.setStringList('active_chats', activeIds);
               } else {
                 final targetServers = { serverUrl, contact.serverUrl }.where((s) => s.isNotEmpty).toSet();
                 for (final s in targetServers) {
@@ -4187,17 +4990,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     final contact = _contacts[index];
                     return Card(
                       margin: const EdgeInsets.only(bottom: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.12)),
+                      ),
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                         leading: CircleAvatar(
                           backgroundColor: contact.id == 'homeassistant_bot'
-                              ? const Color(0xFF03A9F4).withValues(alpha: 0.25)
+                              ? const Color(0xFF00B4D8).withValues(alpha: 0.2)
                               : (contact.isSelf
-                                  ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                                  ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
                                   : (contact.isGroup 
-                                      ? Colors.orange.withValues(alpha: 0.2) 
-                                      : const Color(0xFF4CAF50).withValues(alpha: 0.2))),
+                                      ? const Color(0xFF10B981).withValues(alpha: 0.2) 
+                                      : const Color(0xFF38BDF8).withValues(alpha: 0.15))),
                           backgroundImage: getAvatarProvider(contact),
                           child: getAvatarProvider(contact) != null 
                               ? null 
@@ -4208,10 +5014,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                           ? Icons.bookmark_rounded
                                           : (contact.isGroup ? Icons.group : Icons.person)), 
                                   color: contact.id == 'homeassistant_bot'
-                                      ? const Color(0xFF03A9F4)
+                                      ? const Color(0xFF00E5FF)
                                       : (contact.isSelf
-                                          ? const Color(0xFF818cf8)
-                                          : (contact.isGroup ? Colors.orange : const Color(0xFF4CAF50)))
+                                          ? const Color(0xFF00E5FF)
+                                          : (contact.isGroup ? const Color(0xFF34D399) : const Color(0xFF38BDF8)))
                                 ),
                         ),
                         title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -4222,7 +5028,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           style: TextStyle(color: contact.isSelf ? Colors.white54 : Colors.white30, fontSize: 11)
                         ),
                         trailing: contact.isSelf
-                            ? const Icon(Icons.chat, color: Colors.white70)
+                            ? const Icon(Icons.chat, color: Color(0xFF00E5FF))
                             : IconButton(
                                 icon: const Icon(Icons.delete_outline, color: Colors.white30),
                                 onPressed: () => _confirmDeleteContact(contact),
@@ -4260,6 +5066,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         icon: const Icon(Icons.qr_code),
                         label: const Text('Mein Code'),
                         style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF00B4D8),
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
@@ -4311,9 +5118,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _currentIndex = index;
           });
         },
-        backgroundColor: const Color(0xFF1E1E2E),
-        selectedItemColor: Theme.of(context).colorScheme.primary,
-        unselectedItemColor: Colors.grey,
+        backgroundColor: const Color(0xFF0A1219),
+        selectedItemColor: const Color(0xFF00E5FF),
+        unselectedItemColor: const Color(0xFF64748B),
         items: const [
           BottomNavigationBarItem(
             icon: Icon(Icons.chat),
@@ -4695,6 +5502,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final streamUrl = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId?mode=stream&token=$haToken');
     debugPrint("HA_SSE: Connecting to $streamUrl");
 
+    registerUserWithHomeAssistant(haUrl: cleanHaUrl, haToken: haToken, webhookId: haWebhookId);
+
     try {
       _haHttpClient?.close();
       _haHttpClient = http.Client();
@@ -4835,7 +5644,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
     _messageSubscription = globalMessageStream.stream.listen((record) async {
       final r = record.getStringValue('room');
-      final matchesRoom = (r == widget.roomId) || (_isHomeAssistantRoom && (r == 'homeassistant_bot' || r == '0z9upx664o2e94e' || record.getStringValue('sender') == 'Home Assistant'));
+      final matchesRoom = (r == widget.roomId);
       if (matchesRoom) {
         final type = record.getStringValue('type');
         if (type == 'avatar_update' || type == 'group_avatar_update') {
@@ -4930,10 +5739,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   bool get _isHomeAssistantRoom => 
       widget.roomId == 'homeassistant_bot' || 
-      widget.roomId == 'home_assistant_local' || 
-      widget.roomId == '0z9upx664o2e94e' || 
-      widget.roomName.toLowerCase().contains('assistant') || 
-      widget.roomName.toLowerCase().contains('home');
+      widget.roomId == 'home_assistant_local';
 
   void _saveHomeAssistantMessages() async {
     final prefs = await SharedPreferences.getInstance();
@@ -5726,7 +6532,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       isScrollControlled: true,
       builder: (context) => Container(
         decoration: const BoxDecoration(
-          color: Color(0xFF1E1E2E),
+          color: Color(0xFF12202C),
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -5745,7 +6551,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
               const Row(
                 children: [
-                  Icon(Icons.attach_file_rounded, color: Color(0xFF6366F1), size: 22),
+                  Icon(Icons.attach_file_rounded, color: Color(0xFF00E5FF), size: 22),
                   SizedBox(width: 10),
                   Text(
                     'Anhang hinzufügen',
@@ -5760,7 +6566,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               const SizedBox(height: 16),
               _buildAttachmentOptionTile(
                 icon: Icons.event_available_rounded,
-                gradient: const [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+                gradient: const [Color(0xFF00B4D8), Color(0xFF10B981)],
                 title: 'Termin / Aufgabe zuweisen',
                 subtitle: 'Neuen Kalendereintrag oder Aufgabe erstellen',
                 onTap: () {
@@ -5780,7 +6586,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
               _buildAttachmentOptionTile(
                 icon: Icons.photo_library_rounded,
-                gradient: const [Color(0xFF10B981), Color(0xFF059669)],
+                gradient: const [Color(0xFF0EA5E9), Color(0xFF06B6D4)],
                 title: 'Foto aus Galerie',
                 subtitle: 'Bild aus deinen Medien auswählen',
                 onTap: () {
@@ -5790,7 +6596,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
               _buildAttachmentOptionTile(
                 icon: Icons.video_library_rounded,
-                gradient: const [Color(0xFF06B6D4), Color(0xFF0284C7)],
+                gradient: const [Color(0xFF10B981), Color(0xFF059669)],
                 title: 'Video aus Galerie',
                 subtitle: 'Video aus deinen Medien auswählen',
                 onTap: () {
@@ -5800,7 +6606,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
               _buildAttachmentOptionTile(
                 icon: Icons.camera_alt_rounded,
-                gradient: const [Color(0xFFF59E0B), Color(0xFFD97706)],
+                gradient: const [Color(0xFF38BDF8), Color(0xFF0284C7)],
                 title: 'Foto aufnehmen',
                 subtitle: 'Neues Foto direkt mit Kamera knipsen',
                 onTap: () {
@@ -5810,7 +6616,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
               _buildAttachmentOptionTile(
                 icon: Icons.videocam_rounded,
-                gradient: const [Color(0xFFEF4444), Color(0xFFEC4899)],
+                gradient: const [Color(0xFF34D399), Color(0xFF0D9488)],
                 title: 'Video aufnehmen',
                 subtitle: 'Neues Video direkt mit Kamera drehen',
                 onTap: () {
@@ -6286,6 +7092,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   onTap: () async {
                     Navigator.pop(context);
                     final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool('ha_bot_deleted', true);
+                    await prefs.remove('ha_url');
+                    await prefs.remove('ha_token');
+                    await prefs.remove('ha_webhook_id');
+                    await prefs.remove('ha_chat_enabled');
+                    await prefs.remove('ha_chat_messages_homeassistant_bot');
+                    await ChatDatabaseHelper.instance.deleteMessagesForRoom('homeassistant_bot');
+                    await removeContact('homeassistant_bot');
                     final activeIds = prefs.getStringList('active_chats') ?? [];
                     activeIds.remove('homeassistant_bot');
                     await prefs.setStringList('active_chats', activeIds);
@@ -6586,7 +7400,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   Widget _buildLockScreen() {
     return Scaffold(
-      backgroundColor: const Color(0xFF13131A),
+      backgroundColor: const Color(0xFF0B131B),
       appBar: AppBar(
         title: const Text('PIN'),
         centerTitle: true,
@@ -6606,10 +7420,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.blueAccent.withOpacity(0.1),
+                  color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.lock_outline, size: 48, color: Colors.blueAccent),
+                child: const Icon(Icons.lock_outline, size: 48, color: Color(0xFF00E5FF)),
               ),
               const SizedBox(height: 24),
               const Text(
@@ -6677,9 +7491,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         }
                       } else {
                         _pinInputController.clear();
-                        if (mounted) {
+                        if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('PIN ungültig!')),
+                            const SnackBar(
+                              content: Text('Falsche PIN'),
+                              backgroundColor: Colors.redAccent,
+                              duration: Duration(seconds: 2),
+                            ),
                           );
                         }
                       }
@@ -6689,6 +7507,34 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _startCall({required bool isVideo}) async {
+    final manager = WebRTCCallManager();
+    final ok = await manager.startCall(
+      roomId: widget.roomId,
+      targetServerUrl: widget.serverUrl,
+      peerName: widget.roomName,
+      isVideo: isVideo,
+    );
+    if (!ok) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Konnte Anruf nicht starten (Berechtigung verweigert oder Fehler)')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => CallScreen(
+          isCaller: true,
+          isVideo: isVideo,
+          peerName: widget.roomName,
         ),
       ),
     );
@@ -6735,16 +7581,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   CircleAvatar(
                     radius: 16,
                     backgroundColor: _isSelfRoom
-                        ? const Color(0xFF6366F1).withValues(alpha: 0.25)
-                        : Colors.blueAccent.withValues(alpha: 0.2),
+                        ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
+                        : (widget.isGroup ? const Color(0xFF10B981).withValues(alpha: 0.2) : const Color(0xFF38BDF8).withValues(alpha: 0.15)),
                     child: Icon(
                       _isSelfRoom
                           ? Icons.bookmark_rounded
                           : (widget.isGroup ? Icons.group_outlined : Icons.person_outline),
                       size: 18,
                       color: _isSelfRoom
-                          ? const Color(0xFF818cf8)
-                          : Colors.blueAccent,
+                          ? const Color(0xFF00E5FF)
+                          : (widget.isGroup ? const Color(0xFF34D399) : const Color(0xFF38BDF8)),
                     ),
                   ),
                 const SizedBox(width: 12),
@@ -6762,6 +7608,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ),
         ),
         actions: [
+          if (!widget.isGroup && !_isSelfRoom && !_isHomeAssistantRoom) ...[
+            IconButton(
+              icon: const Icon(Icons.phone_rounded, color: Color(0xFF00E5FF)),
+              tooltip: 'Sprachanruf',
+              onPressed: () => _startCall(isVideo: false),
+            ),
+            IconButton(
+              icon: const Icon(Icons.videocam_rounded, color: Color(0xFF00E5FF)),
+              tooltip: 'Videoanruf',
+              onPressed: () => _startCall(isVideo: true),
+            ),
+          ],
           if (widget.isGroup)
             IconButton(
               icon: const Icon(Icons.person_add_alt_1),
@@ -6805,7 +7663,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
 
                 String text = message.getStringValue('text');
-                if (text.isNotEmpty && !_isHomeAssistantRoom) {
+                if (text.isNotEmpty && !_isHomeAssistantRoom && type != 'missed_call' && type != 'call_event') {
                   final keyToUse = _roomKey ?? EncryptionHelper.deriveDeterministicRoomKey(widget.roomId);
                   text = EncryptionHelper.decryptText(text, keyToUse, roomId: widget.roomId);
                 }
@@ -6834,6 +7692,77 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final isEdited = createdDate != null && updatedDate != null && updatedDate.difference(createdDate).inSeconds > 1;
                 if (isEdited) {
                   timeText += ' (bearbeitet)';
+                }
+
+                if (type == 'missed_call' || type == 'call_event') {
+                  final isMissed = type == 'missed_call';
+                  final isVideo = text.contains('Video') || message.getStringValue('extra_json').contains('"isVideo":true');
+                  return Center(
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: isMissed 
+                            ? Colors.redAccent.withValues(alpha: 0.12)
+                            : const Color(0xFF10B981).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: isMissed 
+                              ? Colors.redAccent.withValues(alpha: 0.35)
+                              : const Color(0xFF10B981).withValues(alpha: 0.35),
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isMissed 
+                                ? (isVideo ? Icons.videocam_off_rounded : Icons.phone_missed_rounded)
+                                : (isVideo ? Icons.videocam_rounded : Icons.phone_callback_rounded),
+                            size: 22,
+                            color: isMissed ? Colors.redAccent : const Color(0xFF10B981),
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  text,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: isMissed ? Colors.redAccent : Colors.white,
+                                  ),
+                                ),
+                                if (timeText.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      timeText.replaceFirst(' • ', ''),
+                                      style: const TextStyle(fontSize: 11, color: Colors.white38),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            icon: Icon(
+                              isVideo ? Icons.videocam_rounded : Icons.phone_rounded,
+                              size: 20,
+                              color: const Color(0xFF00E5FF),
+                            ),
+                            tooltip: 'Zurückrufen',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _startCall(isVideo: isVideo),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
                 }
 
                 String fileUrl = '';
@@ -6981,14 +7910,28 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: isMe 
-                                ? Theme.of(context).colorScheme.primaryContainer 
-                                : (_isHomeAssistantRoom 
-                                    ? const Color(0xFF0288D1).withValues(alpha: 0.25) 
-                                    : const Color(0xFF2A2A3A)),
-                            border: (_isHomeAssistantRoom && !isMe)
-                                ? Border.all(color: const Color(0xFF03A9F4).withValues(alpha: 0.4), width: 1)
+                            gradient: isMe 
+                                ? const LinearGradient(
+                                    colors: [Color(0xFF0284C7), Color(0xFF0D9488)],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  )
                                 : null,
+                            color: isMe 
+                                ? null 
+                                : (_isHomeAssistantRoom 
+                                    ? const Color(0xFF0C2738) 
+                                    : const Color(0xFF162736)),
+                            border: (_isHomeAssistantRoom && !isMe)
+                                ? Border.all(color: const Color(0xFF00E5FF).withValues(alpha: 0.4), width: 1)
+                                : (!isMe ? Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.15), width: 1) : null),
+                            boxShadow: [
+                              BoxShadow(
+                                color: isMe ? const Color(0xFF00B4D8).withValues(alpha: 0.25) : Colors.black.withValues(alpha: 0.2),
+                                blurRadius: 4,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
                             borderRadius: BorderRadius.only(
                               topLeft: const Radius.circular(16),
                               topRight: const Radius.circular(16),
@@ -7011,15 +7954,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               if (_editingMessage != null)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.3),
+                  color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
                   child: Row(
                     children: [
-                      const Icon(Icons.edit, size: 16, color: Colors.grey),
+                      const Icon(Icons.edit, size: 16, color: Color(0xFF00E5FF)),
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
                           'Nachricht bearbeiten',
-                          style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+                          style: TextStyle(color: Color(0xFF00E5FF), fontSize: 13, fontWeight: FontWeight.bold),
                         ),
                       ),
                       GestureDetector(
@@ -7039,9 +7982,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2A2A3E),
+                    color: const Color(0xFF162736),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.4)),
+                    border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.4)),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.3),
@@ -7058,7 +8001,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           const SizedBox(
                             width: 14,
                             height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blueAccent),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00E5FF)),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -7072,7 +8015,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                           if (_uploadProgress > 0)
                             Text(
                               '${(_uploadProgress * 100).toInt()}%',
-                              style: const TextStyle(color: Colors.blueAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                              style: const TextStyle(color: Color(0xFF00E5FF), fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                         ],
                       ),
@@ -7082,7 +8025,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         child: LinearProgressIndicator(
                           value: _uploadProgress > 0 ? _uploadProgress : null,
                           backgroundColor: Colors.white12,
-                          valueColor: const AlwaysStoppedAnimation<Color>(Colors.blueAccent),
+                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF00E5FF)),
                           minHeight: 5,
                         ),
                       ),
@@ -7093,16 +8036,32 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 padding: const EdgeInsets.all(16.0),
                 child: Row(
                   children: [
-                    IconButton(icon: const Icon(Icons.attach_file), onPressed: _showMediaOptions),
+                    IconButton(
+                      icon: const Icon(Icons.attach_file, color: Color(0xFF00E5FF)),
+                      onPressed: _showMediaOptions,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
                         controller: _messageController,
                         decoration: InputDecoration(
                           hintText: 'Nachricht oder Link...',
+                          hintStyle: const TextStyle(color: Colors.white38),
                           filled: true,
-                          fillColor: const Color(0xFF1E1E2E),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                          fillColor: const Color(0xFF12202C),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                         ),
                       ),
                     ),
@@ -7114,12 +8073,17 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                                 onPressed: _toggleRecording,
                                 icon: Icon(_isRecording ? Icons.stop : Icons.mic),
                                 style: IconButton.styleFrom(
-                                  backgroundColor: _isRecording ? Colors.red : Theme.of(context).colorScheme.primary,
+                                  backgroundColor: _isRecording ? Colors.red : const Color(0xFF00B4D8),
+                                  foregroundColor: Colors.white,
                                 ),
                               ))
                         : IconButton.filled(
                             onPressed: _sendTextMessage,
                             icon: Icon(_editingMessage != null ? Icons.check : Icons.send),
+                            style: IconButton.styleFrom(
+                              backgroundColor: const Color(0xFF00B4D8),
+                              foregroundColor: Colors.white,
+                            ),
                           ),
                   ],
                 ),
@@ -7596,12 +8560,12 @@ class _AudioBubbleState extends State<AudioBubble> {
             height: 36,
             child: Padding(
               padding: EdgeInsets.all(8.0),
-              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.yellowAccent),
+              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00E5FF)),
             ),
           )
         : IconButton(
             icon: Icon(_isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 36),
-            color: _decryptError != null ? Colors.redAccent : Colors.yellowAccent,
+            color: _decryptError != null ? Colors.redAccent : const Color(0xFF00E5FF),
             onPressed: _playPause,
           );
 
@@ -7683,9 +8647,9 @@ void onStart(ServiceInstance service) async {
   
   if (androidImplementation != null) {
     final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
-      'adlos_chat_notifications_v3',
+      'adlos_chat_notifications_v4',
       'Adlos Benachrichtigungen',
-      description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten',
+      description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten und Termine',
       importance: Importance.max,
       playSound: true,
       enableVibration: true,
@@ -7704,6 +8668,7 @@ void onStart(ServiceInstance service) async {
 
     try {
       await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
+      await androidImplementation.deleteNotificationChannel('adlos_chat_notifications_v3');
     } catch (_) {}
     await androidImplementation.createNotificationChannel(chatChannel);
     await androidImplementation.createNotificationChannel(foregroundChannel);
@@ -7809,75 +8774,70 @@ void onStart(ServiceInstance service) async {
               return;
             }
 
-            final isHaBot = (sender.toLowerCase().contains('assistant') || 
-                             sender.toLowerCase().contains('home') || 
-                             roomId == 'homeassistant_bot' || 
-                             roomId == 'home_assistant_local' || 
-                             roomId == '0z9upx664o2e94e' ||
-                             roomId.toLowerCase().contains('homeassistant') ||
-                             roomId.toLowerCase().contains('home_assistant'));
-
-            String roomName = isHaBot ? 'Home Assistant' : 'Chat';
+            final prefs = await SharedPreferences.getInstance();
+            final contactsJson = prefs.getString('contacts_list') ?? '[]';
+            List<dynamic> decoded = [];
             try {
-              final room = await client.collection('rooms').getOne(roomId);
-              roomName = room.getStringValue('name');
-            } catch (_) {
-              final prefs = await SharedPreferences.getInstance();
-              final contactsJson = prefs.getString('contacts_list') ?? '[]';
-              final List<dynamic> decoded = jsonDecode(contactsJson);
-              final bgMyContactId = prefs.getString('my_contact_id') ?? '';
-              final matched = decoded.firstWhere((c) {
-                final cId = c['id']?.toString() ?? '';
-                final isGroup = c['is_group'] == true;
-                if (isGroup || cId == 'homeassistant_bot') {
-                  return cId == roomId || (cId == 'homeassistant_bot' && isHaBot);
-                } else {
-                  final expectedRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, cId);
-                  return expectedRoomId == roomId;
-                }
-              }, orElse: () => null);
-              if (matched != null) {
-                roomName = matched['name'] ?? sender;
-                final contactId = matched['id']?.toString();
-                if (contactId != null && contactId.isNotEmpty) {
-                  final activeIds = prefs.getStringList('active_chats') ?? [];
-                  if (!activeIds.contains(contactId)) {
-                    activeIds.add(contactId);
-                    await prefs.setStringList('active_chats', activeIds);
-                  }
-                }
-              } else if (isHaBot) {
-                roomName = 'Home Assistant';
-                final activeIds = prefs.getStringList('active_chats') ?? [];
-                if (!activeIds.contains('homeassistant_bot')) {
-                  activeIds.add('homeassistant_bot');
-                  await prefs.setStringList('active_chats', activeIds);
-                }
+              decoded = jsonDecode(contactsJson);
+            } catch (_) {}
+            final bgMyContactId = prefs.getString('my_contact_id') ?? '';
+            final haToken = (prefs.getString('ha_token') ?? '').trim();
+            final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
+            final isHaConfigured = haToken.isNotEmpty && !isHaDeleted && decoded.any((c) => c is Map && c['id'] == 'homeassistant_bot');
+
+            final expectedHaRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, 'homeassistant_bot');
+            final isHaBot = isHaConfigured && (roomId == 'homeassistant_bot' || roomId == 'home_assistant_local' || roomId == expectedHaRoomId);
+
+            final matched = decoded.firstWhere((c) {
+              if (c is! Map) return false;
+              final cId = c['id']?.toString() ?? '';
+              final isGroup = c['is_group'] == true;
+              if (cId == 'homeassistant_bot') {
+                return isHaBot && (roomId == 'homeassistant_bot' || roomId == 'home_assistant_local' || roomId == expectedHaRoomId);
+              } else if (isGroup) {
+                return cId == roomId;
               } else {
-                roomName = sender;
+                final expectedRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, cId);
+                return expectedRoomId == roomId;
+              }
+            }, orElse: () => null);
+
+            if (matched == null) {
+              return;
+            }
+
+            final roomName = matched['name']?.toString() ?? (isHaBot ? 'Home Assistant' : sender);
+            final contactId = matched['id']?.toString();
+            if (contactId != null && contactId.isNotEmpty) {
+              final activeIds = prefs.getStringList('active_chats') ?? [];
+              if (!activeIds.contains(contactId)) {
+                activeIds.add(contactId);
+                await prefs.setStringList('active_chats', activeIds);
               }
             }
 
             final typeVal = e.record!.getStringValue('type');
             String content = 'Neue Nachricht';
+            final rawText = e.record!.getStringValue('text');
+            final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
+                            EncryptionHelper.deriveDeterministicRoomKey(roomId);
+            String decryptedText = rawText;
+            if (rawText.isNotEmpty) {
+              try {
+                decryptedText = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+              } catch (_) {
+                decryptedText = rawText;
+              }
+            }
+
             if (isHaBot) {
-              final rawText = e.record!.getStringValue('text');
               if (typeVal == 'image' || e.record!.getStringValue('file').isNotEmpty) {
-                content = rawText.isNotEmpty ? '📷 $rawText' : '📷 Foto';
+                content = decryptedText.isNotEmpty ? '📷 $decryptedText' : '📷 Foto';
               } else {
-                content = rawText.isNotEmpty ? rawText : 'Neue Nachricht';
+                content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
               }
             } else if (typeVal == 'text' || typeVal == 'link') {
-              final rawText = e.record!.getStringValue('text');
-              final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
-                              EncryptionHelper.deriveDeterministicRoomKey(roomId);
-              if (rawText.isNotEmpty) {
-                try {
-                  content = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
-                } catch (_) {
-                  content = 'Neue Nachricht';
-                }
-              }
+              content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
             } else if (typeVal == 'task') {
               final rawText = e.record!.getStringValue('text');
               final roomKey = (await EncryptionHelper.getRoomKey(roomId)) ?? 
@@ -8013,12 +8973,12 @@ void onStart(ServiceInstance service) async {
             try {
               final AndroidNotificationDetails bgAndroidSpecifics =
                   AndroidNotificationDetails(
-                'adlos_chat_notifications_v3',
+                'adlos_chat_notifications_v4',
                 'Adlos Benachrichtigungen',
-                channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten mit Ton und Vibration',
+                channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten und Termine mit Ton und Vibration',
                 importance: Importance.max,
                 priority: Priority.high,
-                icon: 'launcher_icon',
+                icon: '@mipmap/launcher_icon',
                 showWhen: true,
                 playSound: true,
                 enableVibration: true,
@@ -8280,7 +9240,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF13131A),
+      backgroundColor: const Color(0xFF0B131B),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8292,11 +9252,11 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
             ),
             Text(
               'Geteilte Medien',
-              style: TextStyle(fontSize: 12, color: Colors.blueAccent.withOpacity(0.8)),
+              style: TextStyle(fontSize: 12, color: const Color(0xFF00E5FF).withOpacity(0.8)),
             ),
           ],
         ),
-        backgroundColor: const Color(0xFF1E1E2E),
+        backgroundColor: const Color(0xFF12202C),
         elevation: 0,
       ),
       body: _isLoading
@@ -8394,7 +9354,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                                   fit: StackFit.expand,
                                   children: [
                                     Container(
-                                      color: const Color(0xFF1E1E2E),
+                                      color: const Color(0xFF162736),
                                       child: const Icon(
                                         Icons.videocam,
                                         size: 40,
@@ -8428,7 +9388,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                                         child: const Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Icon(Icons.play_circle_fill, size: 10, color: Colors.blueAccent),
+                                            Icon(Icons.play_circle_fill, size: 10, color: Color(0xFF00E5FF)),
                                             SizedBox(width: 4),
                                             Text(
                                               'VIDEO',
@@ -8476,7 +9436,7 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
-    backgroundColor: const Color(0xFF1E1E2E),
+    backgroundColor: const Color(0xFF12202C),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
@@ -8514,8 +9474,8 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                       final contact = contacts[index];
                       final isSelected = selectedContactIds.contains(contact.id);
                       return CheckboxListTile(
-                        activeColor: Colors.deepPurpleAccent,
-                        checkColor: Colors.white,
+                        activeColor: const Color(0xFF00E5FF),
+                        checkColor: Colors.black,
                         title: Text(contact.name, style: const TextStyle(color: Colors.white)),
                         value: isSelected,
                         onChanged: (val) {
@@ -8543,7 +9503,7 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                     ),
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      backgroundColor: Colors.deepPurpleAccent,
+                      backgroundColor: const Color(0xFF00B4D8),
                     ),
                     onPressed: selectedContactIds.isEmpty
                         ? null
@@ -9529,10 +10489,10 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
     final dialogWidth = screenWidth > 450 ? 420.0 : (screenWidth * 0.90);
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF1E1E2E),
+      backgroundColor: const Color(0xFF12202C),
       title: const Row(
         children: [
-          Icon(Icons.event_available, color: Colors.blueAccent),
+          Icon(Icons.event_available, color: Color(0xFF00E5FF)),
           SizedBox(width: 8),
           Text('Aufgabe / Termin zuweisen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         ],
@@ -9663,13 +10623,13 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.blueAccent.withValues(alpha: 0.1),
+                    color: const Color(0xFF00B4D8).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
+                    border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.3)),
                   ),
                   child: const Row(
                     children: [
-                      Icon(Icons.wb_sunny_outlined, size: 18, color: Colors.blueAccent),
+                      Icon(Icons.wb_sunny_outlined, size: 18, color: Color(0xFF00E5FF)),
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
@@ -9754,10 +10714,10 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
               const SizedBox(height: 6),
               DropdownButtonFormField<String>(
                 value: _selectedRecurrence,
-                dropdownColor: const Color(0xFF28283E),
+                dropdownColor: const Color(0xFF162736),
                 decoration: const InputDecoration(
                   border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.repeat, size: 18, color: Colors.blueAccent),
+                  prefixIcon: Icon(Icons.repeat, size: 18, color: Color(0xFF00E5FF)),
                   contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 ),
                 items: const [
@@ -9781,7 +10741,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Enddatum für Wiederholung festlegen', style: TextStyle(fontSize: 12, color: Colors.white70)),
                   value: _hasRecurrenceEndDate,
-                  activeColor: Colors.blueAccent,
+                  activeColor: const Color(0xFF00E5FF),
                   controlAffinity: ListTileControlAffinity.leading,
                   onChanged: (val) {
                     setState(() {
@@ -9872,6 +10832,9 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
           child: const Text('Abbrechen'),
         ),
         FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF00B4D8),
+          ),
           icon: _isSending
               ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
               : const Icon(Icons.send),
@@ -9999,9 +10962,9 @@ class TaskCardWidget extends StatelessWidget {
       width: 260,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E2E),
+        color: const Color(0xFF12202C),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.5), width: 1.5),
+        border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.35), width: 1.5),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -10011,15 +10974,15 @@ class TaskCardWidget extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: Colors.blueAccent.withValues(alpha: 0.2),
+                  color: const Color(0xFF00B4D8).withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Icon(Icons.event_available, color: Colors.blueAccent, size: 20),
+                child: const Icon(Icons.event_available, color: Color(0xFF00E5FF), size: 20),
               ),
               const SizedBox(width: 8),
               const Text(
                 'AUFGABE / TERMIN',
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueAccent, letterSpacing: 1),
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00E5FF), letterSpacing: 1),
               ),
             ],
           ),
@@ -10032,7 +10995,7 @@ class TaskCardWidget extends StatelessWidget {
           if (dateFormatted.isNotEmpty || timeAndDurationDisplay.isNotEmpty)
             Row(
               children: [
-                Icon(isAllDay ? Icons.wb_sunny_outlined : Icons.calendar_today, size: 14, color: Colors.grey),
+                Icon(isAllDay ? Icons.wb_sunny_outlined : Icons.calendar_today, size: 14, color: const Color(0xFF38BDF8)),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
@@ -10047,19 +11010,19 @@ class TaskCardWidget extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
-                color: Colors.purpleAccent.withValues(alpha: 0.2),
+                color: const Color(0xFF10B981).withValues(alpha: 0.2),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.5)),
+                border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.5)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.repeat, size: 13, color: Colors.purpleAccent),
+                  const Icon(Icons.repeat, size: 13, color: Color(0xFF34D399)),
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
                       'Serientermin: ${_getRecurrenceLabel(recurrence)}${recEndDateFormatted.isNotEmpty ? ' (bis $recEndDateFormatted)' : ''}',
-                      style: const TextStyle(fontSize: 11, color: Colors.purpleAccent, fontWeight: FontWeight.bold),
+                      style: const TextStyle(fontSize: 11, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -10110,8 +11073,8 @@ class TaskCardWidget extends StatelessWidget {
             width: double.infinity,
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.blueAccent,
-                side: const BorderSide(color: Colors.blueAccent),
+                foregroundColor: const Color(0xFF00E5FF),
+                side: const BorderSide(color: Color(0xFF00E5FF)),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 padding: const EdgeInsets.symmetric(vertical: 8),
               ),
@@ -10201,9 +11164,9 @@ class GroupInviteCardWidget extends StatelessWidget {
       width: 250,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF2A2A3E),
+        color: const Color(0xFF12202C),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.4)),
+        border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -10213,7 +11176,7 @@ class GroupInviteCardWidget extends StatelessWidget {
             children: [
               const CircleAvatar(
                 radius: 18,
-                backgroundColor: Colors.blueAccent,
+                backgroundColor: Color(0xFF10B981),
                 child: Icon(Icons.group, color: Colors.white, size: 20),
               ),
               const SizedBox(width: 10),
@@ -10237,7 +11200,7 @@ class GroupInviteCardWidget extends StatelessWidget {
             width: double.infinity,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: Colors.blueAccent,
+                backgroundColor: const Color(0xFF10B981),
                 padding: const EdgeInsets.symmetric(vertical: 8),
               ),
               icon: const Icon(Icons.chat, size: 16),
@@ -10261,6 +11224,625 @@ class GroupInviteCardWidget extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// --- INCOMING TASK DEEPLINK HANDLING ---
+class IncomingTaskData {
+  final String title;
+  final String date;
+  final String time;
+  final String endTime;
+  final String durationMode;
+  final int durationMinutes;
+  final String persons;
+  final String description;
+  final bool isAllDay;
+  final String recurrence;
+  final String? recurrenceEndDate;
+  final String? photoBase64;
+
+  IncomingTaskData({
+    required this.title,
+    required this.date,
+    required this.time,
+    required this.endTime,
+    required this.durationMode,
+    required this.durationMinutes,
+    required this.persons,
+    required this.description,
+    required this.isAllDay,
+    required this.recurrence,
+    this.recurrenceEndDate,
+    this.photoBase64,
+  });
+
+  factory IncomingTaskData.fromUri(Uri uri) {
+    final q = uri.queryParameters;
+    final title = q['title']?.trim().isNotEmpty == true ? q['title']!.trim() : 'Aufgabe / Termin';
+    final now = DateTime.now();
+    final todayStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final date = q['date']?.trim().isNotEmpty == true ? q['date']!.trim() : todayStr;
+    final time = q['time']?.trim().isNotEmpty == true ? q['time']!.trim() : '12:00';
+    final durationMode = q['durationMode']?.trim().isNotEmpty == true ? q['durationMode']!.trim() : (q['isAllDay'] == 'true' ? 'allDay' : '1h');
+    final isAllDay = q['isAllDay'] == 'true' || durationMode == 'allDay';
+    final endTime = q['endTime']?.trim().isNotEmpty == true ? q['endTime']!.trim() : (isAllDay ? '23:59' : '');
+    final durationMinutesStr = q['durationMinutes'];
+    final durationMinutes = int.tryParse(durationMinutesStr ?? '') ?? (durationMode == '30min' ? 30 : (durationMode == 'allDay' ? 1440 : 60));
+    final persons = q['persons']?.trim() ?? '';
+    final description = q['description']?.trim() ?? '';
+    final recurrence = q['recurrence']?.trim().isNotEmpty == true ? q['recurrence']!.trim() : 'none';
+    final recurrenceEndDate = q['recurrenceEndDate']?.trim().isNotEmpty == true ? q['recurrenceEndDate']!.trim() : null;
+    final photoBase64 = q['photoBase64']?.trim().isNotEmpty == true ? q['photoBase64']!.trim() : null;
+
+    return IncomingTaskData(
+      title: title,
+      date: date,
+      time: time,
+      endTime: endTime,
+      durationMode: durationMode,
+      durationMinutes: durationMinutes,
+      persons: persons,
+      description: description,
+      isAllDay: isAllDay,
+      recurrence: recurrence,
+      recurrenceEndDate: recurrenceEndDate,
+      photoBase64: photoBase64,
+    );
+  }
+}
+
+class IncomingTaskDialog extends StatefulWidget {
+  final IncomingTaskData data;
+
+  const IncomingTaskDialog({super.key, required this.data});
+
+  @override
+  State<IncomingTaskDialog> createState() => _IncomingTaskDialogState();
+}
+
+class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
+  List<Contact> _availableRooms = [];
+  Contact? _selectedRoom;
+  bool _isLoading = true;
+  bool _isSending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRooms();
+  }
+
+  Future<void> _loadRooms() async {
+    final contacts = await getContacts();
+    final validRooms = contacts.where((c) => c.id != 'homeassistant_bot').toList();
+
+    validRooms.sort((a, b) {
+      if (a.isGroup && !b.isGroup) return -1;
+      if (!a.isGroup && b.isGroup) return 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+
+    Contact? defaultSelection;
+    if (validRooms.isNotEmpty) {
+      defaultSelection = validRooms.firstWhere((c) => c.isGroup, orElse: () => validRooms.first);
+    }
+
+    if (mounted) {
+      setState(() {
+        _availableRooms = validRooms;
+        _selectedRoom = defaultSelection;
+        _isLoading = false;
+      });
+    }
+  }
+
+  String _formatDate(String dateStr) {
+    try {
+      final parts = dateStr.split('-');
+      if (parts.length == 3) {
+        return '${parts[2]}.${parts[1]}.${parts[0]}';
+      }
+    } catch (_) {}
+    return dateStr;
+  }
+
+  String _getRecurrenceLabel(String r) {
+    switch (r) {
+      case 'daily':
+        return 'Täglich';
+      case 'weekly':
+        return 'Wöchentlich';
+      case 'biweekly':
+        return 'Alle 2 Wochen';
+      case 'monthly':
+        return 'Monatlich';
+      case 'yearly':
+        return 'Jährlich';
+      default:
+        return 'Keine';
+    }
+  }
+
+  Future<void> _sendTask() async {
+    if (_selectedRoom == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Bitte wähle einen Ziel-Chat aus.'), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+
+    setState(() => _isSending = true);
+
+    try {
+      final targetContact = _selectedRoom!;
+      final prefs = await SharedPreferences.getInstance();
+      final curContactId = prefs.getString('my_contact_id') ?? myContactId;
+      final curUsername = getSavedUsername(prefs);
+      final effectiveSender = curUsername.isNotEmpty ? curUsername : (myUsername.isNotEmpty ? myUsername : 'Du');
+
+      // 1. Determine roomId
+      final targetRoomId = (targetContact.id == 'homeassistant_bot' || targetContact.isGroup)
+          ? targetContact.id
+          : (targetContact.isSelf ? 'self_$curContactId' : EncryptionHelper.deriveRoomId(curContactId, targetContact.id));
+
+      // 2. Get encryption key
+      final effectiveKey = await EncryptionHelper.getRoomKey(targetRoomId);
+
+      // 3. Prepare assignedTo
+      List<String> assignedNames = [];
+      if (widget.data.persons.isNotEmpty) {
+        assignedNames = widget.data.persons.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+      }
+      if (assignedNames.isEmpty) {
+        assignedNames = [targetContact.isGroup ? targetContact.name : targetContact.name];
+      }
+
+      // 4. Photo processing
+      Uint8List? photoBytes;
+      if (widget.data.photoBase64 != null && widget.data.photoBase64!.isNotEmpty) {
+        try {
+          photoBytes = base64Decode(widget.data.photoBase64!);
+        } catch (e) {
+          debugPrint("Fehler beim Dekodieren des Base64-Fotos: $e");
+        }
+      }
+
+      final Map<String, dynamic> taskPayload = {
+        'type': 'task',
+        'title': widget.data.title,
+        'date': widget.data.date,
+        'time': widget.data.time,
+        'endTime': widget.data.endTime,
+        'durationMode': widget.data.durationMode,
+        'durationMinutes': widget.data.durationMinutes,
+        'isAllDay': widget.data.isAllDay,
+        'recurrence': widget.data.recurrence,
+        if (widget.data.recurrenceEndDate != null && widget.data.recurrenceEndDate!.isNotEmpty)
+          'recurrenceEndDate': widget.data.recurrenceEndDate,
+        if (widget.data.description.isNotEmpty)
+          'description': widget.data.description,
+        'assignedTo': assignedNames,
+        'hasPhoto': photoBytes != null,
+      };
+
+      final jsonString = jsonEncode(taskPayload);
+      String textToSend = jsonString;
+      if (effectiveKey.isNotEmpty) {
+        textToSend = EncryptionHelper.encryptText(jsonString, effectiveKey);
+      }
+
+      http.MultipartFile? multipartFile;
+      if (photoBytes != null) {
+        try {
+          final timestamp = DateTime.now().millisecondsSinceEpoch;
+          Uint8List bytes = photoBytes;
+          if (bytes.length > 4 * 1024 * 1024) {
+            try {
+              final decoded = img.decodeImage(bytes);
+              if (decoded != null) {
+                img.Image resized = decoded;
+                if (decoded.width > 2048 || decoded.height > 2048) {
+                  resized = img.copyResize(decoded,
+                      width: decoded.width > decoded.height ? 2048 : null,
+                      height: decoded.height >= decoded.width ? 2048 : null);
+                }
+                bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 80));
+              }
+            } catch (e) {
+              debugPrint("Fehler beim Komprimieren des Task-Fotos: $e");
+            }
+          }
+
+          final encryptedBytes = effectiveKey.isNotEmpty
+              ? EncryptionHelper.encryptBytes(bytes, effectiveKey)
+              : bytes;
+
+          multipartFile = http.MultipartFile.fromBytes(
+            'file',
+            encryptedBytes,
+            filename: 'task_photo_$timestamp.jpg',
+            contentType: MediaType('image', 'jpeg'),
+          );
+        } catch (e) {
+          debugPrint("Fehler bei Task-Foto-Verarbeitung: $e");
+        }
+      }
+
+      final targetServerUrl = targetContact.serverUrl.isNotEmpty ? targetContact.serverUrl : serverUrl;
+      final pbClient = PocketBaseManager.getClient(targetServerUrl);
+
+      // 5. Send message to PocketBase
+      final newRecord = await pbClient.collection('messages').create(
+        body: {
+          'room': targetRoomId,
+          'type': 'task',
+          'text': textToSend,
+          'sender': effectiveSender,
+        },
+        files: multipartFile != null ? [multipartFile] : [],
+      );
+
+      // 6. Save local photo if present
+      String localSavedFilePath = '';
+      if (photoBytes != null) {
+        try {
+          final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+          final localFile = File('$mediaDir/${newRecord.id}_task_photo.jpg');
+          await localFile.writeAsBytes(photoBytes);
+          localSavedFilePath = localFile.path;
+        } catch (err) {
+          debugPrint("Fehler beim lokalen Speichern des Task-Fotos: $err");
+        }
+      }
+
+      // 7. Save to local SQLite database
+      final localMsg = LocalChatMessage(
+        id: newRecord.id,
+        roomId: targetRoomId,
+        sender: effectiveSender,
+        type: 'task',
+        text: jsonString,
+        fileLocalPath: localSavedFilePath,
+        created: newRecord.getStringValue('created').isNotEmpty ? newRecord.getStringValue('created') : DateTime.now().toUtc().toIso8601String(),
+        updated: newRecord.getStringValue('updated').isNotEmpty ? newRecord.getStringValue('updated') : DateTime.now().toUtc().toIso8601String(),
+        isMe: 1,
+        isRead: 1,
+      );
+      await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+
+      // 8. Save locally to scheduled_tasks
+      final uploadedFileField = newRecord.getStringValue('file');
+      String taskFileUrl = localSavedFilePath;
+      if (taskFileUrl.isEmpty && uploadedFileField.isNotEmpty) {
+        taskFileUrl = pbClient.files.getUrl(newRecord, uploadedFileField).toString();
+      }
+      await saveIncomingTaskForCalendar(
+        taskPayload,
+        newRecord.id,
+        effectiveSender,
+        fileUrl: taskFileUrl,
+        roomKey: effectiveKey,
+        roomId: targetRoomId,
+        photoBase64: widget.data.photoBase64,
+      );
+
+      // 9. Add room to active_chats
+      final activeIds = prefs.getStringList('active_chats') ?? [];
+      if (!activeIds.contains(targetContact.id)) {
+        activeIds.add(targetContact.id);
+        await prefs.setStringList('active_chats', activeIds);
+      }
+
+      // 10. Notify global streams
+      globalMessageStream.add(newRecord);
+      try {
+        await pbClient.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+      } catch (_) {}
+
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Termin "${widget.data.title}" erfolgreich an "${targetContact.name}" gesendet!'),
+            backgroundColor: const Color(0xFF10B981),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Senden des Termins: $e");
+      if (mounted) {
+        setState(() => _isSending = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Fehler beim Senden: $e'), backgroundColor: Colors.redAccent),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: const Color(0xFF12202C),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.event_available_rounded, color: Color(0xFF00E5FF), size: 28),
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Termin aus AdlosCal',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                          ),
+                          Text(
+                            'In einen Chat teilen',
+                            style: TextStyle(fontSize: 13, color: Colors.white60),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Divider(color: Colors.white12),
+                const SizedBox(height: 12),
+
+                // Termin-Details Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF162736),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.data.title,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
+                      const SizedBox(height: 10),
+                      // Datum & Zeit
+                      Row(
+                        children: [
+                          const Icon(Icons.calendar_today_rounded, size: 15, color: Color(0xFF00E5FF)),
+                          const SizedBox(width: 8),
+                          Text(
+                            _formatDate(widget.data.date),
+                            style: const TextStyle(fontSize: 14, color: Colors.white),
+                          ),
+                          const SizedBox(width: 16),
+                          const Icon(Icons.access_time_rounded, size: 15, color: Color(0xFF00E5FF)),
+                          const SizedBox(width: 8),
+                          Text(
+                            widget.data.isAllDay
+                                ? 'Ganztägig'
+                                : (widget.data.endTime.isNotEmpty
+                                    ? '${widget.data.time} - ${widget.data.endTime}'
+                                    : widget.data.time),
+                            style: const TextStyle(fontSize: 14, color: Colors.white),
+                          ),
+                        ],
+                      ),
+                      // Personen
+                      if (widget.data.persons.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            const Icon(Icons.people_alt_outlined, size: 15, color: Color(0xFF10B981)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.data.persons,
+                                style: const TextStyle(fontSize: 13, color: Colors.white70),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      // Wiederholung
+                      if (widget.data.recurrence != 'none') ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            const Icon(Icons.repeat_rounded, size: 15, color: Color(0xFF38BDF8)),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Wiederholung: ${_getRecurrenceLabel(widget.data.recurrence)}',
+                              style: const TextStyle(fontSize: 13, color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ],
+                      // Beschreibung
+                      if (widget.data.description.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.notes_rounded, size: 15, color: Colors.white54),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.data.description,
+                                style: const TextStyle(fontSize: 13, color: Colors.white70),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      // Foto Vorschau
+                      if (widget.data.photoBase64 != null && widget.data.photoBase64!.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 120),
+                            child: Image.memory(
+                              base64Decode(widget.data.photoBase64!),
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Raumauswahl
+                const Text(
+                  'Ziel-Chat auswählen:',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white70),
+                ),
+                const SizedBox(height: 8),
+
+                if (_isLoading)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: CircularProgressIndicator(),
+                    ),
+                  )
+                else if (_availableRooms.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text('Keine Chats gefunden.', style: TextStyle(color: Colors.white54)),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F1B24),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<Contact>(
+                        value: _selectedRoom,
+                        isExpanded: true,
+                        dropdownColor: const Color(0xFF162736),
+                        icon: const Icon(Icons.arrow_drop_down, color: Color(0xFF00E5FF)),
+                        items: _availableRooms.map((c) {
+                          return DropdownMenuItem<Contact>(
+                            value: c,
+                            child: Row(
+                              children: [
+                                CircleAvatar(
+                                  radius: 14,
+                                  backgroundColor: c.isGroup
+                                      ? const Color(0xFF10B981).withValues(alpha: 0.2)
+                                      : (c.isSelf
+                                          ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
+                                          : const Color(0xFF38BDF8).withValues(alpha: 0.15)),
+                                  backgroundImage: getAvatarProvider(c),
+                                  child: getAvatarProvider(c) != null
+                                      ? null
+                                      : Icon(
+                                          c.isGroup
+                                              ? Icons.group
+                                              : (c.isSelf ? Icons.bookmark_rounded : Icons.person),
+                                          size: 16,
+                                          color: c.isGroup
+                                              ? const Color(0xFF34D399)
+                                              : (c.isSelf ? const Color(0xFF00E5FF) : const Color(0xFF38BDF8)),
+                                        ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    c.name,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: c.isGroup ? FontWeight.bold : FontWeight.normal,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (c.isGroup)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: const Text(
+                                      'Gruppe',
+                                      style: TextStyle(fontSize: 10, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: _isSending ? null : (c) {
+                          if (c != null) setState(() => _selectedRoom = c);
+                        },
+                      ),
+                    ),
+                  ),
+
+                const SizedBox(height: 20),
+
+                // Buttons
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: _isSending ? null : () => Navigator.pop(context),
+                      child: const Text('Abbrechen', style: TextStyle(color: Colors.white60)),
+                    ),
+                    const SizedBox(width: 12),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF00B4D8),
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: (_isSending || _selectedRoom == null) ? null : _sendTask,
+                      icon: _isSending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.send_rounded, size: 18),
+                      label: Text(
+                        _isSending ? 'Wird gesendet...' : 'In Chat senden',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
