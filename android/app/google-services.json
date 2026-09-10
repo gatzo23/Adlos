@@ -9,6 +9,25 @@
       "client_info": {
         "mobilesdk_app_id": "1:918780975407:android:953552e531de300e06a9da",
         "android_client_info": {
+          "package_name": "com.example.adlos"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCLUq3mSIxch6jttIXIIwSBiHsJ9YQ6dMQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:918780975407:android:5c2b64f5b8abfec406a9da",
+        "android_client_info": {
           "package_name": "com.kaitech.adlos"
         }
       },
