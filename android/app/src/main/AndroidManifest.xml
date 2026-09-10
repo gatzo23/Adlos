@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <queries>
+        <package android:name="com.kai_tech.adlos.adlos_calendar" />
+        <provider android:authorities="com.kai_tech.adlos.adlos_calendar.provider" />
         <package android:name="com.example.adlos.adlos_calendar" />
         <provider android:authorities="com.example.adlos.adlos_calendar.provider" />
         <intent>
@@ -63,7 +65,7 @@
         </activity>
         <provider
             android:name=".ProfileProvider"
-            android:authorities="com.example.adlos.provider"
+            android:authorities="com.kai_tech.adlos.provider"
             android:exported="true" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
@@ -93,6 +95,8 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <package android:name="com.kai_tech.adlos.adlos_calendar" />
+        <provider android:authorities="com.kai_tech.adlos.adlos_calendar.provider" />
         <package android:name="com.example.adlos.adlos_calendar" />
         <provider android:authorities="com.example.adlos.adlos_calendar.provider" />
         <intent>

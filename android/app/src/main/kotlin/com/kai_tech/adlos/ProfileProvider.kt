@@ -1,4 +1,4 @@
-package com.example.adlos
+package com.kai_tech.adlos
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -100,7 +100,7 @@ class ProfileProvider : ContentProvider() {
         return cursor
     }
 
-    override fun getType(uri: Uri): String? = "vnd.android.cursor.dir/vnd.com.example.adlos.profile"
+    override fun getType(uri: Uri): String? = "vnd.android.cursor.dir/vnd.com.kai_tech.adlos.profile"
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         if (values == null) return null

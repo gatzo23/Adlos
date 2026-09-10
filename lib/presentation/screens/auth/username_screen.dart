@@ -197,7 +197,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
   void _checkSiblingProfile() async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
-      const channel = MethodChannel('com.example.adlos/interlocking');
+      const channel = MethodChannel('com.kai_tech.adlos/interlocking');
       final result = await channel.invokeMethod('getSiblingProfile');
       if (result is Map) {
         final siblingName = result['username']?.toString().trim() ?? '';
@@ -290,7 +290,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
 
     try {
       if (!kIsWeb && Platform.isAndroid) {
-        const channel = MethodChannel('com.example.adlos/interlocking');
+        const channel = MethodChannel('com.kai_tech.adlos/interlocking');
         await channel.invokeMethod('updateSiblingProfile', {
           'username': name,
           'my_contact_id': myContactId,
