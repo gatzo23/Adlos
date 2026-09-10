@@ -1,0 +1,828 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:pocketbase/pocketbase.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:http/http.dart' as http;
+
+import '../../core/crypto/encryption_helper.dart';
+import '../../core/session/user_session.dart';
+import '../../core/theme/color_utils.dart';
+import '../../data/repositories/contact_repository.dart';
+import '../../data/services/sync_service.dart';
+import '../../data/datasources/local/database_helper.dart';
+import '../../domain/models/contact.dart';
+import '../../domain/models/bot_scan_result.dart';
+import 'bot_setup_dialog.dart';
+
+/// Konfiguriert den PIN- und Lösch-PIN-Schutz für einen Chat-Raum
+Future<void> showPinConfigDialog({
+  required BuildContext context,
+  required String roomId,
+}) async {
+  final prefs = await SharedPreferences.getInstance();
+  final currentPin = prefs.getString('room_pin_$roomId') ?? '';
+  final currentDeletePin = prefs.getString('room_delete_pin_$roomId') ?? '';
+
+  final TextEditingController pinController = TextEditingController(text: currentPin);
+  final TextEditingController deletePinController = TextEditingController(text: currentDeletePin);
+
+  bool hasPin = currentPin.isNotEmpty;
+
+  if (!context.mounted) return;
+
+  showDialog(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (ctx, setStateDialog) => AlertDialog(
+        title: const Text('PIN-Schutz einrichten'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Sichere diesen Raum mit einer vierstelligen PIN auf diesem Gerät.',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: pinController,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Chat-PIN (4 Ziffern)',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (val) {
+                  setStateDialog(() {
+                    hasPin = val.trim().length == 4;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: deletePinController,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                enabled: hasPin,
+                decoration: const InputDecoration(
+                  labelText: 'Lösch-PIN (4 Ziffern, optional)',
+                  helperText: 'Eingabe löscht den Raum heimlich vom Gerät.',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              final p = await SharedPreferences.getInstance();
+              await p.remove('room_pin_$roomId');
+              await p.remove('room_delete_pin_$roomId');
+              if (dialogCtx.mounted) {
+                Navigator.pop(dialogCtx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('PINs erfolgreich entfernt')),
+                );
+              }
+            },
+            child: const Text('PINs entfernen', style: TextStyle(color: Colors.red)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final pin = pinController.text.trim();
+              final deletePin = deletePinController.text.trim();
+
+              if (pin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(pin)) {
+                ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                  const SnackBar(content: Text('Der Chat-PIN muss genau 4 Ziffern enthalten!')),
+                );
+                return;
+              }
+
+              if (deletePin.isNotEmpty) {
+                if (deletePin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(deletePin)) {
+                  ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                    const SnackBar(content: Text('Der Lösch-PIN muss genau 4 Ziffern enthalten!')),
+                  );
+                  return;
+                }
+                if (pin == deletePin) {
+                  ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                    const SnackBar(content: Text('Chat-PIN und Lösch-PIN dürfen nicht identisch sein!')),
+                  );
+                  return;
+                }
+              }
+
+              final p = await SharedPreferences.getInstance();
+              await p.setString('room_pin_$roomId', pin);
+              if (deletePin.isNotEmpty) {
+                await p.setString('room_delete_pin_$roomId', deletePin);
+              } else {
+                await p.remove('room_delete_pin_$roomId');
+              }
+
+              if (dialogCtx.mounted) {
+                Navigator.pop(dialogCtx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('PIN-Schutz erfolgreich gespeichert')),
+                );
+              }
+            },
+            child: const Text('Speichern'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Dialog zum Umbenennen eines Kontakts oder Raumes
+void showRenameContactDialog({
+  required BuildContext context,
+  required String roomId,
+  required String currentName,
+  required Future<void> Function(String newName) onRenamed,
+}) {
+  final controller = TextEditingController(text: currentName);
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Kontakt umbenennen'),
+      content: TextField(
+        controller: controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Neuer Name',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Abbrechen'),
+        ),
+        FilledButton(
+          onPressed: () async {
+            final newName = controller.text.trim();
+            if (newName.isNotEmpty) {
+              Navigator.pop(ctx);
+              await onRenamed(newName);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Kontakt umbenannt in "$newName"')),
+                );
+              }
+            }
+          },
+          child: const Text('Speichern'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Fügt Kontakte zu einer bestehenden Gruppe hinzu
+Future<void> showAddContactsToGroupDialog({
+  required BuildContext context,
+  required String roomId,
+  required String roomName,
+  required String groupKey,
+  required String serverUrl,
+  required PocketBase pb,
+}) async {
+  final allContacts = await getContacts();
+  final candidateContacts = allContacts.where((c) => !c.isGroup && !c.isSelf && c.id != 'homeassistant_bot' && c.id != myContactId).toList();
+
+  if (!context.mounted) return;
+
+  if (candidateContacts.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Keine Kontakte zum Hinzufügen vorhanden.')),
+    );
+    return;
+  }
+
+  final Set<String> selectedContactIds = {};
+  bool isAdding = false;
+
+  showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final allSelected = selectedContactIds.length == candidateContacts.length;
+
+        return AlertDialog(
+          backgroundColor: const Color(0xFF1E1E2E),
+          title: const Row(
+            children: [
+              Icon(Icons.group_add, color: Colors.blueAccent),
+              SizedBox(width: 8),
+              Text('Kontakte hinzufügen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: SizedBox(
+            width: MediaQuery.of(context).size.width * 0.88,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Kontakte (${selectedContactIds.length}/${candidateContacts.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
+                    TextButton(
+                      onPressed: isAdding ? null : () {
+                        setDialogState(() {
+                          if (allSelected) {
+                            selectedContactIds.clear();
+                          } else {
+                            selectedContactIds.addAll(candidateContacts.map((c) => c.id));
+                          }
+                        });
+                      },
+                      child: Text(allSelected ? 'Keine' : 'Alle auswählen', style: const TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: candidateContacts.map((contact) {
+                        final isSelected = selectedContactIds.contains(contact.id);
+                        final color = getDistinctPersonColor(contact.name);
+                        return CheckboxListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                          value: isSelected,
+                          activeColor: Colors.blueAccent,
+                          secondary: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: color.withValues(alpha: 0.2),
+                            child: Text(
+                              contact.name.isNotEmpty ? contact.name[0].toUpperCase() : '?',
+                              style: TextStyle(color: color, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          title: Text(contact.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                          subtitle: Text('ID: ${contact.id.length > 8 ? "${contact.id.substring(0, 8)}..." : contact.id}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                          onChanged: isAdding ? null : (bool? value) {
+                            setDialogState(() {
+                              if (value == true) {
+                                selectedContactIds.add(contact.id);
+                              } else {
+                                selectedContactIds.remove(contact.id);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isAdding ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Abbrechen'),
+            ),
+            FilledButton.icon(
+              icon: isAdding
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.add, size: 18),
+              label: Text('Hinzufügen (${selectedContactIds.length})'),
+              onPressed: (selectedContactIds.isEmpty || isAdding)
+                  ? null
+                  : () async {
+                      setDialogState(() => isAdding = true);
+                      try {
+                        final selectedContacts = candidateContacts.where((c) => selectedContactIds.contains(c.id)).toList();
+                        final effectiveGroupKey = groupKey.isNotEmpty
+                            ? groupKey
+                            : ((await EncryptionHelper.getRoomKey(roomId)) ?? '');
+
+                        final prefs = await SharedPreferences.getInstance();
+                        final mySenderName = getSavedUsername(prefs);
+                        final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Gruppenmitglied');
+
+                        for (final contact in selectedContacts) {
+                          final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
+                          final directKey = (await EncryptionHelper.getRoomKey(directRoomId)) ?? 
+                                            EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+
+                          final invitePayload = {
+                            'action': 'adlos_group',
+                            'id': roomId,
+                            'name': roomName,
+                            'group_key': effectiveGroupKey,
+                            'home_server': serverUrl,
+                            'invited_by': effectiveSender,
+                          };
+
+                          final jsonPayload = jsonEncode(invitePayload);
+                          final encryptedInvite = directKey.isNotEmpty
+                              ? EncryptionHelper.encryptText(jsonPayload, directKey)
+                              : jsonPayload;
+
+                          final targetPb = (contact.serverUrl.isNotEmpty && contact.serverUrl != serverUrl)
+                              ? PocketBase(contact.serverUrl)
+                              : pb;
+
+                          try {
+                            await targetPb.collection('messages').create(body: {
+                              'room': directRoomId,
+                              'type': 'group_invite',
+                              'text': encryptedInvite,
+                              'sender': effectiveSender,
+                            });
+                          } catch (e) {
+                            debugPrint("Fehler beim Senden der Gruppeneinladung an ${contact.name}: $e");
+                          }
+
+                          // Post notice to the group
+                          try {
+                            final noticeText = '${contact.name} wurde zur Gruppe hinzugefügt.';
+                            final encryptedNotice = effectiveGroupKey.isNotEmpty
+                                ? EncryptionHelper.encryptText(noticeText, effectiveGroupKey)
+                                : noticeText;
+
+                            await pb.collection('messages').create(body: {
+                              'room': roomId,
+                              'type': 'text',
+                              'text': encryptedNotice,
+                              'sender': 'System',
+                            });
+                          } catch (e) {
+                            debugPrint("Fehler beim Posten der Gruppennotiz: $e");
+                          }
+                        }
+
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext);
+                        }
+
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('${selectedContacts.length} Kontakt(e) zur Gruppe hinzugefügt!')),
+                          );
+                        }
+                      } catch (e) {
+                        debugPrint("Fehler beim Hinzufügen der Kontakte zur Gruppe: $e");
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Fehler: $e')),
+                          );
+                        }
+                      }
+                    },
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+/// Zeigt das Einstellungs-Modal für einen Chat an
+void showChatSettingsModal({
+  required BuildContext context,
+  required String roomId,
+  required String roomName,
+  required String serverUrl,
+  required bool isGroup,
+  required bool isSelfRoom,
+  required bool isHomeAssistantRoom,
+  required RecordModel? roomRecord,
+  required Contact? localContact,
+  required PocketBase pb,
+  required VoidCallback onReloadContact,
+  required VoidCallback onReloadMessages,
+  required VoidCallback onChatCleared,
+  required VoidCallback onExitChat,
+}) {
+  final isContactChat = roomRecord == null && !isGroup;
+
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: const Color(0xFF1E1E2E),
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+    builder: (modalContext) => Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(modalContext).size.height * 0.9,
+      ),
+      padding: const EdgeInsets.all(24.0),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isHomeAssistantRoom) ...[
+              const Icon(Icons.home_outlined, color: Color(0xFF03A9F4), size: 48),
+              const SizedBox(height: 8),
+              Text(localContact?.name ?? 'Home Assistant', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text('Server: $serverUrl', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+              const SizedBox(height: 20),
+              ListTile(
+                leading: const Icon(Icons.edit, color: Colors.amberAccent),
+                title: const Text('Kontakt umbenennen'),
+                subtitle: Text(localContact?.name ?? roomName, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                onTap: () {
+                  Navigator.pop(modalContext);
+                  showRenameContactDialog(
+                    context: context,
+                    roomId: roomId,
+                    currentName: localContact?.name ?? roomName,
+                    onRenamed: (newName) async {
+                      final targetId = localContact?.id ?? roomId;
+                      await renameContact(targetId, newName);
+                      onReloadContact();
+                    },
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.settings_input_component, color: Color(0xFF03A9F4)),
+                title: const Text('Verbindung & Token anpassen'),
+                onTap: () async {
+                  Navigator.pop(modalContext);
+                  final prefs = await SharedPreferences.getInstance();
+                  final curUrl = localContact?.botUrl ?? prefs.getString('ha_url') ?? serverUrl;
+                  final curToken = localContact?.botToken ?? prefs.getString('ha_token') ?? '';
+                  final curKey = localContact?.botKey ?? prefs.getString('room_key_$roomId') ?? prefs.getString('room_key_homeassistant_bot') ?? '';
+                  final curName = localContact?.name ?? roomName;
+                  final curId = localContact?.id ?? roomId;
+                  if (context.mounted) {
+                    showBotSetupModal(
+                      context,
+                      BotScanResult(id: curId, name: curName, url: curUrl, token: curToken, encryptionKey: curKey),
+                      onComplete: (newUrl) {
+                        onReloadContact();
+                        onReloadMessages();
+                      },
+                    );
+                  }
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.cleaning_services, color: Colors.orangeAccent),
+                title: const Text('Chatverlauf leeren'),
+                onTap: () async {
+                  Navigator.pop(modalContext);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.remove('ha_chat_messages_homeassistant_bot');
+                  onChatCleared();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Chatverlauf geleert.')),
+                    );
+                  }
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
+                title: const Text('Chat entfernen', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  Navigator.pop(modalContext);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setBool('ha_bot_deleted', true);
+                  await prefs.remove('ha_url');
+                  await prefs.remove('ha_token');
+                  await prefs.remove('ha_webhook_id');
+                  await prefs.remove('ha_chat_enabled');
+                  await prefs.remove('ha_contact_id');
+                  await prefs.remove('ha_chat_messages_homeassistant_bot');
+                  await ChatDatabaseHelper.instance.deleteMessagesForRoom('homeassistant_bot');
+                  await ChatDatabaseHelper.instance.deleteMessagesForRoom(roomId);
+                  await removeContact('homeassistant_bot');
+                  if (localContact != null) {
+                    await removeContact(localContact.id);
+                  }
+                  final activeIds = prefs.getStringList('active_chats') ?? [];
+                  activeIds.remove('homeassistant_bot');
+                  activeIds.remove(roomId);
+                  if (localContact != null) activeIds.remove(localContact.id);
+                  await prefs.setStringList('active_chats', activeIds);
+                  broadcastSyncData(includeHistory: false);
+                  onExitChat();
+                },
+              ),
+            ] else ...[
+              if (!isGroup && !isSelfRoom) ...[
+                ListTile(
+                  leading: const Icon(Icons.edit, color: Colors.amberAccent),
+                  title: const Text('Kontakt umbenennen'),
+                  subtitle: Text(localContact?.name ?? roomName, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                  onTap: () {
+                    Navigator.pop(modalContext);
+                    showRenameContactDialog(
+                      context: context,
+                      roomId: roomId,
+                      currentName: localContact?.name ?? roomName,
+                      onRenamed: (newName) async {
+                        final targetId = localContact?.id ?? roomId;
+                        await renameContact(targetId, newName);
+                        onReloadContact();
+                      },
+                    );
+                  },
+                ),
+              ],
+              if (isGroup) ...[
+                FutureBuilder<Contact?>(
+                  future: getContactById(roomId),
+                  builder: (ctx, snapshot) {
+                    final groupContact = snapshot.data;
+                    final avatarProvider = groupContact != null ? getAvatarProvider(groupContact) : null;
+                    return Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 36,
+                          backgroundColor: Colors.blueAccent.withValues(alpha: 0.2),
+                          backgroundImage: avatarProvider,
+                          child: avatarProvider == null
+                              ? const Icon(Icons.group, size: 36, color: Colors.blueAccent)
+                              : null,
+                        ),
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          icon: const Icon(Icons.photo_camera, size: 16),
+                          label: const Text('Gruppenbild ändern', style: TextStyle(fontSize: 13)),
+                          onPressed: () async {
+                            final base64 = await ContactRepository.pickAvatarAsBase64();
+                            if (base64 != null) {
+                              await updateGroupAvatar(roomId, base64, pb, serverUrl);
+                              onReloadContact();
+                              if (modalContext.mounted) {
+                                Navigator.pop(modalContext);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Gruppenbild geändert & synchronisiert!')),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                    );
+                  },
+                ),
+              ],
+              Text(roomName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              if (!isContactChat)
+                FutureBuilder<String?>(
+                  future: EncryptionHelper.getRoomKey(roomId),
+                  builder: (ctx, snapshot) {
+                    final key = snapshot.data;
+                    final shareText = isGroup
+                        ? jsonEncode({
+                            'action': 'adlos_group',
+                            'id': roomId,
+                            'name': roomName,
+                            'group_key': key ?? '',
+                            'home_server': serverUrl,
+                          })
+                        : (key != null ? 'adlos://join?room=$roomId&key=$key' : roomId);
+
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SelectableText(
+                              'ID: $roomId',
+                              style: const TextStyle(fontSize: 12, color: Colors.grey),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton(
+                              icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
+                              onPressed: () {
+                                Clipboard.setData(ClipboardData(text: shareText));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(key != null ? 'Einladungslink in Zwischenablage kopiert' : 'Raum-ID in Zwischenablage kopiert')),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        const Text('Einladungscode scannen:'),
+                        const SizedBox(height: 16),
+                        Container(
+                          color: Colors.white,
+                          padding: const EdgeInsets.all(12),
+                          child: QrImageView(data: shareText, version: QrVersions.auto, size: 180.0),
+                        ),
+                        if (isGroup) ...[
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.blueAccent,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              icon: const Icon(Icons.group_add, size: 20),
+                              label: const Text('Kontakte zur Gruppe hinzufügen', style: TextStyle(fontWeight: FontWeight.bold)),
+                              onPressed: () {
+                                Navigator.pop(modalContext);
+                                showAddContactsToGroupDialog(
+                                  context: context,
+                                  roomId: roomId,
+                                  roomName: roomName,
+                                  groupKey: key ?? '',
+                                  serverUrl: serverUrl,
+                                  pb: pb,
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                )
+              else
+                SelectableText(
+                  'Direktchat ID: $roomId',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              const SizedBox(height: 24),
+              if (roomRecord != null)
+                ListTile(
+                  leading: const Icon(Icons.image),
+                  title: const Text('Raum-Icon ändern'),
+                  onTap: () async {
+                    final picker = ImagePicker();
+                    final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
+                    if (file != null) {
+                      try {
+                        final multipartFile = await http.MultipartFile.fromPath('icon', file.path);
+                        await pb.collection('rooms').update(roomId, files: [multipartFile]);
+                        if (modalContext.mounted) Navigator.pop(modalContext);
+                      } catch (e) {
+                        debugPrint('Fehler beim Hochladen des Icons: $e');
+                      }
+                    }
+                  },
+                ),
+
+              ListTile(
+                leading: const Icon(Icons.lock_outline, color: Colors.blue),
+                title: const Text('PIN-Schutz einrichten'),
+                onTap: () {
+                  Navigator.pop(modalContext);
+                  showPinConfigDialog(context: context, roomId: roomId);
+                },
+              ),
+              if (!isContactChat && !isGroup) ...[
+                ListTile(
+                  leading: const Icon(Icons.exit_to_app, color: Colors.orange),
+                  title: const Text('Raum verlassen (Nur für mich entfernen)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
+                  onTap: () async {
+                    final prefs = await SharedPreferences.getInstance();
+                    List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
+                    mySavedRoomIds.remove(roomId);
+                    await prefs.setStringList('my_rooms', mySavedRoomIds);
+                    if (modalContext.mounted) Navigator.pop(modalContext);
+                    onExitChat();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_forever, color: Colors.red),
+                  title: const Text('Raum für alle löschen (Aus Datenbank entfernen)', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                  onTap: () async {
+                    final confirm = await showDialog<bool>(
+                      context: modalContext,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Raum für alle löschen?'),
+                        content: const Text('Dies löscht den Raum unwiderruflich für alle Teilnehmer aus der Datenbank.'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Abbrechen')),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true), 
+                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                            child: const Text('Löschen'),
+                          ),
+                        ],
+                      ),
+                    );
+
+                    if (confirm == true) {
+                      try {
+                        await pb.collection('rooms').delete(roomId);
+                        final prefs = await SharedPreferences.getInstance();
+                        List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
+                        mySavedRoomIds.remove(roomId);
+                        await prefs.setStringList('my_rooms', mySavedRoomIds);
+                        if (modalContext.mounted) Navigator.pop(modalContext);
+                        onExitChat();
+                      } catch (e) {
+                        debugPrint("Fehler beim Löschen des Raums für alle: $e");
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Fehler beim Löschen: $e')),
+                          );
+                        }
+                      }
+                    }
+                  },
+                ),
+              ] else ...[
+                ListTile(
+                  leading: const Icon(Icons.delete_forever, color: Colors.red),
+                  title: Text(isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                  onTap: () async {
+                    final confirm = await showDialog<bool>(
+                      context: modalContext,
+                      builder: (dialogContext) => AlertDialog(
+                        title: Text(isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen'),
+                        content: Text(isGroup 
+                            ? 'Möchtest du die Gruppe "$roomName" wirklich verlassen und löschen?' 
+                            : 'Möchtest du $roomName wirklich aus deinen Kontakten und aktiven Chats entfernen?'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Abbrechen')),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialogContext, true),
+                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                            child: Text(isGroup ? 'Verlassen' : 'Entfernen'),
+                          ),
+                        ],
+                      ),
+                    );
+
+                    if (confirm == true) {
+                      final prefs = await SharedPreferences.getInstance();
+                      final contacts = await getContacts();
+                      final index = contacts.indexWhere((c) => (isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId));
+                      final matchedContact = index >= 0 ? contacts[index] : null;
+
+                      if (isGroup && matchedContact != null && matchedContact.creatorId == myContactId) {
+                        try {
+                          final msgs = await pb.collection('messages').getList(filter: 'room = "$roomId"');
+                          for (final m in msgs.items) {
+                            try { await pb.collection('messages').delete(m.id); } catch (_) {}
+                          }
+                          await pb.collection('messages').create(body: {
+                            'room': roomId,
+                            'type': 'group_dissolved',
+                            'sender': myUsername,
+                            'text': 'Gruppe wurde vom Ersteller aufgelöst.',
+                          });
+                        } catch (e) {
+                          debugPrint("Error dissolving group: $e");
+                        }
+                      } else if (!isGroup && roomId != 'homeassistant_bot') {
+                        try {
+                          final msgs = await pb.collection('messages').getList(filter: 'room = "$roomId"');
+                          for (final m in msgs.items) {
+                            try { await pb.collection('messages').delete(m.id); } catch (_) {}
+                          }
+                          await pb.collection('messages').create(body: {
+                            'room': roomId,
+                            'type': 'contact_removed',
+                            'sender': myUsername,
+                            'text': 'Kontakt wurde entfernt.',
+                          });
+                        } catch (e) {
+                          debugPrint("Error clearing contact: $e");
+                        }
+                      }
+
+                      contacts.removeWhere((c) => (isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId));
+                      await saveContacts(contacts);
+
+                      final activeChats = prefs.getStringList('active_chats') ?? [];
+                      activeChats.removeWhere((id) => (isGroup ? id == roomId : EncryptionHelper.deriveRoomId(myContactId, id) == roomId));
+                      await prefs.setStringList('active_chats', activeChats);
+                      syncCloudVault();
+
+                      if (modalContext.mounted) Navigator.pop(modalContext);
+                      onExitChat();
+                    }
+                  },
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+

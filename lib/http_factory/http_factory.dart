@@ -1,4 +1,1 @@
-import 'http_factory_stub.dart'
-    if (dart.library.io) 'http_factory_io.dart';
-
-dynamic getHttpClientFactory() => createHttpClientFactory();
+export '../core/network/http_factory/http_factory.dart';

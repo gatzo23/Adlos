@@ -66,5 +66,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Adlos benötigt deinen Standort, um deine Position mit Kontakten im Chat zu teilen.</string>
 </dict>
 </plist>

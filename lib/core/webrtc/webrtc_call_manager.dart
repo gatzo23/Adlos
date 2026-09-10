@@ -1,0 +1,699 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show gzip;
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
+import '../crypto/encryption_helper.dart';
+import '../../data/datasources/local/database_helper.dart';
+import '../network/pocketbase_manager.dart';
+import '../session/user_session.dart';
+import '../events/app_events.dart';
+
+String compressSdp(String sdp) {
+  try {
+    final bytes = utf8.encode(sdp);
+    final zipped = gzip.encode(bytes);
+    return base64Url.encode(zipped);
+  } catch (e) {
+    debugPrint("compressSdp error: $e");
+    return sdp;
+  }
+}
+
+String decompressSdp(String compressed) {
+  try {
+    final bytes = base64Url.decode(compressed);
+    final unzipped = gzip.decode(bytes);
+    return utf8.decode(unzipped);
+  } catch (e) {
+    return compressed;
+  }
+}
+
+enum CallState {
+  idle,
+  calling,
+  incoming,
+  connecting,
+  connected,
+  ended,
+  rejected,
+  busy,
+}
+
+class WebRTCCallManager {
+  static final WebRTCCallManager _instance = WebRTCCallManager._internal();
+  factory WebRTCCallManager() => _instance;
+  WebRTCCallManager._internal();
+
+  RTCPeerConnection? _peerConnection;
+  MediaStream? _localStream;
+  MediaStream? get localStream => _localStream;
+
+  MediaStream? _remoteStream;
+  MediaStream? get remoteStream => _remoteStream;
+
+  CallState _callState = CallState.idle;
+  CallState get callState => _callState;
+
+  String? _currentCallId;
+  String? get currentCallId => _currentCallId;
+
+  String? _currentRoomId;
+  String? get currentRoomId => _currentRoomId;
+
+  String? _currentTargetServerUrl;
+  String? get currentTargetServerUrl => _currentTargetServerUrl;
+
+  String? _currentPeerName;
+  String? get currentPeerName => _currentPeerName;
+
+  bool _isVideoCall = true;
+  bool get isVideoCall => _isVideoCall;
+
+  bool _isAudioMuted = false;
+  bool get isAudioMuted => _isAudioMuted;
+
+  bool _isVideoMuted = false;
+  bool get isVideoMuted => _isVideoMuted;
+
+  bool _isSpeakerOn = true;
+  bool get isSpeakerOn => _isSpeakerOn;
+
+  bool _isFrontCamera = true;
+  bool get isFrontCamera => _isFrontCamera;
+
+  bool _hasSetRemoteDescription = false;
+  final List<RTCIceCandidate> _pendingIceCandidates = [];
+  bool _canSendIceCandidates = false;
+  final List<Map<String, dynamic>> _queuedIceCandidatesToSend = [];
+
+  Timer? _callDurationTimer;
+  int _callDurationSeconds = 0;
+  int get callDurationSeconds => _callDurationSeconds;
+
+  final StreamController<CallState> _stateController = StreamController<CallState>.broadcast();
+  Stream<CallState> get onCallStateChanged => _stateController.stream;
+
+  final StreamController<int> _durationController = StreamController<int>.broadcast();
+  Stream<int> get onCallDurationChanged => _durationController.stream;
+
+  final StreamController<MediaStream?> _localStreamController = StreamController<MediaStream?>.broadcast();
+  Stream<MediaStream?> get onLocalStream => _localStreamController.stream;
+
+  final StreamController<MediaStream?> _remoteStreamController = StreamController<MediaStream?>.broadcast();
+  Stream<MediaStream?> get onRemoteStream => _remoteStreamController.stream;
+
+  final Map<String, dynamic> _iceServers = {
+    'iceServers': [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      {'urls': 'stun:stun2.l.google.com:19302'},
+      {'urls': 'stun:stun3.l.google.com:19302'},
+      {'urls': 'stun:stun4.l.google.com:19302'},
+    ],
+    'sdpSemantics': 'unified-plan',
+  };
+
+  void _setCallState(CallState newState) {
+    debugPrint("WebRTC [STATE]: $_callState -> $newState");
+    _callState = newState;
+    _stateController.add(newState);
+    if (newState == CallState.connected) {
+      _startDurationTimer();
+    } else if (newState == CallState.ended || newState == CallState.rejected || newState == CallState.idle) {
+      _stopDurationTimer();
+    }
+  }
+
+  void _startDurationTimer() {
+    _stopDurationTimer();
+    _callDurationSeconds = 0;
+    _durationController.add(0);
+    _callDurationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _callDurationSeconds++;
+      _durationController.add(_callDurationSeconds);
+    });
+  }
+
+  void _stopDurationTimer() {
+    _callDurationTimer?.cancel();
+    _callDurationTimer = null;
+    _callDurationSeconds = 0;
+  }
+
+  Future<bool> _requestPermissions({required bool isVideo}) async {
+    try {
+      final mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        debugPrint("WebRTC: Microphone permission denied");
+        return false;
+      }
+      if (isVideo) {
+        final cam = await Permission.camera.request();
+        if (!cam.isGranted) {
+          debugPrint("WebRTC: Camera permission denied");
+          return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      debugPrint("WebRTC: Error requesting permissions: $e");
+      return true;
+    }
+  }
+
+  /// Initiates an outgoing call
+  Future<bool> startCall({
+    required String roomId,
+    required String targetServerUrl,
+    required String peerName,
+    required bool isVideo,
+  }) async {
+    await cleanup(resetStateToIdle: false);
+
+    final permGranted = await _requestPermissions(isVideo: isVideo);
+    if (!permGranted) {
+      _setCallState(CallState.ended);
+      return false;
+    }
+
+    _currentCallId = 'call_${DateTime.now().millisecondsSinceEpoch}';
+    _currentRoomId = roomId;
+    _currentTargetServerUrl = targetServerUrl.isNotEmpty ? targetServerUrl : serverUrl;
+    _currentPeerName = peerName;
+    _isVideoCall = isVideo;
+    _isAudioMuted = false;
+    _isVideoMuted = false;
+    _isSpeakerOn = isVideo;
+    _hasSetRemoteDescription = false;
+    _canSendIceCandidates = false;
+    _pendingIceCandidates.clear();
+    _queuedIceCandidatesToSend.clear();
+
+    _setCallState(CallState.calling);
+
+    try {
+      await _getUserMedia(isVideo: isVideo);
+      await _createPeerConnection();
+
+      final RTCSessionDescription offer = await _peerConnection!.createOffer({
+        'offerToReceiveAudio': 1,
+        'offerToReceiveVideo': isVideo ? 1 : 0,
+      });
+      await _peerConnection!.setLocalDescription(offer);
+
+      final compressedSdp = compressSdp(offer.sdp ?? '');
+      debugPrint("WebRTC: Sending call_offer (raw: ${offer.sdp?.length} chars, compressed: ${compressedSdp.length} chars) to room $roomId...");
+
+      await sendSignalingMessage(
+        roomId: _currentRoomId!,
+        targetServerUrl: _currentTargetServerUrl!,
+        type: 'call_offer',
+        payload: {
+          'callId': _currentCallId,
+          'callerName': myUsername,
+          'isVideo': isVideo,
+          'sdp': compressedSdp,
+          'sdp_z': true,
+          'type': offer.type,
+        },
+      );
+
+      // Now enable sending of ICE candidates
+      _canSendIceCandidates = true;
+      _flushQueuedIceCandidates();
+
+      return true;
+    } catch (e) {
+      debugPrint("WebRTC startCall error: $e");
+      await endCall();
+      return false;
+    }
+  }
+
+  /// Handles incoming call offer
+  Future<void> handleIncomingOffer({
+    required String roomId,
+    required String targetServerUrl,
+    required String callId,
+    required String callerName,
+    required bool isVideo,
+    required String sdp,
+    required String sdpType,
+  }) async {
+    debugPrint("WebRTC: handleIncomingOffer from $callerName, callId: $callId, isVideo: $isVideo");
+    if (_callState != CallState.idle && _callState != CallState.ended && _callState != CallState.rejected) {
+      debugPrint("WebRTC: Busy, rejecting incoming offer");
+      await sendSignalingMessage(
+        roomId: roomId,
+        targetServerUrl: targetServerUrl,
+        type: 'call_reject',
+        payload: {
+          'callId': callId,
+          'reason': 'busy',
+        },
+      );
+      return;
+    }
+
+    _currentCallId = callId;
+    _currentRoomId = roomId;
+    _currentTargetServerUrl = targetServerUrl;
+    _currentPeerName = callerName;
+    _isVideoCall = isVideo;
+    _isAudioMuted = false;
+    _isVideoMuted = false;
+    _isSpeakerOn = isVideo;
+    _hasSetRemoteDescription = false;
+    _canSendIceCandidates = false;
+    _pendingIceCandidates.clear();
+    _queuedIceCandidatesToSend.clear();
+
+    _setCallState(CallState.incoming);
+  }
+
+  /// Receiver accepts the call
+  Future<void> acceptCall({
+    required String sdpOffer,
+  }) async {
+    if (_currentRoomId == null || _currentCallId == null) return;
+    debugPrint("WebRTC: Accepting call $_currentCallId");
+    _setCallState(CallState.connecting);
+
+    final permGranted = await _requestPermissions(isVideo: _isVideoCall);
+    if (!permGranted) {
+      await rejectCall();
+      return;
+    }
+
+    try {
+      await _getUserMedia(isVideo: _isVideoCall);
+      await _createPeerConnection();
+
+      final remoteDesc = RTCSessionDescription(sdpOffer, 'offer');
+      await _peerConnection!.setRemoteDescription(remoteDesc);
+      _hasSetRemoteDescription = true;
+      _drainPendingIceCandidates();
+
+      final RTCSessionDescription answer = await _peerConnection!.createAnswer({
+        'offerToReceiveAudio': 1,
+        'offerToReceiveVideo': _isVideoCall ? 1 : 0,
+      });
+      await _peerConnection!.setLocalDescription(answer);
+
+      final compressedSdp = compressSdp(answer.sdp ?? '');
+      debugPrint("WebRTC: Sending call_answer (raw: ${answer.sdp?.length} chars, compressed: ${compressedSdp.length} chars) to room $_currentRoomId");
+
+      await sendSignalingMessage(
+        roomId: _currentRoomId!,
+        targetServerUrl: _currentTargetServerUrl!,
+        type: 'call_answer',
+        payload: {
+          'callId': _currentCallId,
+          'sdp': compressedSdp,
+          'sdp_z': true,
+          'type': answer.type,
+        },
+      );
+
+      _canSendIceCandidates = true;
+      _flushQueuedIceCandidates();
+    } catch (e) {
+      debugPrint("WebRTC acceptCall error: $e");
+      await endCall();
+    }
+  }
+
+  Future<void> _recordCallHistory({
+    required bool isMissed,
+    required bool isIncoming,
+  }) async {
+    if (_currentRoomId == null || _currentRoomId!.isEmpty) return;
+    try {
+      final nowStr = DateTime.now().toUtc().toIso8601String();
+      String text;
+      final peer = _currentPeerName ?? 'Kontakt';
+      if (isMissed) {
+        if (isIncoming) {
+          text = _isVideoCall ? '📹 Anruf in Abwesenheit (Video) von $peer' : '📞 Anruf in Abwesenheit von $peer';
+        } else {
+          text = _isVideoCall ? '📹 Ausgehender Videoanruf (nicht erreicht)' : '📞 Ausgehender Anruf (nicht erreicht)';
+        }
+      } else {
+        final m = (_callDurationSeconds ~/ 60).toString().padLeft(2, '0');
+        final s = (_callDurationSeconds % 60).toString().padLeft(2, '0');
+        final durationText = '$m:$s';
+        text = _isVideoCall ? '📹 Videoanruf ($durationText)' : '📞 Sprachanruf ($durationText)';
+      }
+
+      final localMsg = LocalChatMessage(
+        id: 'call_${DateTime.now().millisecondsSinceEpoch}',
+        roomId: _currentRoomId!,
+        sender: isIncoming ? peer : myUsername,
+        type: isMissed ? 'missed_call' : 'call_event',
+        text: text,
+        created: nowStr,
+        updated: nowStr,
+        isMe: isIncoming ? 0 : 1,
+        isRead: isIncoming && isMissed ? 0 : 1,
+        extraJson: jsonEncode({
+          'isVideo': _isVideoCall,
+          'duration': _callDurationSeconds,
+          'callerName': peer,
+        }),
+      );
+
+      await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+      globalMessageStream.add(localMsg.toRecordModel());
+    } catch (e) {
+      debugPrint("Error recording call history: $e");
+    }
+  }
+
+  /// Receiver rejects the call
+  Future<void> rejectCall() async {
+    debugPrint("WebRTC: rejectCall triggered for $_currentCallId in room $_currentRoomId");
+    if (_currentRoomId != null && _currentCallId != null) {
+      await _recordCallHistory(isMissed: true, isIncoming: true);
+      await sendSignalingMessage(
+        roomId: _currentRoomId!,
+        targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+        type: 'call_reject',
+        payload: {
+          'callId': _currentCallId,
+        },
+      );
+    }
+    _setCallState(CallState.rejected);
+    await cleanup(resetStateToIdle: false);
+  }
+
+  /// End / Hang up call
+  Future<void> endCall() async {
+    debugPrint("WebRTC: endCall triggered for $_currentCallId in room $_currentRoomId");
+    if (_currentRoomId != null && _currentCallId != null) {
+      if (_callState == CallState.connected) {
+        await _recordCallHistory(isMissed: false, isIncoming: false);
+      } else if (_callState == CallState.calling) {
+        await _recordCallHistory(isMissed: true, isIncoming: false);
+      }
+      try {
+        await sendSignalingMessage(
+          roomId: _currentRoomId!,
+          targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+          type: 'call_hangup',
+          payload: {
+            'callId': _currentCallId,
+          },
+        );
+      } catch (_) {}
+    }
+    _setCallState(CallState.ended);
+    await cleanup(resetStateToIdle: false);
+  }
+
+  /// Process incoming answer
+  Future<void> handleAnswer({
+    required String callId,
+    required String sdp,
+    required String sdpType,
+  }) async {
+    debugPrint("WebRTC: handleAnswer for callId: $callId");
+    if (_peerConnection == null || _currentCallId != callId) return;
+    try {
+      final answerDesc = RTCSessionDescription(sdp, sdpType);
+      await _peerConnection!.setRemoteDescription(answerDesc);
+      _hasSetRemoteDescription = true;
+      _drainPendingIceCandidates();
+      _setCallState(CallState.connected);
+    } catch (e) {
+      debugPrint("WebRTC handleAnswer error: $e");
+    }
+  }
+
+  /// Process incoming ICE candidate
+  Future<void> handleIceCandidate({
+    required String callId,
+    required String candidate,
+    required String sdpMid,
+    required int sdpMLineIndex,
+  }) async {
+    if (_currentCallId != callId) return;
+    final rtcCandidate = RTCIceCandidate(candidate, sdpMid, sdpMLineIndex);
+
+    if (_peerConnection != null && _hasSetRemoteDescription) {
+      try {
+        await _peerConnection!.addCandidate(rtcCandidate);
+      } catch (e) {
+        debugPrint("WebRTC handleIceCandidate error: $e");
+      }
+    } else {
+      _pendingIceCandidates.add(rtcCandidate);
+    }
+  }
+
+  void _drainPendingIceCandidates() {
+    if (_peerConnection == null || !_hasSetRemoteDescription) return;
+    for (final candidate in _pendingIceCandidates) {
+      _peerConnection!.addCandidate(candidate).catchError((err) {
+        debugPrint("Error draining candidate: $err");
+      });
+    }
+    _pendingIceCandidates.clear();
+  }
+
+  void _flushQueuedIceCandidates() {
+    if (!_canSendIceCandidates || _currentRoomId == null || _currentCallId == null) return;
+    for (final candidatePayload in _queuedIceCandidatesToSend) {
+      sendSignalingMessage(
+        roomId: _currentRoomId!,
+        targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+        type: 'call_candidate',
+        payload: candidatePayload,
+      );
+    }
+    _queuedIceCandidatesToSend.clear();
+  }
+
+  /// Process remote hangup
+  Future<void> handleRemoteHangup({required String callId}) async {
+    debugPrint("WebRTC: handleRemoteHangup for $callId");
+    if (_currentCallId == callId || _currentCallId == null) {
+      if (_callState == CallState.connected) {
+        await _recordCallHistory(isMissed: false, isIncoming: true);
+      } else if (_callState == CallState.incoming) {
+        await _recordCallHistory(isMissed: true, isIncoming: true);
+      }
+      _setCallState(CallState.ended);
+      await cleanup(resetStateToIdle: false);
+    }
+  }
+
+  /// Process remote rejection
+  Future<void> handleRemoteReject({required String callId}) async {
+    debugPrint("WebRTC: handleRemoteReject for $callId");
+    if (_currentCallId == callId || _currentCallId == null) {
+      await _recordCallHistory(isMissed: true, isIncoming: false);
+      _setCallState(CallState.rejected);
+      await cleanup(resetStateToIdle: false);
+    }
+  }
+
+  Future<void> _createPeerConnection() async {
+    _peerConnection = await createPeerConnection(_iceServers);
+
+    _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
+      if (_currentRoomId != null && _currentCallId != null && candidate.candidate != null) {
+        final payload = {
+          'callId': _currentCallId,
+          'candidate': candidate.candidate,
+          'sdpMid': candidate.sdpMid,
+          'sdpMLineIndex': candidate.sdpMLineIndex,
+        };
+        if (_canSendIceCandidates) {
+          sendSignalingMessage(
+            roomId: _currentRoomId!,
+            targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+            type: 'call_candidate',
+            payload: payload,
+          );
+        } else {
+          _queuedIceCandidatesToSend.add(payload);
+        }
+      }
+    };
+
+    _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
+      debugPrint("WebRTC PeerConnectionState: $state");
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _setCallState(CallState.connected);
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
+                 state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+                 state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+        if (_callState == CallState.connected || _callState == CallState.connecting) {
+          _setCallState(CallState.ended);
+          cleanup(resetStateToIdle: false);
+        }
+      }
+    };
+
+    _peerConnection!.onTrack = (RTCTrackEvent event) {
+      debugPrint("WebRTC onTrack: ${event.streams.length} streams");
+      if (event.streams.isNotEmpty) {
+        _remoteStream = event.streams[0];
+        _remoteStreamController.add(_remoteStream);
+      }
+    };
+
+    if (_localStream != null) {
+      for (final track in _localStream!.getTracks()) {
+        await _peerConnection?.addTrack(track, _localStream!);
+      }
+    }
+  }
+
+  Future<void> _getUserMedia({required bool isVideo}) async {
+    final Map<String, dynamic> mediaConstraints = {
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+        'googEchoCancellation': true,
+        'googAutoGainControl': true,
+        'googNoiseSuppression': true,
+        'googHighpassFilter': true,
+        'googTypingNoiseDetection': true,
+      },
+      'video': isVideo,
+    };
+
+    _localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+    _localStreamController.add(_localStream);
+
+    if (_peerConnection != null) {
+      for (final track in _localStream!.getTracks()) {
+        await _peerConnection?.addTrack(track, _localStream!);
+      }
+    }
+
+    _isFrontCamera = true;
+    _isAudioMuted = false;
+    _isVideoMuted = false;
+  }
+
+  /// Toggle audio mute
+  void toggleMuteAudio() {
+    if (_localStream != null) {
+      final audioTracks = _localStream!.getAudioTracks();
+      if (audioTracks.isNotEmpty) {
+        final bool enabled = audioTracks[0].enabled;
+        audioTracks[0].enabled = !enabled;
+        _isAudioMuted = !audioTracks[0].enabled;
+      }
+    }
+  }
+
+  /// Toggle video mute
+  void toggleMuteVideo() {
+    if (_localStream != null && _isVideoCall) {
+      final videoTracks = _localStream!.getVideoTracks();
+      if (videoTracks.isNotEmpty) {
+        final bool enabled = videoTracks[0].enabled;
+        videoTracks[0].enabled = !enabled;
+        _isVideoMuted = !videoTracks[0].enabled;
+      }
+    }
+  }
+
+  /// Switch front / rear camera
+  Future<void> switchCamera() async {
+    if (_localStream != null && _isVideoCall) {
+      final videoTracks = _localStream!.getVideoTracks();
+      if (videoTracks.isNotEmpty) {
+        await Helper.switchCamera(videoTracks[0]);
+        _isFrontCamera = !_isFrontCamera;
+      }
+    }
+  }
+
+  /// Toggle speakerphone
+  Future<void> toggleSpeakerphone() async {
+    _isSpeakerOn = !_isSpeakerOn;
+    if (_localStream != null) {
+      await Helper.setSpeakerphoneOn(_isSpeakerOn);
+    }
+  }
+
+  /// Encrypted Ephemeral Signaling Dispatch
+  Future<void> sendSignalingMessage({
+    required String roomId,
+    required String targetServerUrl,
+    required String type,
+    required Map<String, dynamic> payload,
+  }) async {
+    try {
+      final roomKey = await EncryptionHelper.getRoomKey(roomId);
+      final keyToUse = roomKey.isNotEmpty ? roomKey : EncryptionHelper.deriveDeterministicRoomKey(roomId);
+      final jsonPayload = jsonEncode(payload);
+      final encryptedText = EncryptionHelper.encryptText(jsonPayload, keyToUse);
+      final targetUrl = targetServerUrl.isNotEmpty ? targetServerUrl : serverUrl;
+      final client = PocketBaseManager.getClient(targetUrl);
+
+      debugPrint("WebRTC: Posting $type (${encryptedText.length} chars) to $targetUrl in room $roomId...");
+      await client.collection('messages').create(body: {
+        'room': roomId,
+        'sender': myUsername,
+        'type': type,
+        'text': encryptedText,
+      });
+      debugPrint("WebRTC: Signaling SUCCESS ($type) in room $roomId");
+    } catch (e, st) {
+      debugPrint("WebRTC sendSignalingMessage ERROR ($type): $e\n$st");
+    }
+  }
+
+  /// Teardown hardware and connections
+  Future<void> cleanup({bool resetStateToIdle = true}) async {
+    _stopDurationTimer();
+    _hasSetRemoteDescription = false;
+    _canSendIceCandidates = false;
+    _pendingIceCandidates.clear();
+    _queuedIceCandidatesToSend.clear();
+
+    try {
+      _localStream?.getTracks().forEach((track) {
+        track.stop();
+      });
+      await _localStream?.dispose();
+      _localStream = null;
+      _localStreamController.add(null);
+    } catch (_) {}
+
+    try {
+      _remoteStream?.getTracks().forEach((track) {
+        track.stop();
+      });
+      await _remoteStream?.dispose();
+      _remoteStream = null;
+      _remoteStreamController.add(null);
+    } catch (_) {}
+
+    try {
+      await _peerConnection?.close();
+      await _peerConnection?.dispose();
+      _peerConnection = null;
+    } catch (_) {}
+
+    _currentCallId = null;
+    _currentRoomId = null;
+    _currentTargetServerUrl = null;
+    _currentPeerName = null;
+
+    if (resetStateToIdle) {
+      _callState = CallState.idle;
+      _stateController.add(CallState.idle);
+    }
+  }
+}

@@ -10,6 +10,16 @@ import android.content.Context
 class ProfileProvider : ContentProvider() {
 
     override fun onCreate(): Boolean {
+        try {
+            val ctx = context ?: return true
+            val prefs = ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val raw = prefs.getString("flutter.scheduled_tasks", null)
+            val prefix = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
+            if (raw != null && raw.startsWith(prefix)) {
+                val cleaned = raw.removePrefix(prefix)
+                prefs.edit().putString("flutter.scheduled_tasks", cleaned).apply()
+            }
+        } catch (_: Exception) {}
         return true
     }
 
@@ -34,11 +44,59 @@ class ProfileProvider : ContentProvider() {
         }
 
         var serverUrl = prefs.getString("flutter.server_url", "") ?: ""
+        if (serverUrl.isEmpty()) {
+            serverUrl = "https://pocket.nextbee.org"
+        }
         var contactsJson = prefs.getString("flutter.contacts_list", "[]") ?: "[]"
 
-        val columns = arrayOf("username", "my_contact_id", "server_url", "contacts_json")
+        try {
+            val prefix = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
+            val cleanStr = if (contactsJson.startsWith(prefix)) {
+                contactsJson.removePrefix(prefix)
+            } else if (contactsJson.startsWith("[")) {
+                contactsJson
+            } else {
+                "[]"
+            }
+            val arr = org.json.JSONArray(cleanStr)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val cId = obj.optString("id", "")
+                if (cId.isNotEmpty()) {
+                    var key = prefs.getString("flutter.room_key_$cId", "") ?: ""
+                    if (key.isEmpty() && contactId.isNotEmpty()) {
+                        val sorted = listOf(contactId, cId).sorted()
+                        val combined = sorted.joinToString("_")
+                        val md = java.security.MessageDigest.getInstance("SHA-256")
+                        val hash = md.digest(combined.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                        val derived = hash.replace(Regex("[^a-zA-Z0-9]"), "").lowercase().take(15)
+                        key = prefs.getString("flutter.room_key_$derived", "") ?: ""
+                    }
+                    if (key.isNotEmpty()) {
+                        obj.put("room_key", key)
+                        obj.put("roomKey", key)
+                    }
+                }
+            }
+            contactsJson = arr.toString()
+        } catch (_: Exception) {}
+
+        var scheduledTasksJson = prefs.getString("flutter.scheduled_tasks", "[]") ?: "[]"
+        try {
+            val prefix = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
+            val cleanTasks = if (scheduledTasksJson.startsWith(prefix)) {
+                scheduledTasksJson.removePrefix(prefix)
+            } else if (scheduledTasksJson.startsWith("[")) {
+                scheduledTasksJson
+            } else {
+                "[]"
+            }
+            scheduledTasksJson = cleanTasks
+        } catch (_: Exception) {}
+
+        val columns = arrayOf("username", "my_contact_id", "server_url", "contacts_json", "scheduled_tasks_json")
         val cursor = MatrixCursor(columns)
-        cursor.addRow(arrayOf(username, contactId, serverUrl, contactsJson))
+        cursor.addRow(arrayOf(username, contactId, serverUrl, contactsJson, scheduledTasksJson))
         return cursor
     }
 
@@ -112,6 +170,35 @@ class ProfileProvider : ContentProvider() {
                             prefs.edit().putString("flutter.active_chats", prefix + activeList.toString()).apply()
                         }
                     } catch (_: Exception) {}
+
+                    if (extraJson.isNotEmpty()) {
+                        try {
+                            val taskObj = org.json.JSONObject(extraJson)
+                            val existingTasksJson = prefs.getString("flutter.scheduled_tasks", "[]") ?: "[]"
+                            val cleanTasks = if (existingTasksJson.startsWith(prefix)) {
+                                existingTasksJson.removePrefix(prefix)
+                            } else if (existingTasksJson.startsWith("[")) {
+                                existingTasksJson
+                            } else {
+                                "[]"
+                            }
+                            val arr = org.json.JSONArray(cleanTasks)
+                            val taskId = taskObj.optString("id", "")
+                            var taskFound = false
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i)
+                                if (item != null && taskId.isNotEmpty() && item.optString("id") == taskId) {
+                                    arr.put(i, taskObj)
+                                    taskFound = true
+                                    break
+                                }
+                            }
+                            if (!taskFound) {
+                                arr.put(taskObj)
+                            }
+                            prefs.edit().putString("flutter.scheduled_tasks", arr.toString()).apply()
+                        } catch (_: Exception) {}
+                    }
                 }
 
                 return Uri.withAppendedPath(uri, id)

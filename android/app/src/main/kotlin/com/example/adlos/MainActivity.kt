@@ -43,6 +43,27 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                     }
                 }
+                "updateSiblingProfile" -> {
+                    try {
+                        val profileMap = call.arguments as? Map<String, Any?>
+                        if (profileMap != null) {
+                            val uri = Uri.parse("content://com.example.adlos.adlos_calendar.provider/profile")
+                            val values = ContentValues().apply {
+                                profileMap["username"]?.toString()?.let { put("username", it) }
+                                profileMap["my_contact_id"]?.toString()?.let { put("my_contact_id", it) }
+                            }
+                            val count = contentResolver.update(uri, values, null, null)
+                            if (count <= 0) {
+                                contentResolver.insert(uri, values)
+                            }
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
                 "insertTaskToCalendar" -> {
                     try {
                         val taskMap = call.arguments as? Map<String, Any?>
