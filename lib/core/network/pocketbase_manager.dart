@@ -4,7 +4,7 @@ import 'http_factory/http_factory.dart';
 class PocketBaseManager {
   static final PocketBaseManager instance = PocketBaseManager();
 
-  String _baseServerUrl = 'https://pocket.nextbee.org';
+  String _baseServerUrl = 'https://pb.adlos.de';
   final Map<String, PocketBase> _clients = {};
   PocketBase? _defaultClient;
 

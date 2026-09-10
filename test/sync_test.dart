@@ -31,7 +31,7 @@ void main() {
           {
             'id': 'shneb2jrcq6wnaj',
             'name': 'Samsung',
-            'server_url': 'https://pocket.nextbee.org',
+            'server_url': 'https://pb.adlos.de',
             'is_group': false,
             'is_self': false,
           },
@@ -61,12 +61,12 @@ void main() {
 
     test('Sync contact merging merges new contacts without duplicates', () {
       final existingContacts = [
-        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pocket.nextbee.org'},
+        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pb.adlos.de'},
       ];
 
       final incomingContacts = [
-        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pocket.nextbee.org'},
-        {'id': 'shneb2jrcq6wnaj', 'name': 'Samsung', 'server_url': 'https://pocket.nextbee.org'},
+        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pb.adlos.de'},
+        {'id': 'shneb2jrcq6wnaj', 'name': 'Samsung', 'server_url': 'https://pb.adlos.de'},
       ];
 
       final merged = List<Map<String, dynamic>>.from(existingContacts);
@@ -158,8 +158,8 @@ void main() {
 
     test('Deleted contact IDs propagate and filter out deleted contacts on companion devices', () {
       final existingContacts = [
-        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pocket.nextbee.org'},
-        {'id': 'shneb2jrcq6wnaj', 'name': 'Samsung', 'server_url': 'https://pocket.nextbee.org'},
+        {'id': 'ha_b1dcf8d89e4c', 'name': 'Home Assistant', 'server_url': 'https://pb.adlos.de'},
+        {'id': 'shneb2jrcq6wnaj', 'name': 'Samsung', 'server_url': 'https://pb.adlos.de'},
       ];
 
       final incomingDeleted = ['ha_b1dcf8d89e4c'];

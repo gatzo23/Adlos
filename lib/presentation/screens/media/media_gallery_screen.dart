@@ -385,7 +385,7 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
   final prefs = await SharedPreferences.getInstance();
   final myContactId = prefs.getString('contact_id') ?? '';
   final myUsername = prefs.getString('username') ?? '';
-  final myServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+  final myServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
 
   final Set<String> selectedContactIds = {};
 

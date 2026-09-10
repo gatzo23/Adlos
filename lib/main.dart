@@ -180,7 +180,7 @@ void main() async {
   }
 
   final prefs = await SharedPreferences.getInstance();
-  serverUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+  serverUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
   pb = PocketBase(
     serverUrl,
     httpClientFactory: getHttpClientFactory(),

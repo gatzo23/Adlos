@@ -219,7 +219,7 @@ Future<void> handleIncomingPushRecord({
             final groupId = parsed['id']?.toString() ?? '';
             groupName = parsed['name']?.toString() ?? 'Gruppe';
             final groupKey = parsed['group_key']?.toString() ?? '';
-            final homeServer = parsed['home_server']?.toString() ?? (prefs.getString('server_url') ?? 'https://pocket.nextbee.org');
+            final homeServer = parsed['home_server']?.toString() ?? (prefs.getString('server_url') ?? 'https://pb.adlos.de');
             final groupPhoto = parsed['group_photo']?.toString();
 
             if (groupId.isNotEmpty && groupKey.isNotEmpty) {
@@ -371,7 +371,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    final bgServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+    final bgServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
     final client = PocketBaseManager.getClient(bgServerUrl);
 
     RecordModel? record;
@@ -558,7 +558,7 @@ void onStart(ServiceInstance service) async {
   }
 
   final prefs = await SharedPreferences.getInstance();
-  final bgServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+  final bgServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
 
   final Set<String> bgUniqueServers = { bgServerUrl };
   try {
@@ -703,7 +703,7 @@ void onStart(ServiceInstance service) async {
   // Listen for reload event to refresh connections and SharedPreferences
   service.on('reloadListeners').listen((event) async {
     await prefs.reload();
-    final updatedServerUrl = prefs.getString('server_url') ?? 'https://pocket.nextbee.org';
+    final updatedServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
     final Set<String> updatedServers = { updatedServerUrl };
     try {
       final contactsJson = prefs.getString('contacts_list') ?? '[]';

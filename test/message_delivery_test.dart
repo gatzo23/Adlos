@@ -43,7 +43,7 @@ void main() {
         'sender_id': contactA,
         'sender_name': 'Kai',
         'room_key': roomKey,
-        'server_url': 'https://pocket.nextbee.org',
+        'server_url': 'https://pb.adlos.de',
       });
 
       final decoded = jsonDecode(handshakePayload);
@@ -51,7 +51,7 @@ void main() {
       expect(decoded['sender_id'], equals(contactA));
       expect(decoded['sender_name'], equals('Kai'));
       expect(decoded['room_key'], equals(roomKey));
-      expect(decoded['server_url'], equals('https://pocket.nextbee.org'));
+      expect(decoded['server_url'], equals('https://pb.adlos.de'));
     });
   });
 }

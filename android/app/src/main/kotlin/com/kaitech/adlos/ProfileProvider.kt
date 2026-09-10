@@ -45,7 +45,7 @@ class ProfileProvider : ContentProvider() {
 
         var serverUrl = prefs.getString("flutter.server_url", "") ?: ""
         if (serverUrl.isEmpty()) {
-            serverUrl = "https://pocket.nextbee.org"
+            serverUrl = "https://pb.adlos.de"
         }
         var contactsJson = prefs.getString("flutter.contacts_list", "[]") ?: "[]"
 

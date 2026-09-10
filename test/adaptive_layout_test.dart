@@ -91,14 +91,14 @@ void main() {
     const room = SelectedChatRoom(
       roomId: 'room123',
       roomName: 'Family Group',
-      serverUrl: 'https://pocket.nextbee.org',
+      serverUrl: 'https://pb.adlos.de',
       isGroup: true,
       isSelf: false,
     );
 
     expect(room.roomId, 'room123');
     expect(room.roomName, 'Family Group');
-    expect(room.serverUrl, 'https://pocket.nextbee.org');
+    expect(room.serverUrl, 'https://pb.adlos.de');
     expect(room.isGroup, true);
     expect(room.isSelf, false);
   });

@@ -8,7 +8,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'username': 'DesktopUser',
       'my_contact_id': 'desktop_contact_123',
-      'server_url': 'https://pocket.nextbee.org',
+      'server_url': 'https://pb.adlos.de',
     });
 
     final prefs = await SharedPreferences.getInstance();
@@ -27,14 +27,14 @@ void main() {
     expect(myContactId, '');
     expect(prefs.getString('username'), isNull);
     expect(prefs.getString('my_contact_id'), isNull);
-    expect(prefs.getString('server_url'), 'https://pocket.nextbee.org');
+    expect(prefs.getString('server_url'), 'https://pb.adlos.de');
   });
 
   test('Mobile session policy: retains session on restart', () async {
     SharedPreferences.setMockInitialValues({
       'username': 'MobileUser',
       'my_contact_id': 'mobile_contact_123',
-      'server_url': 'https://pocket.nextbee.org',
+      'server_url': 'https://pb.adlos.de',
     });
 
     final prefs = await SharedPreferences.getInstance();

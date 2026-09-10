@@ -76,7 +76,7 @@ void main() {
 
   group('PocketBaseManager Tests', () {
     test('provides defaultClient and caches clients per URL', () {
-      final manager = PocketBaseManager(initialServerUrl: 'https://pocket.nextbee.org');
+      final manager = PocketBaseManager(initialServerUrl: 'https://pb.adlos.de');
       final client1 = manager.defaultClient;
       final client2 = manager.getClientForUrl();
 

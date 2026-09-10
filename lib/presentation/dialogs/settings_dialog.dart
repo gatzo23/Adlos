@@ -238,7 +238,7 @@ void showAppSettingsDialog({
             const SizedBox(height: 8),
             TextField(
               controller: urlController,
-              decoration: const InputDecoration(labelText: 'Server URL (z.B. https://pocket.nextbee.org)', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'Server URL (z.B. https://pb.adlos.de)', border: OutlineInputBorder()),
             ),
             const SizedBox(height: 16),
             const Text('Mein Name (Benutzername)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
