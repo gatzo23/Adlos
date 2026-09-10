@@ -501,9 +501,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (_) {}
 
       if (!isMe) {
-        try {
-          await client.collection('messages').delete(recordId);
-        } catch (_) {}
+        if (msgType == 'group_avatar_update' || incomingRoomId.startsWith('g_')) {
+          try {
+            final createdTime = DateTime.tryParse(record.created)?.toUtc();
+            if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inHours >= 24) {
+              await client.collection('messages').delete(recordId);
+            }
+          } catch (_) {}
+        } else {
+          try {
+            await client.collection('messages').delete(recordId);
+          } catch (_) {}
+        }
       }
       return;
     }
@@ -558,7 +567,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _loadContactsAndChats();
       globalRoomStream.add(record);
       if (!isMe) {
-        try { await client.collection('messages').delete(recordId); } catch (_) {}
+        try {
+          final createdTime = DateTime.tryParse(record.created)?.toUtc();
+          if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inHours >= 24) {
+            await client.collection('messages').delete(recordId);
+          }
+        } catch (_) {}
       }
       return;
     }
@@ -1183,7 +1197,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 5. Regular Message (Text, Link, Media, Video, Audio, Task, Group Invite)
     final existing = await ChatDatabaseHelper.instance.getMessageById(recordId);
     if (existing != null) {
-      if (!isMe) {
+      final isGroupMsg = incomingRoomId.startsWith('g_');
+      if (isGroupMsg) {
+        try {
+          final createdTime = DateTime.tryParse(record.created)?.toUtc();
+          if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inHours >= 24) {
+            await client.collection('messages').delete(recordId);
+            debugPrint("EPHEMERAL_RELAY: [GROUP_BURN_TTL] Expired group record $recordId deleted (>24h).");
+          }
+        } catch (_) {}
+      } else if (!isMe) {
         try { await client.collection('messages').delete(recordId); } catch (_) {}
       }
       return;
@@ -1474,21 +1497,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // BURN IT FROM SERVER!
     if (!isMe) {
-      if (effectiveType == 'image' || effectiveType == 'video' || effectiveType == 'audio' || fileField.isNotEmpty) {
-        Timer(const Duration(seconds: 15), () async {
+      final isGroupChat = canonicalRoomId.startsWith('g_') || matchedContact.isGroup;
+      if (isGroupChat) {
+        // Group messages are retained on server for 24h TTL so all group members can retrieve them.
+        try {
+          final createdTime = DateTime.tryParse(record.created)?.toUtc();
+          if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inHours >= 24) {
+            await client.collection('messages').delete(recordId);
+            debugPrint("EPHEMERAL_RELAY: [GROUP_BURN_TTL] Group record $recordId deleted (>24h).");
+          }
+        } catch (_) {}
+      } else {
+        if (effectiveType == 'image' || effectiveType == 'video' || effectiveType == 'audio' || fileField.isNotEmpty) {
+          Timer(const Duration(seconds: 15), () async {
+            try {
+              await client.collection('messages').delete(recordId);
+              debugPrint("EPHEMERAL_RELAY: [BURN_GRACE] Record $recordId deleted after grace period.");
+            } catch (err) {
+              debugPrint("EPHEMERAL_RELAY: Delete error for $recordId: $err");
+            }
+          });
+        } else {
           try {
             await client.collection('messages').delete(recordId);
-            debugPrint("EPHEMERAL_RELAY: [BURN_GRACE] Record $recordId deleted after grace period.");
+            debugPrint("EPHEMERAL_RELAY: [BURN] Record $recordId deleted from PocketBase & MinIO.");
           } catch (err) {
             debugPrint("EPHEMERAL_RELAY: Delete error for $recordId: $err");
           }
-        });
-      } else {
-        try {
-          await client.collection('messages').delete(recordId);
-          debugPrint("EPHEMERAL_RELAY: [BURN] Record $recordId deleted from PocketBase & MinIO.");
-        } catch (err) {
-          debugPrint("EPHEMERAL_RELAY: Delete error for $recordId: $err");
         }
       }
     }
