@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.kai_tech.adlos"
+    namespace = "com.kaitech.adlos"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.kai_tech.adlos"
+        applicationId = "com.kaitech.adlos"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

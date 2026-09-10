@@ -8,7 +8,7 @@
 PRODUCT_NAME = Adlos
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.kai_tech.adlos
+PRODUCT_BUNDLE_IDENTIFIER = com.kaitech.adlos
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.kai_tech. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 com.kaitech. All rights reserved.

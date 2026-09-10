@@ -12,7 +12,7 @@ class TaskRepository implements ITaskRepository {
   final MethodChannel _interlockingChannel;
 
   TaskRepository({MethodChannel? interlockingChannel})
-      : _interlockingChannel = interlockingChannel ?? const MethodChannel('com.kai_tech.adlos/interlocking');
+      : _interlockingChannel = interlockingChannel ?? const MethodChannel('com.kaitech.adlos/interlocking');
 
   /// Singleton-Instanz für die einfache Verwendung und Abwärtskompatibilität
   static final TaskRepository instance = TaskRepository();

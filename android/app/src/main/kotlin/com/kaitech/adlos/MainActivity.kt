@@ -1,4 +1,4 @@
-package com.kai_tech.adlos
+package com.kaitech.adlos
 
 import android.content.ContentValues
 import android.net.Uri
@@ -9,7 +9,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
-    private val CHANNEL = "com.kai_tech.adlos/interlocking"
+    private val CHANNEL = "com.kaitech.adlos/interlocking"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -21,7 +21,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun getCalendarUris(endpoint: String): List<Uri> = listOf(
-        Uri.parse("content://com.kai_tech.adlos.adlos_calendar.provider/$endpoint"),
+        Uri.parse("content://com.kaitech.adlos.adlos_calendar.provider/$endpoint"),
         Uri.parse("content://com.example.adlos.adlos_calendar.provider/$endpoint")
     )
 

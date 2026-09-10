@@ -25,7 +25,7 @@ class ContactRepository implements IContactRepository {
   static Future<void> Function({bool includeHistory})? broadcastSyncFn;
   static Future<void> Function()? onContactsChangedFn;
 
-  static const MethodChannel interlockingChannel = MethodChannel('com.kai_tech.adlos/interlocking');
+  static const MethodChannel interlockingChannel = MethodChannel('com.kaitech.adlos/interlocking');
 
   @override
   Future<void> syncCloudVault() async {
