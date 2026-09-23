@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../data/services/home_assistant_service.dart';
 import '../../../widgets/audio_bubble.dart';
 import '../../../widgets/encrypted_image.dart';
+import '../../../widgets/video_preview_widget.dart';
 import '../../../widgets/cards/task_card_widget.dart';
 import '../../../widgets/cards/group_invite_card_widget.dart';
 import '../chat_room_screen.dart';
@@ -174,6 +175,7 @@ class ChatMessageBubble extends StatelessWidget {
           fileUrl: fileUrl,
           roomKey: roomKey ?? '',
           height: 200,
+          onLongPress: onLongPress,
         ),
       );
 
@@ -197,22 +199,20 @@ class ChatMessageBubble extends StatelessWidget {
           fileUrl: text.trim(),
           roomKey: roomKey ?? '',
           height: 200,
+          onLongPress: onLongPress,
         ),
       );
     } else if (type == 'video') {
-      messageWidget = InkWell(
+      messageWidget = VideoPreviewWidget(
+        fileUrl: fileUrl,
+        fileLocalPath: fileLocalPath,
+        roomKey: roomKey,
         onTap: () {
           if (fileUrl.isNotEmpty && onPlayVideo != null) {
             onPlayVideo!(fileUrl);
           }
         },
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          height: 150,
-          width: 200,
-          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
-          child: const Center(child: Icon(Icons.play_circle_outline, size: 50, color: Colors.white)),
-        ),
+        onLongPress: onLongPress,
       );
     } else if (type == 'location' || (text.contains('openstreetmap.org') && text.contains('mlat='))) {
       messageWidget = InkWell(

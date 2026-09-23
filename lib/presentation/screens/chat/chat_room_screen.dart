@@ -35,6 +35,8 @@ import '../../../core/theme/color_utils.dart';
 import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/services/media_save_service.dart';
+import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../call/call_screen.dart';
@@ -412,8 +414,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     return true;
   }
 
-  void _showEditDeleteBottomSheet(RecordModel message, String decryptedText) {
-    final canEdit = _canEditMessage(message);
+  void _showMessageOptions(RecordModel message, String decryptedText, {required String type, required String fileUrl}) {
+    final canEdit = _canEditMessage(message) && (type == 'text' || type == 'link');
+    final isMe = message.getStringValue('sender') == myUsername || message.getIntValue('is_me') == 1;
+    final isMedia = type == 'image' || type == 'video';
 
     showModalBottomSheet(
       context: context,
@@ -425,6 +429,32 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (isMedia)
+              ListTile(
+                leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
+                title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _saveMediaToGallery(message, type, fileUrl);
+                },
+              ),
+            if (isMedia && type == 'image')
+              ListTile(
+                leading: const Icon(Icons.share_rounded, color: Colors.white),
+                title: const Text('Foto weiterleiten / teilen'),
+                onTap: () {
+                  Navigator.pop(context);
+                  showSharePhotoModal(
+                    context,
+                    imageUrl: fileUrl,
+                    imageFile: message.getStringValue('file_local_path').isNotEmpty
+                        ? File(message.getStringValue('file_local_path'))
+                        : null,
+                    roomKey: _roomKey,
+                  );
+                },
+              ),
             if (canEdit)
               ListTile(
                 leading: const Icon(Icons.edit, color: Colors.blueAccent),
@@ -437,21 +467,97 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   });
                 },
               ),
-            ListTile(
-              leading: const Icon(Icons.copy),
-              title: const Text('Kopieren'),
-              onTap: () {
-                Navigator.pop(context);
-                Clipboard.setData(ClipboardData(text: decryptedText));
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('In Zwischenablage kopiert')),
-                );
-              },
-            ),
+            if (decryptedText.isNotEmpty && decryptedText != fileUrl)
+              ListTile(
+                leading: const Icon(Icons.copy),
+                title: const Text('Text kopieren'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Clipboard.setData(ClipboardData(text: decryptedText));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('In Zwischenablage kopiert')),
+                  );
+                },
+              ),
+            if (isMe)
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                title: const Text('Nachricht löschen', style: TextStyle(color: Colors.redAccent)),
+                onTap: () async {
+                  Navigator.pop(context);
+                  final confirm = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      backgroundColor: const Color(0xFF1E293B),
+                      title: const Text('Nachricht löschen?'),
+                      content: const Text('Möchtest du diese Nachricht wirklich löschen?'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Abbrechen'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('Löschen', style: TextStyle(color: Colors.redAccent)),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirm == true) {
+                    try {
+                      await ChatDatabaseHelper.instance.deleteMessage(message.id);
+                      try {
+                        await _pb.collection('messages').delete(message.id);
+                      } catch (_) {}
+                      _loadMessages();
+                    } catch (e) {
+                      debugPrint('Fehler beim Löschen der Nachricht: $e');
+                    }
+                  }
+                },
+              ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _saveMediaToGallery(RecordModel message, String type, String fileUrl) async {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(type == 'video' ? 'Video wird geladen & gespeichert...' : 'Foto wird gespeichert...'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+
+    final localPath = message.getStringValue('file_local_path');
+    final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+
+    MediaSaveResult result;
+    if (type == 'video') {
+      result = await MediaSaveService.saveVideo(
+        localFilePath: localPath,
+        remoteUrl: fileUrl,
+        roomKey: key,
+      );
+    } else {
+      result = await MediaSaveService.saveImage(
+        filePath: localPath,
+        remoteUrl: fileUrl,
+        roomKey: key,
+      );
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.message),
+          backgroundColor: result.success ? const Color(0xFF10B981) : Colors.redAccent,
+        ),
+      );
+    }
   }
 
   bool get _isSelfRoom => 
@@ -739,6 +845,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ? EncryptionHelper.decryptBytes(response.bodyBytes, key)
               : response.bodyBytes;
           await localFile.writeAsBytes(decrypted);
+          try {
+            VideoThumbnailHelper.generateAndCacheThumbnail(localFile.path, customKey: url);
+          } catch (_) {}
         } else {
           throw Exception('Download fehlgeschlagen (Status: ${response.statusCode})');
         }
@@ -1370,6 +1479,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           final localSavedFile = File('$mediaDir/self_media_${DateTime.now().millisecondsSinceEpoch}_$fileName');
           await localSavedFile.writeAsBytes(bytes);
           savedLocalPath = localSavedFile.path;
+          if (isVideo) {
+            VideoThumbnailHelper.generateAndCacheThumbnail(localSavedFile.path, customKey: localSavedFile.path);
+          }
         }
 
         final localMsg = LocalChatMessage(
@@ -1478,6 +1590,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           final localSavedFile = File('$mediaDir/${newRecord.id}_$fileName');
           await localSavedFile.writeAsBytes(bytes);
           savedLocalPath = localSavedFile.path;
+          if (isVideo) {
+            VideoThumbnailHelper.generateAndCacheThumbnail(localSavedFile.path, customKey: localSavedFile.path);
+            final fField = newRecord.getStringValue('file');
+            if (fField.isNotEmpty) {
+              final rUrl = _pb.files.getUrl(newRecord, fField).toString();
+              VideoThumbnailHelper.generateAndCacheThumbnail(localSavedFile.path, customKey: rUrl);
+            }
+          }
         }
 
         final localMsg = LocalChatMessage(
@@ -2114,6 +2234,22 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   timeText += ' (bearbeitet)';
                 }
 
+                String fileUrl = '';
+                final fileLocalPath = message.getStringValue('file_local_path');
+                final fileField = message.getStringValue('file');
+                if (fileLocalPath.isNotEmpty) {
+                  if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://') || File(fileLocalPath).existsSync()) {
+                    fileUrl = fileLocalPath;
+                  }
+                }
+                if (fileUrl.isEmpty && fileField.isNotEmpty) {
+                  if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://') || File(fileField).existsSync()) {
+                    fileUrl = fileField;
+                  } else if (!fileField.startsWith('/')) {
+                    fileUrl = _pb.files.getUrl(message, fileField).toString();
+                  }
+                }
+
                 return ChatMessageBubble(
                   message: message,
                   text: text,
@@ -2126,9 +2262,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   serverUrl: widget.serverUrl,
                   isHomeAssistantRoom: _isHomeAssistantRoom,
                   pb: _pb,
-                  onLongPress: (type == 'text' || type == 'link')
-                      ? () => _showEditDeleteBottomSheet(message, text)
-                      : null,
+                  onLongPress: () => _showMessageOptions(message, text, type: type, fileUrl: fileUrl),
                   onStartCall: (isVideo) => _startCall(isVideo: isVideo),
                   onPlayVideo: (fileUrl) => _playEncryptedVideo(fileUrl),
                 );

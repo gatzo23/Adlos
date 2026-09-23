@@ -13,14 +13,70 @@ import '../../../domain/models/contact.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/services/media_save_service.dart';
+import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../widgets/encrypted_image.dart';
+import '../../widgets/video_preview_widget.dart';
 
 class FullScreenImageScreen extends StatelessWidget {
   final String? imageUrl;
   final File? imageFile;
   final Uint8List? imageBytes;
   const FullScreenImageScreen({super.key, this.imageUrl, this.imageFile, this.imageBytes});
+
+  Future<void> _savePhoto(BuildContext context) async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Foto wird in Galerie gespeichert...'), duration: Duration(seconds: 2)),
+    );
+    final res = await MediaSaveService.saveImage(
+      imageBytes: imageBytes,
+      filePath: imageFile?.path,
+      remoteUrl: imageUrl,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.success ? const Color(0xFF10B981) : Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  void _showPhotoOptions(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
+              title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _savePhoto(context);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.share_rounded, color: Colors.white),
+              title: const Text('Foto weiterleiten / teilen'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +88,11 @@ class FullScreenImageScreen extends StatelessWidget {
         iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
+            icon: const Icon(Icons.download_rounded, color: Colors.white),
+            tooltip: 'In Galerie speichern',
+            onPressed: () => _savePhoto(context),
+          ),
+          IconButton(
             icon: const Icon(Icons.share, color: Colors.white),
             tooltip: 'Foto teilen',
             onPressed: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes),
@@ -39,7 +100,7 @@ class FullScreenImageScreen extends StatelessWidget {
         ],
       ),
       body: GestureDetector(
-        onLongPress: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes),
+        onLongPress: () => _showPhotoOptions(context),
         child: Center(
           child: InteractiveViewer(
           panEnabled: true,
@@ -173,6 +234,9 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
         if (response.statusCode == 200) {
           final decrypted = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey!);
           await localFile.writeAsBytes(decrypted);
+          try {
+            VideoThumbnailHelper.generateAndCacheThumbnail(localFile.path, customKey: url);
+          } catch (_) {}
         } else {
           throw Exception('Download failed: ${response.statusCode}');
         }
@@ -193,6 +257,57 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
         );
       }
     }
+  }
+
+  void _showMediaItemOptions(BuildContext context, {required String fileUrl, required bool isVideo, String? localPath}) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
+              title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(isVideo ? 'Video wird geladen & gespeichert...' : 'Foto wird gespeichert...'),
+                    duration: const Duration(seconds: 2),
+                  ),
+                );
+                final res = isVideo
+                    ? await MediaSaveService.saveVideo(localFilePath: localPath, remoteUrl: fileUrl, roomKey: widget.roomKey)
+                    : await MediaSaveService.saveImage(filePath: localPath, remoteUrl: fileUrl, roomKey: widget.roomKey);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res.message),
+                      backgroundColor: res.success ? const Color(0xFF10B981) : Colors.redAccent,
+                    ),
+                  );
+                }
+              },
+            ),
+            if (!isVideo)
+              ListTile(
+                leading: const Icon(Icons.share_rounded, color: Colors.white),
+                title: const Text('Foto weiterleiten / teilen'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showSharePhotoModal(context, imageUrl: fileUrl, roomKey: widget.roomKey);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -265,6 +380,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                         if (file.isEmpty) return const SizedBox.shrink();
                         
                         final fileUrl = _pb.files.getUrl(message, file).toString();
+                        final localPath = message.getStringValue('file_local_path');
 
                         if (type == 'image') {
                           return ClipRRect(
@@ -276,6 +392,9 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                                       fileUrl: fileUrl,
                                       roomKey: widget.roomKey!,
                                       fit: BoxFit.cover,
+                                      onLongPress: () {
+                                        _showMediaItemOptions(context, fileUrl: fileUrl, isVideo: false, localPath: localPath);
+                                      },
                                     )
                                   : GestureDetector(
                                       onTap: () {
@@ -289,7 +408,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                                         );
                                       },
                                       onLongPress: () {
-                                        _showSharePhotoModal(context, imageUrl: fileUrl, roomKey: widget.roomKey);
+                                        _showMediaItemOptions(context, fileUrl: fileUrl, isVideo: false, localPath: localPath);
                                       },
                                       child: Image.network(
                                         fileUrl,
@@ -304,61 +423,12 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                         } else if (type == 'video') {
                           return ClipRRect(
                             borderRadius: BorderRadius.circular(12),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: () => _playEncryptedVideo(fileUrl),
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Container(
-                                      color: const Color(0xFF162736),
-                                      child: const Icon(
-                                        Icons.videocam,
-                                        size: 40,
-                                        color: Colors.white24,
-                                      ),
-                                    ),
-                                    Center(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(8),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black45,
-                                          shape: BoxShape.circle,
-                                          border: Border.all(color: Colors.white70, width: 1.5),
-                                        ),
-                                        child: const Icon(
-                                          Icons.play_arrow,
-                                          size: 24,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                    Positioned(
-                                      bottom: 6,
-                                      right: 6,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black87,
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                        child: const Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.play_circle_fill, size: 10, color: Color(0xFF00E5FF)),
-                                            SizedBox(width: 4),
-                                            Text(
-                                              'VIDEO',
-                                              style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.white),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                            child: VideoPreviewWidget(
+                              fileUrl: fileUrl,
+                              fileLocalPath: localPath,
+                              roomKey: widget.roomKey,
+                              onTap: () => _playEncryptedVideo(fileUrl),
+                              onLongPress: () => _showMediaItemOptions(context, fileUrl: fileUrl, isVideo: true, localPath: localPath),
                             ),
                           );
                         }
@@ -544,7 +614,7 @@ Future<void> _processSharePhoto(
       File? tempFile;
       http.MultipartFile multipartFile;
 
-      if (targetRoomKey != null) {
+      if (targetRoomKey.isNotEmpty) {
         final encryptedBytes = EncryptionHelper.encryptBytes(rawBytes, targetRoomKey);
         tempFile = File('${tempDir.path}/share_enc_${DateTime.now().millisecondsSinceEpoch}.jpg');
         await tempFile.writeAsBytes(encryptedBytes);
@@ -573,9 +643,7 @@ Future<void> _processSharePhoto(
       } catch (err) {
         debugPrint("Fehler beim Teilen an ${contact.name}: $err");
       } finally {
-        if (tempFile != null) {
-          try { await tempFile.delete(); } catch (_) {}
-        }
+        try { await tempFile.delete(); } catch (_) {}
       }
     }
 
