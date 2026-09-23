@@ -658,9 +658,27 @@ void showChatSettingsModal({
                   },
                 )
               else
-                SelectableText(
-                  'Direktchat ID: $roomId',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                Column(
+                  children: [
+                    SelectableText(
+                      'Direktchat ID: $roomId',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    if (localContact != null && localContact.serverUrl.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.dns, size: 13, color: Colors.white54),
+                          const SizedBox(width: 4),
+                          SelectableText(
+                            'Server: ${localContact.serverUrl}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
               const SizedBox(height: 24),
               if (roomRecord != null)

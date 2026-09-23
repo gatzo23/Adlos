@@ -434,6 +434,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    // 1b. Server Migration Event (Zero-Disruption Migration)
+    if (msgType == 'server_migration') {
+      try {
+        final key = await EncryptionHelper.getRoomKey(incomingRoomId) ?? '';
+        final encryptedText = record.getStringValue('text');
+        final decrypted = (key.isNotEmpty)
+            ? EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId)
+            : encryptedText;
+        final payload = jsonDecode(decrypted);
+        if (payload is Map<String, dynamic>) {
+          final migratingContactId = payload['contact_id']?.toString() ?? payload['sender_id']?.toString() ?? '';
+          final newServerUrl = payload['new_server_url']?.toString() ?? '';
+          if (migratingContactId.isNotEmpty && newServerUrl.isNotEmpty && migratingContactId != curContactId) {
+            final updated = await updateContactServerUrl(migratingContactId, newServerUrl);
+            if (updated) {
+              debugPrint("Server migration applied for contact $migratingContactId: $newServerUrl");
+              _subscribeSingleServer(newServerUrl);
+              _loadContactsAndChats();
+              globalRoomStream.add(record);
+            }
+          }
+        }
+      } catch (err) {
+        debugPrint("Error processing server_migration: $err");
+      }
+      if (!isMe) {
+        try {
+          await client.collection('messages').delete(recordId);
+        } catch (_) {}
+      }
+      return;
+    }
+
     // 2. Avatar Updates
     if (msgType == 'avatar_update' || msgType == 'group_avatar_update') {
       final key = await EncryptionHelper.getRoomKey(incomingRoomId);
@@ -928,6 +961,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     await ChatDatabaseHelper.instance.deleteMessagesForRoom(delId);
                   } catch (_) {}
                 }
+              }
+
+              // 0b. Sync server_url across paired devices (Web/Desktop/Mobile)
+              final incomingServerUrl = decoded['server_url']?.toString().trim() ?? '';
+              if (incomingServerUrl.isNotEmpty && incomingServerUrl != serverUrl) {
+                await prefs.setString('server_url', incomingServerUrl);
+                serverUrl = incomingServerUrl;
+                _closePocketBaseConnection();
+                pb = PocketBase(serverUrl, httpClientFactory: getHttpClientFactory());
+                _initPocketBaseConnection();
               }
 
               // 1. Merge contacts
@@ -1528,6 +1571,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
+    final prevServer = prefs.getString('previous_server_url') ?? '';
+    if (prevServer.isNotEmpty && client.baseURL == prevServer && !isMe && !matchedContact.isGroup) {
+      debugPrint("Nachricht kam über alten Server ($prevServer) von ${matchedContact.name}. Sende erneute Migration-Benachrichtigung an Kontakt.");
+      unawaited(notifyContactsOfServerMigration(serverUrl, oldServerUrl: prevServer));
+    }
+
     globalMessageStream.add(localMsg.toRecordModel());
 
     // Notifications
@@ -1582,12 +1631,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _loadContactsAndChats();
   }
 
+  void _subscribeSingleServer(String url) async {
+    final clean = url.trim();
+    if (clean.isEmpty || _activeSubscriptions.containsKey(clean)) return;
+    try {
+      debugPrint("Dynamisch abonniere neuen Server: $clean");
+      final client = PocketBaseManager.getClient(clean);
+      final unsub = await client.collection('messages').subscribe('*', (e) async {
+        debugPrint("SSE Event empfangen von $clean: ${e.action} - Room: ${e.record?.getStringValue('room')} - Type: ${e.record?.getStringValue('type')}");
+        if ((e.action == 'create' || e.action == 'update') && e.record != null) {
+          await processAndBurnIncomingRecord(client, e.record!);
+          _loadUnreadCounts();
+        }
+      });
+      _activeSubscriptions[clean] = unsub;
+      debugPrint("DEBUG_NOTIF: Dynamisch abonniert auf $clean. ClientId: ${client.realtime.clientId}");
+    } catch (e) {
+      debugPrint("Fehler beim dynamischen Abonnieren von $clean: $e");
+    }
+  }
+
   Future<void> _startGlobalMessageListener() async {
     // Unsubscribe from any active ones first
     await _closePocketBaseConnection();
 
+    final prefs = await SharedPreferences.getInstance();
+
     // Collect all unique server URLs
     final Set<String> uniqueServers = { serverUrl }; // our home server
+    final prevServer = (prefs.getString('previous_server_url') ?? '').trim();
+    if (prevServer.isNotEmpty && prevServer != serverUrl) {
+      uniqueServers.add(prevServer);
+      debugPrint("Grace-Period: Lausche zusätzlich auf vorigem Server: $prevServer");
+    }
     for (final contact in _contacts) {
       if (contact.serverUrl.isNotEmpty) {
         uniqueServers.add(contact.serverUrl);
@@ -1683,6 +1759,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onServerUrlChanged: (newUrl) async {
         final prefs = await SharedPreferences.getInstance();
         if (newUrl.isNotEmpty && newUrl != serverUrl) {
+          final oldUrl = serverUrl;
+          await prefs.setString('previous_server_url', oldUrl);
           await prefs.setString('server_url', newUrl);
           serverUrl = newUrl;
 
@@ -1692,6 +1770,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             httpClientFactory: getHttpClientFactory(),
           );
           _initPocketBaseConnection();
+
+          // Nahtlose Benachrichtigung aller Kontakte über den Umzug
+          unawaited(notifyContactsOfServerMigration(newUrl, oldServerUrl: oldUrl));
+          // Multi-Device Sync für gekoppelte Web & Desktop Geräte
+          unawaited(broadcastSyncData(includeHistory: false));
         }
 
         final isAndroid = !kIsWeb && Platform.isAndroid;

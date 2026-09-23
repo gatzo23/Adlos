@@ -40,4 +40,8 @@ abstract class IContactRepository {
   Future<void> markHandshakeProcessed(String messageId);
 
   Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer);
+
+  Future<bool> updateContactServerUrl(String contactId, String newServerUrl);
+
+  Future<int> notifyContactsOfServerMigration(String newServerUrl, {String? oldServerUrl});
 }

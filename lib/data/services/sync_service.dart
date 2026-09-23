@@ -160,6 +160,7 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
     final payloadMap = {
       'type': 'sync_data',
       'device_id': deviceId,
+      'server_url': sUrl,
       'contacts_list': contactsJson,
       'active_chats': activeChats,
       'deleted_contact_ids': deletedContactIds,

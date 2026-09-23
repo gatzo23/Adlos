@@ -596,6 +596,80 @@ class ContactRepository implements IContactRepository {
       return false;
     }
   }
+
+  @override
+  Future<bool> updateContactServerUrl(String contactId, String newServerUrl) async {
+    final cleanUrl = newServerUrl.trim();
+    if (contactId.isEmpty || cleanUrl.isEmpty) return false;
+
+    final contacts = await getContacts();
+    final idx = contacts.indexWhere((c) => c.id == contactId);
+    if (idx >= 0) {
+      if (contacts[idx].serverUrl == cleanUrl) return false;
+      contacts[idx] = contacts[idx].copyWith(serverUrl: cleanUrl);
+      await saveContacts(contacts);
+      if (onContactsChangedFn != null) {
+        await onContactsChangedFn!();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<int> notifyContactsOfServerMigration(String newServerUrl, {String? oldServerUrl}) async {
+    final cleanNewUrl = newServerUrl.trim();
+    if (cleanNewUrl.isEmpty) return 0;
+
+    final prefs = await SharedPreferences.getInstance();
+    final myId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    final mySenderName = getSavedUsername(prefs);
+    final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Du');
+
+    final contacts = await getContacts();
+    final targetContacts = contacts.where((c) => !c.isSelf && c.id != 'homeassistant_bot' && c.id != myId && c.serverUrl.isNotEmpty).toList();
+
+    int successCount = 0;
+
+    for (final contact in targetContacts) {
+      final directRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myId, contact.id);
+      final savedKey = await EncryptionHelper.getRoomKey(directRoomId);
+      final directKey = savedKey.isNotEmpty
+          ? savedKey
+          : EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+
+      final payload = jsonEncode({
+        'action': 'server_migration',
+        'contact_id': myId,
+        'sender_id': myId,
+        'name': effectiveSender,
+        'old_server_url': oldServerUrl ?? '',
+        'new_server_url': cleanNewUrl,
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+      });
+
+      final encrypted = directKey.isNotEmpty
+          ? EncryptionHelper.encryptText(payload, directKey)
+          : payload;
+
+      final targetPb = PocketBaseManager.getClient(contact.serverUrl);
+
+      try {
+        await targetPb.collection('messages').create(body: {
+          'room': directRoomId,
+          'type': 'server_migration',
+          'text': encrypted,
+          'sender': effectiveSender,
+        });
+        successCount++;
+        debugPrint("server_migration erfolgreich an ${contact.name} (${contact.serverUrl}) gesendet!");
+      } catch (e) {
+        debugPrint("Fehler beim Senden von server_migration an ${contact.name} (${contact.serverUrl}): $e");
+      }
+    }
+
+    return successCount;
+  }
 }
 
 // Global accessor shortcuts for backwards compatibility
@@ -665,3 +739,7 @@ Future<void> saveIncomingTaskForCalendar(
     );
 Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer) =>
     ContactRepository.instance.sendContactHandshake(targetContactId, targetHomeServer);
+Future<bool> updateContactServerUrl(String contactId, String newServerUrl) =>
+    ContactRepository.instance.updateContactServerUrl(contactId, newServerUrl);
+Future<int> notifyContactsOfServerMigration(String newServerUrl, {String? oldServerUrl}) =>
+    ContactRepository.instance.notifyContactsOfServerMigration(newServerUrl, oldServerUrl: oldServerUrl);

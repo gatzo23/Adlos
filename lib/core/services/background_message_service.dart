@@ -111,6 +111,40 @@ Future<void> handleIncomingPushRecord({
       return;
     }
 
+    if (type == 'server_migration') {
+      try {
+        final key = prefs.getString('room_key_$roomId') ?? '';
+        final encryptedText = record.getStringValue('text');
+        final decrypted = (key.isNotEmpty) ? EncryptionHelper.decryptText(encryptedText, key, roomId: roomId) : encryptedText;
+        final payload = jsonDecode(decrypted);
+        if (payload is Map<String, dynamic>) {
+          final migratingContactId = payload['contact_id']?.toString() ?? payload['sender_id']?.toString() ?? '';
+          final newServerUrl = payload['new_server_url']?.toString() ?? '';
+          if (migratingContactId.isNotEmpty && newServerUrl.isNotEmpty && migratingContactId != currentBgContactId) {
+            final contactsJson = prefs.getString('contacts_list') ?? '[]';
+            final List<dynamic> decoded = jsonDecode(contactsJson);
+            final cIdx = decoded.indexWhere((c) => c is Map && c['id'] == migratingContactId);
+            if (cIdx >= 0) {
+              decoded[cIdx]['server_url'] = newServerUrl;
+              await prefs.setString('contacts_list', jsonEncode(decoded));
+              debugPrint("BG: Server migration angewandt für Kontakt $migratingContactId -> $newServerUrl");
+              try {
+                FlutterBackgroundService().invoke('reloadListeners');
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint("BG: Fehler bei server_migration: $e");
+      }
+      if (!isMeSender(sender, prefs)) {
+        try {
+          await client.collection('messages').delete(record.id);
+        } catch (_) {}
+      }
+      return;
+    }
+
     final contactsJson = prefs.getString('contacts_list') ?? '[]';
     List<dynamic> decoded = [];
     try {
@@ -561,6 +595,10 @@ void onStart(ServiceInstance service) async {
   final bgServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
 
   final Set<String> bgUniqueServers = { bgServerUrl };
+  final bgPrevServer = (prefs.getString('previous_server_url') ?? '').trim();
+  if (bgPrevServer.isNotEmpty && bgPrevServer != bgServerUrl) {
+    bgUniqueServers.add(bgPrevServer);
+  }
   try {
     final contactsJson = prefs.getString('contacts_list') ?? '[]';
     final List<dynamic> decoded = jsonDecode(contactsJson);
@@ -705,6 +743,10 @@ void onStart(ServiceInstance service) async {
     await prefs.reload();
     final updatedServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
     final Set<String> updatedServers = { updatedServerUrl };
+    final updatedPrevServer = (prefs.getString('previous_server_url') ?? '').trim();
+    if (updatedPrevServer.isNotEmpty && updatedPrevServer != updatedServerUrl) {
+      updatedServers.add(updatedPrevServer);
+    }
     try {
       final contactsJson = prefs.getString('contacts_list') ?? '[]';
       final List<dynamic> decoded = jsonDecode(contactsJson);
