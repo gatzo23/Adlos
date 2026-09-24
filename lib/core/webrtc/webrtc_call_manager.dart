@@ -4,6 +4,7 @@ import 'dart:io' show gzip;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../crypto/encryption_helper.dart';
 import '../../data/datasources/local/database_helper.dart';
 import '../network/pocketbase_manager.dart';
@@ -88,6 +89,7 @@ class WebRTCCallManager {
   final List<RTCIceCandidate> _pendingIceCandidates = [];
   bool _canSendIceCandidates = false;
   final List<Map<String, dynamic>> _queuedIceCandidatesToSend = [];
+  Timer? _iceCandidateFlushTimer;
 
   Timer? _callDurationTimer;
   int _callDurationSeconds = 0;
@@ -105,16 +107,52 @@ class WebRTCCallManager {
   final StreamController<MediaStream?> _remoteStreamController = StreamController<MediaStream?>.broadcast();
   Stream<MediaStream?> get onRemoteStream => _remoteStreamController.stream;
 
-  final Map<String, dynamic> _iceServers = {
-    'iceServers': [
+  Future<Map<String, dynamic>> _getIceServersConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    final List<Map<String, dynamic>> iceServers = [
       {'urls': 'stun:stun.l.google.com:19302'},
       {'urls': 'stun:stun1.l.google.com:19302'},
       {'urls': 'stun:stun2.l.google.com:19302'},
-      {'urls': 'stun:stun3.l.google.com:19302'},
-      {'urls': 'stun:stun4.l.google.com:19302'},
-    ],
-    'sdpSemantics': 'unified-plan',
-  };
+      {'urls': 'stun:stun.cloudflare.com:3478'},
+    ];
+
+    String host = 'pb.adlos.de';
+    try {
+      final uri = Uri.parse(serverUrl);
+      if (uri.host.isNotEmpty) host = uri.host;
+    } catch (_) {}
+
+    // Add server STUN
+    iceServers.add({'urls': 'stun:$host:3478'});
+
+    // Check custom configured TURN or defaults for Strato Coturn
+    final customTurnUrl = prefs.getString('webrtc_turn_url')?.trim() ?? '';
+    final customTurnUser = prefs.getString('webrtc_turn_user')?.trim() ?? '';
+    final customTurnPass = prefs.getString('webrtc_turn_pass')?.trim() ?? '';
+
+    if (customTurnUrl.isNotEmpty) {
+      final turnMap = <String, dynamic>{'urls': customTurnUrl};
+      if (customTurnUser.isNotEmpty) turnMap['username'] = customTurnUser;
+      if (customTurnPass.isNotEmpty) turnMap['credential'] = customTurnPass;
+      iceServers.add(turnMap);
+    } else {
+      // Default Coturn setup on PB host (e.g. pb.adlos.de:3478)
+      iceServers.add({
+        'urls': [
+          'turn:$host:3478?transport=udp',
+          'turn:$host:3478?transport=tcp',
+        ],
+        'username': customTurnUser.isNotEmpty ? customTurnUser : 'adlos',
+        'credential': customTurnPass.isNotEmpty ? customTurnPass : 'adlos_turn_secret_2026',
+      });
+    }
+
+    return {
+      'iceServers': iceServers,
+      'sdpSemantics': 'unified-plan',
+    };
+  }
 
   void _setCallState(CallState newState) {
     debugPrint("WebRTC [STATE]: $_callState -> $newState");
@@ -234,7 +272,7 @@ class WebRTCCallManager {
   }
 
   /// Handles incoming call offer
-  Future<void> handleIncomingOffer({
+  Future<bool> handleIncomingOffer({
     required String roomId,
     required String targetServerUrl,
     required String callId,
@@ -244,8 +282,15 @@ class WebRTCCallManager {
     required String sdpType,
   }) async {
     debugPrint("WebRTC: handleIncomingOffer from $callerName, callId: $callId, isVideo: $isVideo");
-    if (_callState != CallState.idle && _callState != CallState.ended && _callState != CallState.rejected) {
-      debugPrint("WebRTC: Busy, rejecting incoming offer");
+
+    // Glare resolution: We called them simultaneously in the same room
+    final bool isGlare = _callState == CallState.calling && _currentRoomId == roomId;
+
+    if (isGlare) {
+      debugPrint("WebRTC: Glare detected in room $roomId (simultaneous calling). Yielding to incoming offer.");
+      await cleanup(resetStateToIdle: false);
+    } else if (_callState != CallState.idle && _callState != CallState.ended && _callState != CallState.rejected) {
+      debugPrint("WebRTC: Busy, rejecting incoming offer (current state: $_callState)");
       await sendSignalingMessage(
         roomId: roomId,
         targetServerUrl: targetServerUrl,
@@ -255,7 +300,7 @@ class WebRTCCallManager {
           'reason': 'busy',
         },
       );
-      return;
+      return false;
     }
 
     _currentCallId = callId;
@@ -272,6 +317,7 @@ class WebRTCCallManager {
     _queuedIceCandidatesToSend.clear();
 
     _setCallState(CallState.incoming);
+    return true;
   }
 
   /// Receiver accepts the call
@@ -464,17 +510,31 @@ class WebRTCCallManager {
     _pendingIceCandidates.clear();
   }
 
+  void _scheduleIceCandidateFlush() {
+    if (_iceCandidateFlushTimer?.isActive ?? false) return;
+    _iceCandidateFlushTimer = Timer(const Duration(milliseconds: 180), () {
+      _flushQueuedIceCandidates();
+    });
+  }
+
   void _flushQueuedIceCandidates() {
+    _iceCandidateFlushTimer?.cancel();
+    _iceCandidateFlushTimer = null;
     if (!_canSendIceCandidates || _currentRoomId == null || _currentCallId == null) return;
-    for (final candidatePayload in _queuedIceCandidatesToSend) {
-      sendSignalingMessage(
-        roomId: _currentRoomId!,
-        targetServerUrl: _currentTargetServerUrl ?? serverUrl,
-        type: 'call_candidate',
-        payload: candidatePayload,
-      );
-    }
+    if (_queuedIceCandidatesToSend.isEmpty) return;
+
+    final batch = List<Map<String, dynamic>>.from(_queuedIceCandidatesToSend);
     _queuedIceCandidatesToSend.clear();
+
+    sendSignalingMessage(
+      roomId: _currentRoomId!,
+      targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+      type: 'call_candidate',
+      payload: {
+        'callId': _currentCallId,
+        'candidates': batch,
+      },
+    );
   }
 
   /// Process remote hangup
@@ -502,25 +562,23 @@ class WebRTCCallManager {
   }
 
   Future<void> _createPeerConnection() async {
-    _peerConnection = await createPeerConnection(_iceServers);
+    final iceConfig = await _getIceServersConfig();
+    _peerConnection = await createPeerConnection(iceConfig);
 
     _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
       if (_currentRoomId != null && _currentCallId != null && candidate.candidate != null) {
         final payload = {
-          'callId': _currentCallId,
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
           'sdpMLineIndex': candidate.sdpMLineIndex,
         };
+        _queuedIceCandidatesToSend.add(payload);
         if (_canSendIceCandidates) {
-          sendSignalingMessage(
-            roomId: _currentRoomId!,
-            targetServerUrl: _currentTargetServerUrl ?? serverUrl,
-            type: 'call_candidate',
-            payload: payload,
-          );
-        } else {
-          _queuedIceCandidatesToSend.add(payload);
+          if (_queuedIceCandidatesToSend.length >= 8) {
+            _flushQueuedIceCandidates();
+          } else {
+            _scheduleIceCandidateFlush();
+          }
         }
       }
     };
@@ -657,6 +715,8 @@ class WebRTCCallManager {
   /// Teardown hardware and connections
   Future<void> cleanup({bool resetStateToIdle = true}) async {
     _stopDurationTimer();
+    _iceCandidateFlushTimer?.cancel();
+    _iceCandidateFlushTimer = null;
     _hasSetRemoteDescription = false;
     _canSendIceCandidates = false;
     _pendingIceCandidates.clear();

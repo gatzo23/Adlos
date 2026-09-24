@@ -634,7 +634,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final sdpType = payload['type']?.toString() ?? 'offer';
 
             if (callId.isNotEmpty && sdp.isNotEmpty) {
-              await WebRTCCallManager().handleIncomingOffer(
+              final bool accepted = await WebRTCCallManager().handleIncomingOffer(
                 roomId: incomingRoomId,
                 targetServerUrl: client.baseUrl,
                 callId: callId,
@@ -643,6 +643,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 sdp: sdp,
                 sdpType: sdpType,
               );
+
+              if (!accepted) {
+                debugPrint("WebRTC: Incoming offer was rejected (busy or collision), suppressing call UI.");
+                return;
+              }
 
               // Show Ringing & Vibration Notification with Action Buttons
               final callPayload = jsonEncode({
@@ -758,18 +763,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             }
           } else if (msgType == 'call_candidate') {
             final callId = payload['callId']?.toString() ?? '';
-            final candidate = payload['candidate']?.toString() ?? '';
-            final sdpMid = payload['sdpMid']?.toString() ?? '';
-            final sdpMLineIndex = payload['sdpMLineIndex'] is int
-                ? payload['sdpMLineIndex'] as int
-                : int.tryParse(payload['sdpMLineIndex']?.toString() ?? '0') ?? 0;
-            if (callId.isNotEmpty && candidate.isNotEmpty) {
-              await WebRTCCallManager().handleIceCandidate(
-                callId: callId,
-                candidate: candidate,
-                sdpMid: sdpMid,
-                sdpMLineIndex: sdpMLineIndex,
-              );
+            if (payload['candidates'] is List) {
+              for (final item in (payload['candidates'] as List)) {
+                if (item is Map) {
+                  final candidate = item['candidate']?.toString() ?? '';
+                  final sdpMid = item['sdpMid']?.toString() ?? '';
+                  final sdpMLineIndex = item['sdpMLineIndex'] is int
+                      ? item['sdpMLineIndex'] as int
+                      : int.tryParse(item['sdpMLineIndex']?.toString() ?? '0') ?? 0;
+                  if (callId.isNotEmpty && candidate.isNotEmpty) {
+                    await WebRTCCallManager().handleIceCandidate(
+                      callId: callId,
+                      candidate: candidate,
+                      sdpMid: sdpMid,
+                      sdpMLineIndex: sdpMLineIndex,
+                    );
+                  }
+                }
+              }
+            } else {
+              final candidate = payload['candidate']?.toString() ?? '';
+              final sdpMid = payload['sdpMid']?.toString() ?? '';
+              final sdpMLineIndex = payload['sdpMLineIndex'] is int
+                  ? payload['sdpMLineIndex'] as int
+                  : int.tryParse(payload['sdpMLineIndex']?.toString() ?? '0') ?? 0;
+              if (callId.isNotEmpty && candidate.isNotEmpty) {
+                await WebRTCCallManager().handleIceCandidate(
+                  callId: callId,
+                  candidate: candidate,
+                  sdpMid: sdpMid,
+                  sdpMLineIndex: sdpMLineIndex,
+                );
+              }
             }
           } else if (msgType == 'call_hangup') {
             flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
