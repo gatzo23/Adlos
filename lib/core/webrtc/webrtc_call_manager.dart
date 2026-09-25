@@ -33,6 +33,60 @@ String decompressSdp(String compressed) {
   }
 }
 
+/// Optimiert die SDP-Parameter für den Opus-Audiocodec (z. B. für Mobilfunk/5G):
+/// - useinbandfec=1: Aktiviert In-band Forward Error Correction gegen Paketverluste im Mobilfunk
+/// - maxaveragebitrate=64000: Setzt die Ziel-Audiobitrate auf 64 kbit/s (HD Voice)
+String optimizeOpusAudioSdp(String sdp) {
+  if (sdp.isEmpty) return sdp;
+
+  final rtpmapReg = RegExp(r'a=rtpmap:(\d+)\s+opus/48000/2', caseSensitive: false);
+  final match = rtpmapReg.firstMatch(sdp);
+  if (match == null) return sdp;
+
+  final pt = match.group(1);
+  final fmtpPrefix = 'a=fmtp:$pt ';
+  final delimiter = sdp.contains('\r\n') ? '\r\n' : '\n';
+  final lines = sdp.split(delimiter);
+  final newLines = <String>[];
+  bool foundFmtp = false;
+
+  for (final line in lines) {
+    if (line.startsWith(fmtpPrefix)) {
+      foundFmtp = true;
+      final params = line.substring(fmtpPrefix.length).trim();
+      final paramList = params.split(';').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+
+      void setOrAdd(String k, String v) {
+        final idx = paramList.indexWhere((p) => p.startsWith('$k='));
+        if (idx >= 0) {
+          paramList[idx] = '$k=$v';
+        } else {
+          paramList.add('$k=$v');
+        }
+      }
+
+      setOrAdd('useinbandfec', '1');
+      setOrAdd('maxaveragebitrate', '64000');
+      newLines.add('$fmtpPrefix${paramList.join(';')}');
+    } else {
+      newLines.add(line);
+    }
+  }
+
+  if (!foundFmtp) {
+    final result = <String>[];
+    for (final line in newLines) {
+      result.add(line);
+      if (line.toLowerCase().startsWith('a=rtpmap:$pt opus/48000/2')) {
+        result.add('${fmtpPrefix}minptime=10;useinbandfec=1;maxaveragebitrate=64000');
+      }
+    }
+    return result.join(delimiter);
+  }
+
+  return newLines.join(delimiter);
+}
+
 enum CallState {
   idle,
   calling,
@@ -266,10 +320,14 @@ class WebRTCCallManager {
       await _getUserMedia(isVideo: isVideo);
       await _createPeerConnection();
 
-      final RTCSessionDescription offer = await _peerConnection!.createOffer({
+      final rawOffer = await _peerConnection!.createOffer({
         'offerToReceiveAudio': 1,
         'offerToReceiveVideo': isVideo ? 1 : 0,
       });
+      final offer = RTCSessionDescription(
+        optimizeOpusAudioSdp(rawOffer.sdp ?? ''),
+        rawOffer.type,
+      );
       await _peerConnection!.setLocalDescription(offer);
 
       final compressedSdp = compressSdp(offer.sdp ?? '');
@@ -376,7 +434,7 @@ class WebRTCCallManager {
       await _getUserMedia(isVideo: _isVideoCall);
       await _createPeerConnection();
 
-      final remoteDesc = RTCSessionDescription(sdpOffer, 'offer');
+      final remoteDesc = RTCSessionDescription(optimizeOpusAudioSdp(sdpOffer), 'offer');
       await _peerConnection!.setRemoteDescription(remoteDesc);
       _hasSetRemoteDescription = true;
 
@@ -391,10 +449,14 @@ class WebRTCCallManager {
       }
       _drainPendingIceCandidates();
 
-      final RTCSessionDescription answer = await _peerConnection!.createAnswer({
+      final rawAnswer = await _peerConnection!.createAnswer({
         'offerToReceiveAudio': 1,
         'offerToReceiveVideo': _isVideoCall ? 1 : 0,
       });
+      final answer = RTCSessionDescription(
+        optimizeOpusAudioSdp(rawAnswer.sdp ?? ''),
+        rawAnswer.type,
+      );
       await _peerConnection!.setLocalDescription(answer);
 
       final compressedSdp = compressSdp(answer.sdp ?? '');
@@ -517,7 +579,7 @@ class WebRTCCallManager {
     debugPrint("WebRTC: handleAnswer for callId: $callId");
     if (_peerConnection == null || _currentCallId != callId) return;
     try {
-      final answerDesc = RTCSessionDescription(sdp, sdpType);
+      final answerDesc = RTCSessionDescription(optimizeOpusAudioSdp(sdp), sdpType);
       await _peerConnection!.setRemoteDescription(answerDesc);
       _hasSetRemoteDescription = true;
 

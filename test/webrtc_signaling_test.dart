@@ -80,5 +80,24 @@ void main() {
 
       await manager.cleanup(resetStateToIdle: true);
     });
+
+    test('optimizeOpusAudioSdp injects FEC and bitrate parameters into existing fmtp', () {
+      const sdpWithFmtp = "v=0\r\nm=audio 5004 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n";
+      final optimized = optimizeOpusAudioSdp(sdpWithFmtp);
+
+      expect(optimized, contains('a=fmtp:111'));
+      expect(optimized, contains('useinbandfec=1'));
+      expect(optimized, contains('maxaveragebitrate=64000'));
+      expect(optimized, contains('minptime=10'));
+    });
+
+    test('optimizeOpusAudioSdp creates fmtp line when missing', () {
+      const sdpWithoutFmtp = "v=0\r\nm=audio 5004 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=sendrecv\r\n";
+      final optimized = optimizeOpusAudioSdp(sdpWithoutFmtp);
+
+      expect(optimized, contains('a=fmtp:111'));
+      expect(optimized, contains('useinbandfec=1'));
+      expect(optimized, contains('maxaveragebitrate=64000'));
+    });
   });
 }
