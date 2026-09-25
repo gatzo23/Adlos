@@ -115,6 +115,8 @@ class WebRTCCallManager {
 
     final List<Map<String, dynamic>> iceServers = [
       {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      {'urls': 'stun:stun2.l.google.com:19302'},
       {'urls': 'stun:stun.cloudflare.com:3478'},
     ];
 
@@ -185,148 +187,11 @@ class WebRTCCallManager {
     debugPrint("WebRTC [STATE]: $_callState -> $newState");
     _callState = newState;
     _stateController.add(newState);
-    if (newState == CallState.calling || newState == CallState.connecting) {
-      _startFastSignalingPolling();
-    } else {
-      _stopFastSignalingPolling();
-    }
     if (newState == CallState.connected) {
       _startDurationTimer();
     } else if (newState == CallState.ended || newState == CallState.rejected || newState == CallState.idle) {
       _stopDurationTimer();
     }
-  }
-
-  Timer? _signalingPollerTimer;
-  bool _isPollingSignaling = false;
-
-  void _startFastSignalingPolling() {
-    _stopFastSignalingPolling();
-    if (_currentRoomId == null) return;
-    debugPrint("WebRTC: Starting fast signaling polling (250ms) for $_currentCallId in $_currentRoomId");
-
-    _signalingPollerTimer = Timer.periodic(const Duration(milliseconds: 250), (_) async {
-      if (_callState != CallState.calling && _callState != CallState.connecting) {
-        _stopFastSignalingPolling();
-        return;
-      }
-      if (_isPollingSignaling) return;
-      _isPollingSignaling = true;
-      try {
-        await _pollSignalingOnce();
-      } finally {
-        _isPollingSignaling = false;
-      }
-    });
-  }
-
-  void _stopFastSignalingPolling() {
-    if (_signalingPollerTimer != null) {
-      debugPrint("WebRTC: Stopped fast signaling polling");
-    }
-    _signalingPollerTimer?.cancel();
-    _signalingPollerTimer = null;
-    _isPollingSignaling = false;
-  }
-
-  Future<void> _pollSignalingOnce() async {
-    final room = _currentRoomId;
-    final callId = _currentCallId;
-    if (room == null || callId == null) return;
-
-    try {
-      final targetUrl = _currentTargetServerUrl ?? serverUrl;
-      final client = PocketBaseManager.getClient(targetUrl);
-
-      final records = await client.collection('messages').getList(
-        page: 1,
-        perPage: 10,
-        filter: 'room = "$room"',
-        sort: 'created',
-      );
-
-      for (final record in records.items) {
-        final sender = record.getStringValue('sender');
-        if (sender == myUsername) continue;
-
-        final msgType = record.getStringValue('type');
-        if (msgType == 'call_offer' ||
-            msgType == 'call_answer' ||
-            msgType == 'call_candidate' ||
-            msgType == 'call_hangup' ||
-            msgType == 'call_reject') {
-
-          final key = await EncryptionHelper.getRoomKey(room);
-          final keyToUse = key.isNotEmpty ? key : EncryptionHelper.deriveDeterministicRoomKey(room);
-          final encryptedText = record.getStringValue('text');
-          final decrypted = EncryptionHelper.decryptText(encryptedText, keyToUse, roomId: room);
-          if (decrypted.isEmpty) continue;
-
-          Map<String, dynamic> payload;
-          try {
-            payload = jsonDecode(decrypted) as Map<String, dynamic>;
-          } catch (_) {
-            continue;
-          }
-
-          final recCallId = payload['callId']?.toString() ?? '';
-
-          if (msgType == 'call_answer') {
-            final rawSdp = payload['sdp']?.toString() ?? '';
-            final isZipped = payload['sdp_z'] == true;
-            final sdp = isZipped ? decompressSdp(rawSdp) : rawSdp;
-            final sdpType = payload['type']?.toString() ?? 'answer';
-            if (recCallId == _currentCallId && sdp.isNotEmpty) {
-              debugPrint("WebRTC [POLL] Fast received answer for callId $recCallId");
-              await handleAnswer(callId: recCallId, sdp: sdp, sdpType: sdpType);
-            }
-          } else if (msgType == 'call_candidate') {
-            if (recCallId == _currentCallId) {
-              List candidatesList = [];
-              if (payload['candidates_z'] != null) {
-                try {
-                  final decompressed = decompressSdp(payload['candidates_z']?.toString() ?? '');
-                  final decoded = jsonDecode(decompressed);
-                  if (decoded is List) candidatesList = decoded;
-                } catch (_) {}
-              } else if (payload['candidates'] is List) {
-                candidatesList = payload['candidates'] as List;
-              }
-              for (final item in candidatesList) {
-                if (item is Map) {
-                  final candidate = item['candidate']?.toString() ?? '';
-                  final sdpMid = item['sdpMid']?.toString() ?? '';
-                  final sdpMLineIndex = item['sdpMLineIndex'] is int
-                      ? item['sdpMLineIndex'] as int
-                      : int.tryParse(item['sdpMLineIndex']?.toString() ?? '0') ?? 0;
-                  if (candidate.isNotEmpty) {
-                    await handleIceCandidate(
-                      callId: recCallId,
-                      candidate: candidate,
-                      sdpMid: sdpMid,
-                      sdpMLineIndex: sdpMLineIndex,
-                    );
-                  }
-                }
-              }
-            }
-          } else if (msgType == 'call_hangup') {
-            if (recCallId == _currentCallId) {
-              await handleRemoteHangup(callId: recCallId);
-            }
-          } else if (msgType == 'call_reject') {
-            if (recCallId == _currentCallId) {
-              await handleRemoteReject(callId: recCallId);
-            }
-          }
-
-          // Burn signaling message immediately
-          try {
-            await client.collection('messages').delete(record.id);
-          } catch (_) {}
-        }
-      }
-    } catch (_) {}
   }
 
   void _startDurationTimer() {
@@ -745,7 +610,7 @@ class WebRTCCallManager {
 
   void _scheduleIceCandidateFlush() {
     if (_iceCandidateFlushTimer?.isActive ?? false) return;
-    _iceCandidateFlushTimer = Timer(const Duration(milliseconds: 50), () {
+    _iceCandidateFlushTimer = Timer(const Duration(milliseconds: 180), () {
       _flushQueuedIceCandidates();
     });
   }
@@ -759,9 +624,9 @@ class WebRTCCallManager {
     final allCandidates = List<Map<String, dynamic>>.from(_queuedIceCandidatesToSend);
     _queuedIceCandidatesToSend.clear();
 
-    // Chunk candidates into batches of up to 8 (stays around ~800-900 chars compressed, far below 5000)
-    for (int i = 0; i < allCandidates.length; i += 8) {
-      final batch = allCandidates.sublist(i, (i + 8 > allCandidates.length) ? allCandidates.length : i + 8);
+    // Chunk candidates into small batches (max 3) and compress to stay far below PocketBase 5000 character limit
+    for (int i = 0; i < allCandidates.length; i += 3) {
+      final batch = allCandidates.sublist(i, (i + 3 > allCandidates.length) ? allCandidates.length : i + 3);
       final jsonBatch = jsonEncode(batch);
       final compressed = compressSdp(jsonBatch);
 
@@ -974,7 +839,6 @@ class WebRTCCallManager {
   /// Teardown hardware and connections
   Future<void> cleanup({bool resetStateToIdle = true}) async {
     _stopDurationTimer();
-    _stopFastSignalingPolling();
     _iceCandidateFlushTimer?.cancel();
     _iceCandidateFlushTimer = null;
     _hasSetRemoteDescription = false;
