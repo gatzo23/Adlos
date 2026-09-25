@@ -152,8 +152,18 @@ void showAppSettingsDialog({
   required VoidCallback onScanAndPairWebDevice,
   required VoidCallback onExportAccount,
   required VoidCallback onLogout,
-}) {
+}) async {
+  final prefs = await SharedPreferences.getInstance();
+  final customTurnUrl = prefs.getString('webrtc_turn_url') ?? '';
+  final customTurnUser = prefs.getString('webrtc_turn_user') ?? '';
+  final customTurnPass = prefs.getString('webrtc_turn_pass') ?? '';
+
   final TextEditingController urlController = TextEditingController(text: currentServerUrl);
+  final TextEditingController turnUrlController = TextEditingController(text: customTurnUrl);
+  final TextEditingController turnUserController = TextEditingController(text: customTurnUser);
+  final TextEditingController turnPassController = TextEditingController(text: customTurnPass);
+
+  if (!context.mounted) return;
 
   showDialog(
     context: context,
@@ -239,6 +249,64 @@ void showAppSettingsDialog({
             TextField(
               controller: urlController,
               decoration: const InputDecoration(labelText: 'Server URL (z.B. https://pb.adlos.de)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F1B24),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+              ),
+              child: Theme(
+                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  initiallyExpanded: customTurnUrl.isNotEmpty,
+                  leading: const Icon(Icons.cell_tower, color: Color(0xFF00E5FF)),
+                  title: const Text('Eigener TURN-Server (optional)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                  subtitle: const Text(
+                    'Für WebRTC Video- & Sprachanrufe über restriktive Netze (5G/Firewalls)',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  children: [
+                    const Text(
+                      'Standardmäßig nutzt Adlos den integrierten Relay-Server. Falls du einen eigenen Coturn/TURN-Server betreibst, kannst du die Zugangsdaten hier hinterlegen.',
+                      style: TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: turnUrlController,
+                      decoration: const InputDecoration(
+                        labelText: 'TURN Server URL',
+                        hintText: 'turn:turn.beispiel.de:3478',
+                        prefixIcon: Icon(Icons.link, size: 20),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: turnUserController,
+                      decoration: const InputDecoration(
+                        labelText: 'TURN Benutzername',
+                        hintText: 'Benutzername (optional)',
+                        prefixIcon: Icon(Icons.person_outline, size: 20),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: turnPassController,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'TURN Passwort / Secret',
+                        hintText: 'Passwort (optional)',
+                        prefixIcon: Icon(Icons.password, size: 20),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 16),
             const Text('Mein Name (Benutzername)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
@@ -504,6 +572,29 @@ void showAppSettingsDialog({
         FilledButton(
           onPressed: () async {
             final newUrl = urlController.text.trim();
+            final newTurnUrl = turnUrlController.text.trim();
+            final newTurnUser = turnUserController.text.trim();
+            final newTurnPass = turnPassController.text.trim();
+
+            final p = await SharedPreferences.getInstance();
+            if (newTurnUrl.isNotEmpty) {
+              await p.setString('webrtc_turn_url', newTurnUrl);
+            } else {
+              await p.remove('webrtc_turn_url');
+            }
+
+            if (newTurnUser.isNotEmpty) {
+              await p.setString('webrtc_turn_user', newTurnUser);
+            } else {
+              await p.remove('webrtc_turn_user');
+            }
+
+            if (newTurnPass.isNotEmpty) {
+              await p.setString('webrtc_turn_pass', newTurnPass);
+            } else {
+              await p.remove('webrtc_turn_pass');
+            }
+
             if (dialogContext.mounted) Navigator.pop(dialogContext);
             await onServerUrlChanged(newUrl);
           },

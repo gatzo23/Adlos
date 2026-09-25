@@ -10,6 +10,7 @@ import '../../data/datasources/local/database_helper.dart';
 import '../network/pocketbase_manager.dart';
 import '../session/user_session.dart';
 import '../events/app_events.dart';
+import '../config/turn_config.dart';
 
 String compressSdp(String sdp) {
   try {
@@ -117,34 +118,55 @@ class WebRTCCallManager {
       {'urls': 'stun:stun.cloudflare.com:3478'},
     ];
 
-    String host = 'pb.adlos.de';
-    try {
-      final uri = Uri.parse(serverUrl);
-      if (uri.host.isNotEmpty) host = uri.host;
-    } catch (_) {}
+    String host = DefaultTurnConfig.defaultTurnHost;
+    if (host.isEmpty) {
+      try {
+        final uri = Uri.parse(serverUrl);
+        if (uri.host.isNotEmpty) host = uri.host;
+      } catch (_) {}
+    }
 
-    // Add server STUN
-    iceServers.add({'urls': 'stun:$host:3478'});
+    // Add server STUN if available
+    if (host.isNotEmpty) {
+      iceServers.add({'urls': 'stun:$host:3478'});
+    }
 
-    // Check custom configured TURN or defaults for Strato Coturn
+    // Check custom configured TURN from user settings or fallback to DefaultTurnConfig
     final customTurnUrl = prefs.getString('webrtc_turn_url')?.trim() ?? '';
     final customTurnUser = prefs.getString('webrtc_turn_user')?.trim() ?? '';
     final customTurnPass = prefs.getString('webrtc_turn_pass')?.trim() ?? '';
 
     if (customTurnUrl.isNotEmpty) {
-      final turnMap = <String, dynamic>{'urls': customTurnUrl};
-      if (customTurnUser.isNotEmpty) turnMap['username'] = customTurnUser;
-      if (customTurnPass.isNotEmpty) turnMap['credential'] = customTurnPass;
-      iceServers.add(turnMap);
-    } else {
+      String formattedUrl = customTurnUrl;
+      if (!formattedUrl.startsWith('turn:') && !formattedUrl.startsWith('turns:')) {
+        formattedUrl = 'turn:$formattedUrl';
+      }
+
+      if (!formattedUrl.contains('transport=')) {
+        iceServers.add({
+          'urls': [
+            '$formattedUrl?transport=udp',
+            '$formattedUrl?transport=tcp',
+          ],
+          if (customTurnUser.isNotEmpty) 'username': customTurnUser,
+          if (customTurnPass.isNotEmpty) 'credential': customTurnPass,
+        });
+      } else {
+        iceServers.add({
+          'urls': formattedUrl,
+          if (customTurnUser.isNotEmpty) 'username': customTurnUser,
+          if (customTurnPass.isNotEmpty) 'credential': customTurnPass,
+        });
+      }
+    } else if (DefaultTurnConfig.hasDefaultTurn && host.isNotEmpty) {
       // Default Coturn setup on PB host (e.g. pb.adlos.de:3478)
       iceServers.add({
         'urls': [
           'turn:$host:3478?transport=udp',
           'turn:$host:3478?transport=tcp',
         ],
-        'username': customTurnUser.isNotEmpty ? customTurnUser : 'adlos',
-        'credential': customTurnPass.isNotEmpty ? customTurnPass : 'adlos_turn_secret_2026',
+        'username': DefaultTurnConfig.defaultTurnUser,
+        'credential': DefaultTurnConfig.defaultTurnSecret,
       });
     }
 
