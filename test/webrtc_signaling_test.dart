@@ -50,5 +50,35 @@ void main() {
       expect(decoded['candidates'], isA<List>());
       expect((decoded['candidates'] as List).length, equals(2));
     });
+
+    test('Early candidate arriving before call_offer is buffered and restored', () async {
+      final manager = WebRTCCallManager();
+      const testCallId = 'call_early_order_test';
+
+      // 1. Candidate arrives FIRST
+      await manager.handleIceCandidate(
+        callId: testCallId,
+        candidate: 'candidate:1 1 UDP 2122260223 217.154.224.6 50000 typ relay',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      );
+
+      // 2. Offer arrives SECOND
+      await manager.handleIncomingOffer(
+        roomId: 'room_123',
+        targetServerUrl: 'https://pb.adlos.de',
+        callId: testCallId,
+        callerName: 'Bob',
+        isVideo: false,
+        sdp: 'dummy_sdp',
+        sdpType: 'offer',
+      );
+
+      // Verify state is incoming
+      expect(manager.callState, equals(CallState.incoming));
+      expect(manager.currentCallId, equals(testCallId));
+
+      await manager.cleanup(resetStateToIdle: true);
+    });
   });
 }

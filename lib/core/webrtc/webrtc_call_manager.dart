@@ -88,6 +88,8 @@ class WebRTCCallManager {
 
   bool _hasSetRemoteDescription = false;
   final List<RTCIceCandidate> _pendingIceCandidates = [];
+  final Map<String, List<RTCIceCandidate>> _earlyCandidatesByCallId = {};
+  final Set<String> _processedCandidateStrings = {};
   bool _canSendIceCandidates = false;
   final List<Map<String, dynamic>> _queuedIceCandidatesToSend = [];
   Timer? _iceCandidateFlushTimer;
@@ -256,6 +258,7 @@ class WebRTCCallManager {
     _canSendIceCandidates = false;
     _pendingIceCandidates.clear();
     _queuedIceCandidatesToSend.clear();
+    _processedCandidateStrings.clear();
 
     _setCallState(CallState.calling);
 
@@ -342,6 +345,14 @@ class WebRTCCallManager {
     _canSendIceCandidates = false;
     _pendingIceCandidates.clear();
     _queuedIceCandidatesToSend.clear();
+    _processedCandidateStrings.clear();
+
+    // Restore any candidates that arrived before the call offer
+    final earlyCandidates = _earlyCandidatesByCallId[callId];
+    if (earlyCandidates != null && earlyCandidates.isNotEmpty) {
+      debugPrint("WebRTC: Restoring ${earlyCandidates.length} pre-offer candidates for callId $callId");
+      _pendingIceCandidates.addAll(earlyCandidates);
+    }
 
     _setCallState(CallState.incoming);
     return true;
@@ -368,6 +379,16 @@ class WebRTCCallManager {
       final remoteDesc = RTCSessionDescription(sdpOffer, 'offer');
       await _peerConnection!.setRemoteDescription(remoteDesc);
       _hasSetRemoteDescription = true;
+
+      // Transfer any candidates that arrived while acceptCall was in progress
+      final earlyCandidates = _earlyCandidatesByCallId[_currentCallId];
+      if (earlyCandidates != null && earlyCandidates.isNotEmpty) {
+        for (final c in earlyCandidates) {
+          if (!_pendingIceCandidates.any((item) => item.candidate == c.candidate)) {
+            _pendingIceCandidates.add(c);
+          }
+        }
+      }
       _drainPendingIceCandidates();
 
       final RTCSessionDescription answer = await _peerConnection!.createAnswer({
@@ -499,6 +520,17 @@ class WebRTCCallManager {
       final answerDesc = RTCSessionDescription(sdp, sdpType);
       await _peerConnection!.setRemoteDescription(answerDesc);
       _hasSetRemoteDescription = true;
+
+      // Transfer any early candidates that arrived for this callId
+      final earlyCandidates = _earlyCandidatesByCallId[_currentCallId];
+      if (earlyCandidates != null && earlyCandidates.isNotEmpty) {
+        for (final c in earlyCandidates) {
+          if (!_pendingIceCandidates.any((item) => item.candidate == c.candidate)) {
+            _pendingIceCandidates.add(c);
+          }
+        }
+      }
+
       _drainPendingIceCandidates();
       _setCallState(CallState.connected);
     } catch (e) {
@@ -513,28 +545,67 @@ class WebRTCCallManager {
     required String sdpMid,
     required int sdpMLineIndex,
   }) async {
-    if (_currentCallId != callId) return;
+    if (candidate.isEmpty) return;
     final rtcCandidate = RTCIceCandidate(candidate, sdpMid, sdpMLineIndex);
 
-    if (_peerConnection != null && _hasSetRemoteDescription) {
-      try {
-        await _peerConnection!.addCandidate(rtcCandidate);
-      } catch (e) {
-        debugPrint("WebRTC handleIceCandidate error: $e");
+    // If this candidate is for current call and remote description is already active, add directly
+    if (_currentCallId == callId && _peerConnection != null && _hasSetRemoteDescription) {
+      if (!_processedCandidateStrings.contains(candidate)) {
+        _processedCandidateStrings.add(candidate);
+        try {
+          await _peerConnection!.addCandidate(rtcCandidate);
+          debugPrint("WebRTC: Directly added candidate: $candidate");
+        } catch (e) {
+          debugPrint("WebRTC handleIceCandidate error: $e");
+        }
       }
-    } else {
-      _pendingIceCandidates.add(rtcCandidate);
+      return;
+    }
+
+    // Otherwise buffer by callId
+    final list = _earlyCandidatesByCallId.putIfAbsent(callId, () => []);
+    if (!list.any((c) => c.candidate == candidate)) {
+      list.add(rtcCandidate);
+      debugPrint("WebRTC: Buffered early candidate for callId $callId (total: ${list.length})");
+    }
+
+    if (_currentCallId == callId) {
+      if (!_pendingIceCandidates.any((c) => c.candidate == candidate)) {
+        _pendingIceCandidates.add(rtcCandidate);
+      }
     }
   }
 
   void _drainPendingIceCandidates() {
     if (_peerConnection == null || !_hasSetRemoteDescription) return;
-    for (final candidate in _pendingIceCandidates) {
-      _peerConnection!.addCandidate(candidate).catchError((err) {
-        debugPrint("Error draining candidate: $err");
-      });
+
+    // Check if there are any remaining candidates in _earlyCandidatesByCallId
+    if (_currentCallId != null) {
+      final earlyList = _earlyCandidatesByCallId[_currentCallId];
+      if (earlyList != null) {
+        for (final c in earlyList) {
+          if (!_pendingIceCandidates.any((item) => item.candidate == c.candidate)) {
+            _pendingIceCandidates.add(c);
+          }
+        }
+      }
     }
+
+    debugPrint("WebRTC: Draining ${_pendingIceCandidates.length} pending ICE candidates for $_currentCallId");
+    final candidatesToAdd = List<RTCIceCandidate>.from(_pendingIceCandidates);
     _pendingIceCandidates.clear();
+
+    for (final candidate in candidatesToAdd) {
+      final candStr = candidate.candidate ?? '';
+      if (candStr.isNotEmpty && !_processedCandidateStrings.contains(candStr)) {
+        _processedCandidateStrings.add(candStr);
+        _peerConnection!.addCandidate(candidate).then((_) {
+          debugPrint("WebRTC: Successfully drained candidate ($candStr)");
+        }).catchError((err) {
+          debugPrint("WebRTC: Error draining candidate: $err");
+        });
+      }
+    }
   }
 
   void _scheduleIceCandidateFlush() {
@@ -622,8 +693,7 @@ class WebRTCCallManager {
       debugPrint("WebRTC PeerConnectionState: $state");
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _setCallState(CallState.connected);
-      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
-                 state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
                  state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         if (_callState == CallState.connected || _callState == CallState.connecting) {
           _setCallState(CallState.ended);
@@ -641,10 +711,21 @@ class WebRTCCallManager {
     };
 
     _peerConnection!.onTrack = (RTCTrackEvent event) {
-      debugPrint("WebRTC onTrack: ${event.streams.length} streams");
+      debugPrint("WebRTC onTrack: ${event.streams.length} streams, track kind: ${event.track.kind}");
       if (event.streams.isNotEmpty) {
         _remoteStream = event.streams[0];
         _remoteStreamController.add(_remoteStream);
+      } else {
+        if (_remoteStream == null) {
+          createLocalMediaStream('remote_stream_${DateTime.now().millisecondsSinceEpoch}').then((stream) {
+            _remoteStream = stream;
+            _remoteStream!.addTrack(event.track);
+            _remoteStreamController.add(_remoteStream);
+          });
+        } else {
+          _remoteStream!.addTrack(event.track);
+          _remoteStreamController.add(_remoteStream);
+        }
       }
     };
 
@@ -764,6 +845,13 @@ class WebRTCCallManager {
     _canSendIceCandidates = false;
     _pendingIceCandidates.clear();
     _queuedIceCandidatesToSend.clear();
+    _processedCandidateStrings.clear();
+    if (_currentCallId != null) {
+      _earlyCandidatesByCallId.remove(_currentCallId);
+    }
+    if (_earlyCandidatesByCallId.length > 20) {
+      _earlyCandidatesByCallId.clear();
+    }
 
     try {
       _localStream?.getTracks().forEach((track) {
