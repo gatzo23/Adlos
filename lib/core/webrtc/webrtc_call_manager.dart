@@ -144,10 +144,12 @@ class WebRTCCallManager {
 
       if (!formattedUrl.contains('transport=')) {
         iceServers.add({
-          'urls': [
-            '$formattedUrl?transport=udp',
-            '$formattedUrl?transport=tcp',
-          ],
+          'urls': '$formattedUrl?transport=udp',
+          if (customTurnUser.isNotEmpty) 'username': customTurnUser,
+          if (customTurnPass.isNotEmpty) 'credential': customTurnPass,
+        });
+        iceServers.add({
+          'urls': '$formattedUrl?transport=tcp',
           if (customTurnUser.isNotEmpty) 'username': customTurnUser,
           if (customTurnPass.isNotEmpty) 'credential': customTurnPass,
         });
@@ -159,12 +161,14 @@ class WebRTCCallManager {
         });
       }
     } else if (DefaultTurnConfig.hasDefaultTurn && host.isNotEmpty) {
-      // Default Coturn setup on PB host (e.g. pb.adlos.de:3478)
+      // Default Coturn setup on PB host (e.g. 217.154.224.6:3478)
       iceServers.add({
-        'urls': [
-          'turn:$host:3478?transport=udp',
-          'turn:$host:3478?transport=tcp',
-        ],
+        'urls': 'turn:$host:3478?transport=udp',
+        'username': DefaultTurnConfig.defaultTurnUser,
+        'credential': DefaultTurnConfig.defaultTurnSecret,
+      });
+      iceServers.add({
+        'urls': 'turn:$host:3478?transport=tcp',
         'username': DefaultTurnConfig.defaultTurnUser,
         'credential': DefaultTurnConfig.defaultTurnSecret,
       });
@@ -173,6 +177,7 @@ class WebRTCCallManager {
     return {
       'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
+      'iceCandidatePoolSize': 2,
     };
   }
 
@@ -545,18 +550,26 @@ class WebRTCCallManager {
     if (!_canSendIceCandidates || _currentRoomId == null || _currentCallId == null) return;
     if (_queuedIceCandidatesToSend.isEmpty) return;
 
-    final batch = List<Map<String, dynamic>>.from(_queuedIceCandidatesToSend);
+    final allCandidates = List<Map<String, dynamic>>.from(_queuedIceCandidatesToSend);
     _queuedIceCandidatesToSend.clear();
 
-    sendSignalingMessage(
-      roomId: _currentRoomId!,
-      targetServerUrl: _currentTargetServerUrl ?? serverUrl,
-      type: 'call_candidate',
-      payload: {
-        'callId': _currentCallId,
-        'candidates': batch,
-      },
-    );
+    // Chunk candidates into small batches (max 3) and compress to stay far below PocketBase 5000 character limit
+    for (int i = 0; i < allCandidates.length; i += 3) {
+      final batch = allCandidates.sublist(i, (i + 3 > allCandidates.length) ? allCandidates.length : i + 3);
+      final jsonBatch = jsonEncode(batch);
+      final compressed = compressSdp(jsonBatch);
+
+      sendSignalingMessage(
+        roomId: _currentRoomId!,
+        targetServerUrl: _currentTargetServerUrl ?? serverUrl,
+        type: 'call_candidate',
+        payload: {
+          'callId': _currentCallId,
+          'candidates_z': compressed,
+          'candidates': batch,
+        },
+      );
+    }
   }
 
   /// Process remote hangup
@@ -596,7 +609,7 @@ class WebRTCCallManager {
         };
         _queuedIceCandidatesToSend.add(payload);
         if (_canSendIceCandidates) {
-          if (_queuedIceCandidatesToSend.length >= 8) {
+          if (_queuedIceCandidatesToSend.length >= 3) {
             _flushQueuedIceCandidates();
           } else {
             _scheduleIceCandidateFlush();
@@ -616,6 +629,14 @@ class WebRTCCallManager {
           _setCallState(CallState.ended);
           cleanup(resetStateToIdle: false);
         }
+      }
+    };
+
+    _peerConnection!.onIceConnectionState = (RTCIceConnectionState state) {
+      debugPrint("WebRTC IceConnectionState: $state");
+      if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _setCallState(CallState.connected);
       }
     };
 

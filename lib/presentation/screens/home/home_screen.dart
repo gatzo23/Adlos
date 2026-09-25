@@ -617,8 +617,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         msgType == 'call_hangup' ||
         msgType == 'call_reject') {
       if (!isMe) {
+        final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+        if (key.isEmpty) {
+          // This device is not part of this room / does not own the room key.
+          // Do not touch, process or delete this signaling message!
+          return;
+        }
+
+        bool handledSuccessfully = false;
         try {
-          final key = await EncryptionHelper.getRoomKey(incomingRoomId);
           final encryptedText = record.getStringValue('text');
           final decrypted = EncryptionHelper.decryptText(encryptedText, key, roomId: incomingRoomId);
           final payload = jsonDecode(decrypted) as Map<String, dynamic>;
@@ -763,8 +770,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             }
           } else if (msgType == 'call_candidate') {
             final callId = payload['callId']?.toString() ?? '';
-            if (payload['candidates'] is List) {
-              for (final item in (payload['candidates'] as List)) {
+            List candidatesList = [];
+            if (payload['candidates_z'] != null) {
+              try {
+                final decompressed = decompressSdp(payload['candidates_z']?.toString() ?? '');
+                final decoded = jsonDecode(decompressed);
+                if (decoded is List) candidatesList = decoded;
+              } catch (e) {
+                debugPrint("Error decompressing candidates_z: $e");
+              }
+            } else if (payload['candidates'] is List) {
+              candidatesList = payload['candidates'] as List;
+            }
+
+            if (candidatesList.isNotEmpty) {
+              for (final item in candidatesList) {
                 if (item is Map) {
                   final candidate = item['candidate']?.toString() ?? '';
                   final sdpMid = item['sdpMid']?.toString() ?? '';
@@ -817,14 +837,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             }
             await WebRTCCallManager().handleRemoteReject(callId: callId);
           }
+          handledSuccessfully = true;
         } catch (err) {
           debugPrint("Error handling WebRTC signaling message: $err");
         }
-        // Instantly delete / burn signaling records from PocketBase once processed by recipient
-        try {
-          await client.collection('messages').delete(recordId);
-          debugPrint("EPHEMERAL_RELAY: [BURN] WebRTC signal $msgType ($recordId) deleted by recipient.");
-        } catch (_) {}
+        // Instantly delete / burn signaling records from PocketBase once successfully processed by intended recipient
+        if (handledSuccessfully) {
+          try {
+            await client.collection('messages').delete(recordId);
+            debugPrint("EPHEMERAL_RELAY: [BURN] WebRTC signal $msgType ($recordId) deleted by recipient.");
+          } catch (_) {}
+        }
       }
       return;
     }
