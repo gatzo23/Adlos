@@ -1,77 +1,123 @@
-# Adlos 💬🤖🏠
+# Adlos 💬🔒🌐
 
-Adlos ist ein moderner, performanter und privatsphäre-fokussierter Messenger, der vollständig ohne Drittanbieter-Dienste auskommt. Die Datenhaltung läuft selbstgehostet auf deiner eigenen **PocketBase**-Instanz. 
+**Adlos** ist ein moderner, hochperformanter und kompromisslos privatsphäre-fokussierter **Ende-zu-Ende-verschlüsselter (E2EE) Messenger** für Android, iOS, Desktop (Linux, Windows, macOS) und Web.
 
-Zusätzlich bietet Adlos eine native Steuerung deines lokalen **Home Assistant**-Servers inklusive intelligentem Gemini-Kontext, lokalem Sprachassistenten und gerätebasierter **Ende-zu-Ende-Verschlüsselung (E2EE)**.
+Die Kommunikation läuft über eine leichtgewichtige **PocketBase**-Instanz als ephemeres Relay (Zero-Knowledge) – kombiniert mit einer offenen **Standard-Schnittstelle**, über die sich beliebige eigene Projekte, Server, KI-Agenten oder Smart-Home-Systeme wie ganz normale Chat-Kontakte anbinden lassen.
 
----
-
-## 📸 Screenshots
-
-Hier kannst du Screenshots deiner App platzieren (erstelle dazu einen Ordner `docs/screenshots/` in deinem Repository):
-
-| Startbildschirm | Chatverlauf & Audio | PIN-Sperre | Einstellungen & QR |
-| :---: | :---: | :---: | :---: |
-| ![Startbildschirm](./docs/screenshots/home_screen.png) | ![Chat-Ansicht](./docs/screenshots/chat_screen.png) | ![PIN-Sperre](./docs/screenshots/pin_lock.png) | ![Einstellungen](./docs/screenshots/settings.png) |
-
-*(Ersetze die Bilder einfach mit Screenshots deines Handys unter den angegebenen Pfaden!)*
+> 🚀 **Sofort startklar (Out-of-the-Box):** Adlos ist standardmäßig bereits mit der öffentlichen Relay-Instanz **`https://pb.adlos.de`** vorkonfiguriert. Du kannst die App direkt installieren, einen Benutzernamen wählen und **sofort loslegen** – ganz ohne eigene Server-Einrichtung! Wer möchte, kann jederzeit einen eigenen PocketBase-Server eintragen oder nahtlos umziehen.
 
 ---
 
-## 🚀 Hauptfeatures
+## ✨ Hauptfeatures der aktuellen Version
 
-### 1. Ende-zu-Ende-Verschlüsselung (E2EE) 🔒🔑
-* **AES-256 Verschlüsselung:** Nachrichten werden lokal auf dem Gerät ver- und entschlüsselt. Auf deinem PocketBase-Server liegt nur unleserlicher Zeichensalat.
-* **Sicherer QR-Schlüsselaustausch:** Neue Räume erzeugen einen lokalen Schlüssel. Andere Teilnehmer scannen einfach den Einladungs-QR-Code (`adlos://join?room=...&key=...`), um dem verschlüsselten Chat beizutreten. Der Schlüssel verlässt die Geräte nie über das Internet.
+### 1. Ende-zu-Ende-Verschlüsselung (E2EE) & Ephemeral Relay 🔒🧹
+* **AES-256-CBC Verschlüsselung:** Alle Nachrichten, Fotos, Videos, Sprachnachrichten, Dokumente, Profilbilder und Aufgaben werden lokal auf dem Endgerät ver- und entschlüsselt.
+* **Ephemeral Zero-Storage Relay:** Der PocketBase-Server dient lediglich als flüchtiger Briefkasten. Direkt-Nachrichten werden nach Empfang automatisch vom Server gelöscht (Gruppen-Nachrichten nach 24h TTL). Die Datenhaltung erfolgt lokal in einer schnellen **SQLite-Datenbank** auf deinem Gerät.
+* **Sicherer QR-Schlüsselaustausch & Handshake:** Kontakte und Gruppen werden per QR-Code gekoppelt. Der symmetrische Raumschlüssel wird direkt ausgehandelt und verlässt die Geräte niemals unverschlüsselt.
 
-### 2. PIN-Schutz & Diskrete Notfall-Löschung (Duress PIN) 🛡️🤫
-* **Individueller Raumschutz:** Sichere sensible Chats mit einer gerätelokalen 4-stelligen PIN ab.
-* **Heimlicher Lösch-PIN (Duress):** Falls du gezwungen wirst, einen Chat zu öffnen, gibst du deine geheime Lösch-PIN ein. Die App zeigt unauffällig "PIN ungültig!" an, löscht aber im Hintergrund sofort den Raum und alle lokalen Schlüssel restlos von deinem Telefon. Der Raum verschwindet sofort spurlos aus der Übersicht.
+### 2. Sofort loslegen, Self-Hosting & Föderation 🌐🔄
+* **Vorkonfigurierte Datenbank:** Dank `https://pb.adlos.de` als Standard-Server funktioniert Adlos direkt nach der Installation ohne Konfigurationsaufwand.
+* **100 % Self-Hosting & Server-übergreifend:** Jeder Nutzer kann in den Einstellungen seinen eigenen PocketBase-Server hinterlegen. Kontakte auf unterschiedlichen PocketBase-Instanzen können problemlos miteinander chatten.
+* **Zero-Disruption Server-Migration:** Wechselst du deinen PocketBase-Server, informiert Adlos automatisch und verschlüsselt deine bestehenden Kontakte über deine neue Server-Adresse.
 
-### 3. Native Home Assistant Sprachsteuerung 🎤🏠
-* **WAV-Sprachnachrichten:** Nimm Sprachnachrichten direkt im Home Assistant Chatraum auf.
-* **Lokales Speech-to-Text:** Die Audiodateien werden direkt an deine lokale Home Assistant Instanz gesendet, transkribiert und durch Gemini ausgewertet.
-* **Stabiler Hintergrunddienst:** Durch Ignorieren der Android-Akkusparoptionen läuft der Service nachts absolut stabil weiter, damit du keine Nachrichten oder Smart-Home-Events verpasst.
+### 3. HD Sprach- & Videoanrufe (WebRTC) 📞🎥
+* **Verschlüsselte P2P-Calls:** Integrierte Audio- und Videoanrufe direkt aus dem Chat heraus.
+* **Mobilfunk- & 5G-optimiert:** Opus HD-Audioprofil (64 kbps, In-Band FEC gegen Paketverlust), gebündeltes ICE-Candidate-Signaling und automatische Glare-Auflösung.
+* **Integrierter TURN/STUN-Support:** Zuverlässiger Verbindungsaufbau auch hinter strikten NATs/Firewalls (inkl. Option für eigene TURN-Server in den Einstellungen).
 
-### 4. Intelligenter Live-Systemkontext 🗓️ Garmin 🔋
-* Jede Frage an den Home Assistant Sprachassistenten wird automatisch im Hintergrund mit Live-Daten angereichert:
-  * **Gesundheit & Fitness:** Garmin Body Battery, Schlaf-Score, HRV-Status und letzte Aktivitäten.
-  * **Kalender-Integration:** Parallele Abfrage aller 8 konfigurierten Google-/Lokalkalender für heute und morgen.
-  * **Smart Home Zustand:** Status von Alarmanlage, offenen Fenstern/Türen, Lichtern und Temperaturen.
-  * Gemini kann dir dadurch sofort Fragen beantworten wie: *„Welche Termine habe ich heute?“* oder *„Wie war mein Schlaf und brennt im Haus noch Licht?“*.
+### 4. Multi-Device, Web-App & Adaptives Desktop-Layout 💻📱
+* **Adaptive Clean Architecture:** Auf Smartphones nutzt Adlos eine fokussierte mobile Navigation, auf Tablets, Desktops und im Web ($\ge 768\,\text{px}$) automatisch ein modernes **Master-Detail-Split-View-Layout**.
+* **QR-Code Web-Pairing mit PIN:** Starte die Web- oder Desktop-App, scanne den angezeigten QR-Code mit deinem Smartphone und vergib eine temporäre PIN – dein Konto inkl. Kontakten und Schlüsseln wird Ende-zu-Ende-verschlüsselt übertragen.
+* **Ephemeral Desktop/Web-Session:** Aus Sicherheitsgründen wird die Sitzung im Web/Desktop beim Schließen des Fensters automatisch zurückgesetzt.
+* **Echtzeit Gerätesynchronisation:** Mehrere gekoppelte Geräte synchronisieren Kontakte, Schlüssel und ausgehende Nachrichten über einen verschlüsselten Sync-Kanal.
 
-### 5. Echtzeit-Nachrichten & Medien 🔗📸
-* **Optimistic UI:** Eigene Nachrichten werden sofort ohne Serververzögerung gerendert.
-* **Kamera-Snapshot-Viewer:** Lokale Kamera-Snapshots aus Home Assistant (z.B. bei Klingeln) werden direkt formatiert als klickbare Bilderbubbles im Chat gerendert.
-* **Notification Badges:** Rote Live-Zähler auf dem Startbildschirm informieren dich in Echtzeit über ungelesene Nachrichten pro Raum.
-
----
-
-## 🛠️ Technologie-Stack
-
-* **Frontend:** Flutter (Dart)
-* **Datenbank & Backend:** PocketBase (Self-hosted Go/SQLite Backend)
-* **Smart Home Integration:** Home Assistant REST & WebSocket API
-* **Kryptographie:** `encrypt` Paket (AES-CBC 256-Bit mit zufälligen IVs)
-* **Lokaler Speicher:** SharedPreferences
+### 5. Reiche Medien, Gruppen, Aufgaben & Standort 📸📍✅
+* **Vielseitige Nachrichtenformate:** Text, Sprachnachrichten, Fotos, komprimierte Videos (mit Vorschau-Thumbnails), beliebige Dateien, **OpenStreetMap-Standortfreigabe** sowie Empfang von Inhalten direkt über das **Android Share Sheet**.
+* **Interaktive Aufgaben & Kalender (`AdlosCal`):** Erstelle und teile Aufgaben-Karten (mit Fälligkeitsdatum, Notizen und Fotoanhängen) direkt im Chat oder synchronisiere sie per Deep-Link/ContentProvider mit `AdlosCal`.
+* **PIN-Sperre & Diskrete Notfall-Löschung (Duress-PIN):** Schütze die App oder einzelne Räume per PIN. Bei Eingabe einer geheimen Notfall-PIN (Duress) täuscht die App einen Fehlschlag vor, löscht im Hintergrund jedoch sofort den Raum samt Schlüsseln restlos vom Gerät.
+* **Signal-Style Zero-Knowledge Push (`pb_hooks`):** Weckt Android-Geräte über FCM-Topics in Sekundenbruchteilen auf, **ohne** dass Nachrichteninhalte, Absendernamen oder Bilder an Google übertragen werden.
+* **Mehrsprachig:** Vollständige Lokalisierung in **Deutsch (DE)** und **Englisch (EN)**.
 
 ---
 
-## ⚙️ Einrichtung & Installation
+## 🔌 Offene Adlos Standard-Schnittstelle (Bot- & Service-Protokoll)
 
-### Voraussetzungen
-1. Eine laufende **PocketBase**-Instanz (z. B. auf einem Server oder Raspberry Pi).
-2. Eine **Home Assistant**-Instanz mit eingerichtetem Long-Lived Access Token (LLAT) und Sprachassistenten (z. B. Gemini/Google AI).
+Adlos ist nicht auf menschliche Kontakte beschränkt: Über die **integrierte Standard-Schnittstelle** kann sich **jedes externe Projekt, Skript, Server-Monitoring, KI-System oder Smart-Home** nahtlos an Adlos anschließen. Externe Dienste verhalten sich im Messenger exakt wie ein normaler Kontakt.
 
-### Installation der App
-1. Lade dir das Repository herunter:
-   ```bash
-   git clone https://github.com/gatzo23/chad.git adlos
-   cd adlos
-   ```
-2. Baue die APK für dein Android-Gerät:
-   ```bash
-   flutter build apk --release
-   ```
-3. Installiere die APK auf deinem Smartphone.
-4. Trage beim ersten Start deine PocketBase-URL, deine Home Assistant IP und deinen Access-Token in den App-Einstellungen (Zahnrad-Symbol oben rechts) ein.
+### Beispiel-Projekte & Offizielle Integrationen
+* 🏠 **[adloshacs](https://github.com/gatzo23/adloshacs) (Home Assistant HACS Integration):** Verbindet Home Assistant per 3-Sekunden-QR-Scan Ende-zu-Ende-verschlüsselt mit Adlos – für bidirektionalen Assist-Chat, Kamera-Snapshots bei Türklingeln und Echtzeit-Push.
+* 🖥️ **[adlosmcp](https://github.com/gatzo23/adlosmcp) (Adlos MCP Host-Server für Linux/Ubuntu, Windows 11 & macOS):** Steuert Server, Desktop-PCs und Workstations plattformübergreifend unter **Linux/Ubuntu, Windows 11 und macOS** (VirtualBox VMs, Docker/Portainer-Container, System- & Security-Updates sowie Desktop-Apps) per KI/MCP Ende-zu-Ende-verschlüsselt von unterwegs – komplett ohne Port-Forwarding im Router.
+
+### Wie eigene Projekte angebunden werden können
+Externe Dienste können auf zwei Wegen mit Adlos kommunizieren:
+
+#### Variante A: Über das PocketBase-Relay (Kein Port-Forwarding nötig, 100 % E2EE)
+Dein Dienst generiert eine eigene `contact_id` und zeigt einen QR-Code im Standard-JSON-Format an:
+```json
+{
+  "action": "adlos_contact",
+  "id": "mein_server_bot_123",
+  "name": "Mein Server Bot",
+  "server": "https://pb.adlos.de"
+}
+```
+1. **QR-Scan & Automatischer Handshake:** Scannt der Nutzer den QR-Code in Adlos, sendet die App automatisch eine Nachricht vom Typ `"handshake"` in den gemeinsamen Raum (`deriveRoomId(userId, botId)`), die den frisch generierten AES-256 `room_key` enthält.
+2. **Bidirektionaler E2EE-Chat:** Dein Dienst abonniert über die PocketBase Realtime-API (SSE) oder per Polling die Collection `messages` für diesen Raum, entschlüsselt eingehende Befehle mit dem `room_key` und sendet Antworten oder Bilder/Videos ebenfalls AES-256-verschlüsselt zurück.
+
+#### Variante B: Direkt per HTTP-Webhook / REST-Service (`adlos_bot`)
+Alternativ kann ein Dienst per QR-Code (`action: "adlos_bot"` oder URI `adlos://bot?name=...&url=...&token=...&key=...`) als direkter Webhook-Bot eingebunden werden:
+```json
+{
+  "action": "adlos_bot",
+  "id": "custom_service",
+  "name": "Mein Webhook-Dienst",
+  "url": "https://mein-dienst.lokal/api/webhook/xyz",
+  "token": "optionaler_bearer_token",
+  "encryption_key": "optionaler_aes_key"
+}
+```
+* **Ausgehend (App ➔ Dienst):** Adlos sendet Nachrichten als HTTP `POST` (JSON mit `action: "message"`, `text`, `sender_id`, `room_id`, `timestamp` und optionalem `Authorization: Bearer <token>` Header) an die angegebene URL.
+* **Eingehend (Dienst ➔ App):** Die Antwort kann direkt im HTTP-Response-Body (`{"text": "Antwort...", "image": "..."}`) oder asynchron über einen SSE-Stream (`?mode=stream`) bzw. Backlog-Polling (`?mode=poll`) geliefert werden.
+
+---
+
+## 🛠️ Technologie-Stack & Architektur
+
+* **Framework:** Flutter / Dart (Android, iOS, Linux, Windows, macOS, Web)
+* **Architektur:** Clean / Layered Architecture (`domain/`, `data/`, `core/`, `presentation/`)
+* **Backend / Relay:** [PocketBase](https://pocketbase.io/) (vorkonfiguriert auf `https://pb.adlos.de` oder Self-Hosted)
+* **Lokale Persistenz:** SQLite (`sqflite` / `sqflite_common_ffi`) & `SharedPreferences`
+* **Kryptographie:** `encrypt` (AES-256-CBC mit zufälligen 16-Byte IVs, SHA-256 Key-Derivation)
+* **Echtzeit-Telefonie:** `flutter_webrtc` (P2P Audio/Video, Opus HD, STUN/TURN)
+* **Push-Benachrichtigungen:** Signal-Style Zero-Knowledge FCM Wakeup (`pb_hooks/`) + lokaler Hintergrunddienst
+
+---
+
+## ⚙️ Installation & Start
+
+### 1. Mobile & Desktop (Flutter Build)
+```bash
+git clone https://github.com/gatzo23/Adlos.git
+cd Adlos
+flutter pub get
+
+# Android APK bauen
+flutter build apk --release
+
+# Linux Desktop bauen
+flutter build linux --release
+```
+Nach der Installation kannst du direkt starten – `https://pb.adlos.de` ist bereits als Standard-Server aktiv.
+
+### 2. Web-App via Docker starten
+Das Projekt enthält ein fertiges Docker-Setup (`Dockerfile`, `docker-compose.yml`, `nginx.conf`), um die Adlos Web-App im eigenen Netzwerk oder auf einem Server bereitzustellen:
+```bash
+docker compose up -d --build
+```
+Die Web-App ist anschließend unter **`http://localhost:8190`** erreichbar und zeigt direkt den QR-Code zum Koppeln mit deinem Smartphone an.
+
+### 3. Eigene PocketBase-Instanz (Optional)
+Wenn du deinen eigenen Relay-Server betreiben möchtest:
+1. Starte eine [PocketBase](https://pocketbase.io/)-Instanz mit einer `messages`-Collection (`room`, `text`, `type`, `sender`, `file`).
+2. *(Optional)* Lege die Skripte aus [`pb_hooks/`](./pb_hooks/README.md) neben deine PocketBase-Binary, um Zero-Knowledge FCM-Push-Benachrichtigungen zu aktivieren.
+3. Trage deine Server-URL in den Adlos-Einstellungen unter **PocketBase Server-URL** ein.
