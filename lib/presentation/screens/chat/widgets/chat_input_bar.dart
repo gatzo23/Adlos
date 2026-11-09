@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/app_localizations.dart';
 
 class ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
@@ -43,10 +44,10 @@ class ChatInputBar extends StatelessWidget {
               children: [
                 const Icon(Icons.edit, size: 16, color: Color(0xFF00E5FF)),
                 const SizedBox(width: 8),
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Nachricht bearbeiten',
-                    style: TextStyle(color: Color(0xFF00E5FF), fontSize: 13, fontWeight: FontWeight.bold),
+                    tr('Nachricht bearbeiten', 'Edit message'),
+                    style: const TextStyle(color: Color(0xFF00E5FF), fontSize: 13, fontWeight: FontWeight.bold),
                   ),
                 ),
                 if (onCancelEdit != null)
@@ -86,7 +87,7 @@ class ChatInputBar extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        uploadStatusText.isNotEmpty ? uploadStatusText : 'Lade hoch...',
+                        uploadStatusText.isNotEmpty ? uploadStatusText : tr('Lade hoch...', 'Uploading...'),
                         style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -128,7 +129,7 @@ class ChatInputBar extends StatelessWidget {
                   onSubmitted: (_) => onSend(),
                   textInputAction: TextInputAction.send,
                   decoration: InputDecoration(
-                    hintText: 'Nachricht oder Link...',
+                    hintText: tr('Nachricht oder Link...', 'Message or link...'),
                     hintStyle: const TextStyle(color: Colors.white38),
                     filled: true,
                     fillColor: const Color(0xFF12202C),

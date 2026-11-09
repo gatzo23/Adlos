@@ -35,6 +35,7 @@ import '../../../core/theme/color_utils.dart';
 import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/media_save_service.dart';
 import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -432,8 +433,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (isMedia)
               ListTile(
                 leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-                title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+                title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'), style: const TextStyle(color: Colors.white60, fontSize: 12)),
                 onTap: () {
                   Navigator.pop(context);
                   _saveMediaToGallery(message, type, fileUrl);
@@ -442,7 +443,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (isMedia && type == 'image')
               ListTile(
                 leading: const Icon(Icons.share_rounded, color: Colors.white),
-                title: const Text('Foto weiterleiten / teilen'),
+                title: Text(tr('Foto weiterleiten / teilen', 'Forward / share photo')),
                 onTap: () {
                   Navigator.pop(context);
                   showSharePhotoModal(
@@ -458,7 +459,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (canEdit)
               ListTile(
                 leading: const Icon(Icons.edit, color: Colors.blueAccent),
-                title: const Text('Bearbeiten'),
+                title: Text(tr('Bearbeiten', 'Edit')),
                 onTap: () {
                   Navigator.pop(context);
                   setState(() {
@@ -470,35 +471,35 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (decryptedText.isNotEmpty && decryptedText != fileUrl)
               ListTile(
                 leading: const Icon(Icons.copy),
-                title: const Text('Text kopieren'),
+                title: Text(tr('Text kopieren', 'Copy text')),
                 onTap: () {
                   Navigator.pop(context);
                   Clipboard.setData(ClipboardData(text: decryptedText));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('In Zwischenablage kopiert')),
+                    SnackBar(content: Text(tr('In Zwischenablage kopiert', 'Copied to clipboard'))),
                   );
                 },
               ),
             if (isMe)
               ListTile(
                 leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                title: const Text('Nachricht löschen', style: TextStyle(color: Colors.redAccent)),
+                title: Text(tr('Nachricht löschen', 'Delete message'), style: const TextStyle(color: Colors.redAccent)),
                 onTap: () async {
                   Navigator.pop(context);
                   final confirm = await showDialog<bool>(
                     context: context,
                     builder: (ctx) => AlertDialog(
                       backgroundColor: const Color(0xFF1E293B),
-                      title: const Text('Nachricht löschen?'),
-                      content: const Text('Möchtest du diese Nachricht wirklich löschen?'),
+                      title: Text(tr('Nachricht löschen?', 'Delete message?')),
+                      content: Text(tr('Möchtest du diese Nachricht wirklich löschen?', 'Do you really want to delete this message?')),
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(ctx, false),
-                          child: const Text('Abbrechen'),
+                          child: Text(tr('Abbrechen', 'Cancel')),
                         ),
                         TextButton(
                           onPressed: () => Navigator.pop(ctx, true),
-                          child: const Text('Löschen', style: TextStyle(color: Colors.redAccent)),
+                          child: Text(tr('Löschen', 'Delete'), style: const TextStyle(color: Colors.redAccent)),
                         ),
                       ],
                     ),
@@ -526,7 +527,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(type == 'video' ? 'Video wird geladen & gespeichert...' : 'Foto wird gespeichert...'),
+          content: Text(type == 'video' ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...') : tr('Foto wird gespeichert...', 'Saving photo...')),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -566,7 +567,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       widget.roomId.startsWith('self_') ||
       widget.roomId == EncryptionHelper.deriveRoomId(myContactId, myContactId) ||
       widget.roomName.contains('(Du)') ||
-      widget.roomName.toLowerCase().contains('notizen');
+      widget.roomName.contains('(You)') ||
+      widget.roomName.toLowerCase().contains('notizen') ||
+      widget.roomName.toLowerCase().contains('notes');
 
   bool get _isHomeAssistantRoom {
     if (isHomeAssistantContact(_localContact)) return true;
@@ -828,7 +831,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+          SnackBar(content: Text(tr('Video wird geladen und entschlüsselt...', 'Loading and decrypting video...')), duration: const Duration(seconds: 2)),
         );
       }
 
@@ -849,7 +852,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             VideoThumbnailHelper.generateAndCacheThumbnail(localFile.path, customKey: url);
           } catch (_) {}
         } else {
-          throw Exception('Download fehlgeschlagen (Status: ${response.statusCode})');
+          throw Exception('Download failed (Status: ${response.statusCode})');
         }
       }
 
@@ -867,7 +870,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       debugPrint("Fehler beim Abspielen des Videos: $e");
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Video konnte nicht geladen werden: $e')),
+          SnackBar(content: Text(tr('Video konnte nicht geladen werden: $e', 'Video could not be loaded: $e'))),
         );
       }
     }
@@ -1066,7 +1069,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (!serviceEnabled) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Standortdienste sind deaktiviert. Bitte aktiviere GPS.')),
+            SnackBar(content: Text(tr('Standortdienste sind deaktiviert. Bitte aktiviere GPS.', 'Location services are disabled. Please enable GPS.'))),
           );
         }
         return;
@@ -1078,7 +1081,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (permission == LocationPermission.denied) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Standortberechtigung wurde abgelehnt.')),
+              SnackBar(content: Text(tr('Standortberechtigung wurde abgelehnt.', 'Location permission was denied.'))),
             );
           }
           return;
@@ -1088,7 +1091,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (permission == LocationPermission.deniedForever) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Standortberechtigung ist dauerhaft verweigert. Bitte in den Systemeinstellungen aktivieren.')),
+            SnackBar(content: Text(tr('Standortberechtigung ist dauerhaft verweigert. Bitte in den Systemeinstellungen aktivieren.', 'Location permission is permanently denied. Please enable it in system settings.'))),
           );
         }
         return;
@@ -1096,15 +1099,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Row(
               children: [
-                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
-                SizedBox(width: 12),
-                Text('Standort wird ermittelt...'),
+                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                const SizedBox(width: 12),
+                Text(tr('Standort wird ermittelt...', 'Getting location...')),
               ],
             ),
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           ),
         );
       }
@@ -1119,7 +1122,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       debugPrint("Fehler beim Ermitteln des Standorts: $e");
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Standort konnte nicht ermittelt werden: $e')),
+          SnackBar(content: Text(tr('Standort konnte nicht ermittelt werden: $e', 'Could not get location: $e'))),
         );
       }
     }
@@ -1191,7 +1194,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         setState(() {
           _isUploading = true;
           _uploadProgress = 0.2;
-          _uploadStatusText = 'Sprachnachricht wird verschlüsselt...';
+          _uploadStatusText = tr('Sprachnachricht wird verschlüsselt...', 'Encrypting voice message...');
         });
       }
 
@@ -1237,7 +1240,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               setState(() {
                 _uploadProgress = 0.2 + (prog * 0.75);
                 final percent = (prog * 100).toInt();
-                _uploadStatusText = 'Sprachnachricht wird übertragen... $percent%';
+                _uploadStatusText = tr('Sprachnachricht wird übertragen... $percent%', 'Uploading voice message... $percent%');
               });
             }
           },
@@ -1271,7 +1274,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() {
             _uploadProgress = 1.0;
-            _uploadStatusText = 'Sprachnachricht gesendet!';
+            _uploadStatusText = tr('Sprachnachricht gesendet!', 'Voice message sent!');
           });
         }
 
@@ -1305,7 +1308,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() { _isUploading = false; });
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Fehler beim Senden der Sprachnachricht: $e')),
+            SnackBar(content: Text(tr('Fehler beim Senden der Sprachnachricht: $e', 'Error sending voice message: $e'))),
           );
         }
       } finally {
@@ -1336,7 +1339,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (camStatus.isDenied || camStatus.isPermanentlyDenied) {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
+                  SnackBar(content: Text(tr('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.', 'Camera permission was denied. Please allow it in settings.'))),
                 );
               }
               return;
@@ -1367,7 +1370,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         setState(() {
           _isUploading = true;
           _uploadProgress = 0.05;
-          _uploadStatusText = isVideo ? 'Video wird vorbereitet...' : 'Bild wird vorbereitet...';
+          _uploadStatusText = isVideo ? tr('Video wird vorbereitet...', 'Preparing video...') : tr('Bild wird vorbereitet...', 'Preparing image...');
         });
       }
 
@@ -1379,7 +1382,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() {
             _uploadProgress = 0.15;
-            _uploadStatusText = 'Video wird komprimiert...';
+            _uploadStatusText = tr('Video wird komprimiert...', 'Compressing video...');
           });
         }
         try {
@@ -1416,8 +1419,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           if (mounted) {
             setState(() { _isUploading = false; });
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Video ist zu groß (> 5 MB). Bitte ein kürzeres Video wählen.'),
+              SnackBar(
+                content: Text(tr('Video ist zu groß (> 5 MB). Bitte ein kürzeres Video wählen.', 'Video is too large (> 5 MB). Please choose a shorter video.')),
                 backgroundColor: Colors.redAccent,
               ),
             );
@@ -1428,7 +1431,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() {
             _uploadProgress = 0.15;
-            _uploadStatusText = 'Bild wird optimiert...';
+            _uploadStatusText = tr('Bild wird optimiert...', 'Optimizing image...');
           });
         }
         try {
@@ -1449,7 +1452,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) {
         setState(() {
           _uploadProgress = 0.3;
-          _uploadStatusText = 'Wird verschlüsselt...';
+          _uploadStatusText = tr('Wird verschlüsselt...', 'Encrypting...');
         });
       }
 
@@ -1554,7 +1557,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) {
         setState(() {
           _uploadProgress = 0.35;
-          _uploadStatusText = 'Wird hochgeladen... 0%';
+          _uploadStatusText = tr('Wird hochgeladen... 0%', 'Uploading... 0%');
         });
       }
 
@@ -1575,7 +1578,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final percent = (prog * 100).toInt();
                 final sentStr = (sent / (1024 * 1024)).toStringAsFixed(1);
                 final totalStr = (total / (1024 * 1024)).toStringAsFixed(1);
-                _uploadStatusText = 'Wird hochgeladen... $percent% ($sentStr / $totalStr MB)';
+                _uploadStatusText = tr('Wird hochgeladen... $percent% ($sentStr / $totalStr MB)', 'Uploading... $percent% ($sentStr / $totalStr MB)');
               });
             }
           },
@@ -1618,7 +1621,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() {
             _uploadProgress = 1.0;
-            _uploadStatusText = 'Erfolgreich hochgeladen!';
+            _uploadStatusText = tr('Erfolgreich hochgeladen!', 'Uploaded successfully!');
           });
         }
 
@@ -1650,7 +1653,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (mounted) {
           setState(() { _isUploading = false; });
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Fehler beim Senden: $e')),
+            SnackBar(content: Text(tr('Fehler beim Senden: $e', 'Error sending: $e'))),
           );
         }
       }
@@ -1659,7 +1662,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (mounted) {
         setState(() { _isUploading = false; });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Fehler bei Medienauswahl: $e')),
+          SnackBar(content: Text(tr('Fehler bei Medienauswahl: $e', 'Error selecting media: $e'))),
         );
       }
     }
@@ -1689,13 +1692,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.attach_file_rounded, color: Color(0xFF00E5FF), size: 22),
-                  SizedBox(width: 10),
+                  const Icon(Icons.attach_file_rounded, color: Color(0xFF00E5FF), size: 22),
+                  const SizedBox(width: 10),
                   Text(
-                    'Anhang hinzufügen',
-                    style: TextStyle(
+                    tr('Anhang hinzufügen', 'Add attachment'),
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -1711,7 +1714,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: _buildAttachmentGridItem(
                       icon: Icons.photo_library_rounded,
                       gradient: const [Color(0xFF0EA5E9), Color(0xFF06B6D4)],
-                      label: 'Foto',
+                      label: tr('Foto', 'Photo'),
                       onTap: () {
                         Navigator.pop(context);
                         _pickAndSendMedia(ImageSource.gallery, false);
@@ -1733,7 +1736,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: _buildAttachmentGridItem(
                       icon: Icons.camera_alt_rounded,
                       gradient: const [Color(0xFF38BDF8), Color(0xFF0284C7)],
-                      label: 'Kamera',
+                      label: tr('Kamera', 'Camera'),
                       onTap: () {
                         Navigator.pop(context);
                         _pickAndSendMedia(ImageSource.camera, false);
@@ -1750,7 +1753,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: _buildAttachmentGridItem(
                       icon: Icons.videocam_rounded,
                       gradient: const [Color(0xFF34D399), Color(0xFF0D9488)],
-                      label: 'Cam-Video',
+                      label: tr('Cam-Video', 'Cam Video'),
                       onTap: () {
                         Navigator.pop(context);
                         _pickAndSendMedia(ImageSource.camera, true);
@@ -1761,7 +1764,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: _buildAttachmentGridItem(
                       icon: Icons.event_available_rounded,
                       gradient: const [Color(0xFF00B4D8), Color(0xFF10B981)],
-                      label: 'Aufgabe',
+                      label: tr('Aufgabe', 'Task'),
                       onTap: () {
                         Navigator.pop(context);
                         showDialog(
@@ -1782,7 +1785,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     child: _buildAttachmentGridItem(
                       icon: Icons.location_on_rounded,
                       gradient: const [Color(0xFFFF7043), Color(0xFFE64A19)],
-                      label: 'Standort',
+                      label: tr('Standort', 'Location'),
                       onTap: () {
                         Navigator.pop(context);
                         _shareLocation();
@@ -1944,9 +1947,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 child: const Icon(Icons.lock_outline, size: 48, color: Color(0xFF00E5FF)),
               ),
               const SizedBox(height: 24),
-              const Text(
-                'PIN eingeben',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+              Text(
+                tr('PIN eingeben', 'Enter PIN'),
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
               ),
               const SizedBox(height: 24),
               SizedBox(
@@ -2003,7 +2006,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Chat wurde vom Gerät gelöscht.')),
+                            SnackBar(content: Text(tr('Chat wurde vom Gerät gelöscht.', 'Chat was deleted from the device.'))),
                           );
                           Navigator.pop(context, true);
                         }
@@ -2011,10 +2014,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         _pinInputController.clear();
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Falsche PIN'),
+                            SnackBar(
+                              content: Text(tr('Falsche PIN', 'Wrong PIN')),
                               backgroundColor: Colors.redAccent,
-                              duration: Duration(seconds: 2),
+                              duration: const Duration(seconds: 2),
                             ),
                           );
                         }
@@ -2041,7 +2044,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     if (!ok) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Konnte Anruf nicht starten (Berechtigung verweigert oder Fehler)')),
+          SnackBar(content: Text(tr('Konnte Anruf nicht starten (Berechtigung verweigert oder Fehler)', 'Could not start call (permission denied or error)'))),
         );
       }
       return;
@@ -2119,7 +2122,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   children: [
                     Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
                     if (_isSelfRoom)
-                      const Text('Notizen an mich', style: TextStyle(fontSize: 11, color: Colors.white38)),
+                      Text(tr('Notizen an mich', 'Notes to self'), style: const TextStyle(fontSize: 11, color: Colors.white38)),
                   ],
                 ),
               ],
@@ -2130,19 +2133,19 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           if (!widget.isGroup && !_isSelfRoom && !_isHomeAssistantRoom) ...[
             IconButton(
               icon: const Icon(Icons.phone_rounded, color: Color(0xFF00E5FF)),
-              tooltip: 'Sprachanruf',
+              tooltip: tr('Sprachanruf', 'Voice call'),
               onPressed: () => _startCall(isVideo: false),
             ),
             IconButton(
               icon: const Icon(Icons.videocam_rounded, color: Color(0xFF00E5FF)),
-              tooltip: 'Videoanruf',
+              tooltip: tr('Videoanruf', 'Video call'),
               onPressed: () => _startCall(isVideo: true),
             ),
           ],
           if (widget.isGroup)
             IconButton(
               icon: const Icon(Icons.person_add_alt_1),
-              tooltip: 'Kontakte zur Gruppe hinzufügen',
+              tooltip: tr('Kontakte zur Gruppe hinzufügen', 'Add contacts to group'),
               onPressed: () => _showAddContactsToGroupDialog(_roomKey ?? ''),
             ),
           IconButton(
@@ -2163,17 +2166,17 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final type = message.getStringValue('type');
                 
                 if (type == 'handshake') {
-                  return const Center(
+                  return Center(
                     child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12.0),
+                      padding: const EdgeInsets.symmetric(vertical: 12.0),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.lock, size: 14, color: Colors.white30),
-                          SizedBox(width: 6),
+                          const Icon(Icons.lock, size: 14, color: Colors.white30),
+                          const SizedBox(width: 6),
                           Text(
-                            'Sicherer Chat gestartet',
-                            style: TextStyle(color: Colors.white30, fontSize: 13, fontStyle: FontStyle.italic),
+                            tr('Sicherer Chat gestartet', 'Secure chat started'),
+                            style: const TextStyle(color: Colors.white30, fontSize: 13, fontStyle: FontStyle.italic),
                           ),
                         ],
                       ),
@@ -2231,7 +2234,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 }
                 final isEdited = createdDate != null && updatedDate != null && updatedDate.difference(createdDate).inSeconds > 1;
                 if (isEdited) {
-                  timeText += ' (bearbeitet)';
+                  timeText += tr(' (bearbeitet)', ' (edited)');
                 }
 
                 String fileUrl = '';

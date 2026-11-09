@@ -16,6 +16,7 @@ import '../../domain/repositories/i_contact_repository.dart';
 import '../../core/session/user_session.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 import '../services/home_assistant_service.dart';
 import 'task_repository.dart';
 
@@ -50,7 +51,8 @@ class ContactRepository implements IContactRepository {
     final currentServer = prefs.getString('server_url') ?? serverUrl;
 
     if (savedMyId.isNotEmpty) {
-      final selfName = savedMyName.isNotEmpty ? '$savedMyName (Du)' : 'Notizen (Du)';
+      final youLabel = tr('Du', 'You');
+      final selfName = savedMyName.isNotEmpty ? '$savedMyName ($youLabel)' : tr('Notizen (Du)', 'Notes (You)');
       final selfIndex = list.indexWhere((c) => c.id == savedMyId || c.isSelf);
       final myAvatar = prefs.getString('my_avatar_base64');
       final selfContact = Contact(

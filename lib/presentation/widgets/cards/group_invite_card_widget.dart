@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/sync_service.dart';
 
@@ -25,10 +26,10 @@ class GroupInviteCardWidget extends StatelessWidget {
     try {
       data = jsonDecode(textPayload);
     } catch (_) {
-      data = {'name': 'Gruppe', 'id': '', 'home_server': ''};
+      data = {'name': tr('Gruppe', 'Group'), 'id': '', 'home_server': ''};
     }
 
-    final groupName = data['name']?.toString() ?? 'Gruppe';
+    final groupName = data['name']?.toString() ?? tr('Gruppe', 'Group');
     final groupId = data['id']?.toString() ?? '';
     final groupKey = data['group_key']?.toString() ?? '';
     final homeServer = data['home_server']?.toString() ?? '';
@@ -63,7 +64,7 @@ class GroupInviteCardWidget extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Gruppeneinladung', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+                    Text(tr('Gruppeneinladung', 'Group invitation'), style: const TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
                     Text(groupName, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white), maxLines: 1, overflow: TextOverflow.ellipsis),
                   ],
                 ),
@@ -72,7 +73,7 @@ class GroupInviteCardWidget extends StatelessWidget {
           ),
           if (invitedBy.isNotEmpty) ...[
             const SizedBox(height: 6),
-            Text('Eingeladen von: $invitedBy', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+            Text(tr('Eingeladen von: $invitedBy', 'Invited by: $invitedBy'), style: const TextStyle(fontSize: 12, color: Colors.white70)),
           ],
           const SizedBox(height: 10),
           SizedBox(
@@ -83,7 +84,7 @@ class GroupInviteCardWidget extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 8),
               ),
               icon: const Icon(Icons.chat, size: 16),
-              label: const Text('Gruppe öffnen', style: TextStyle(fontSize: 13)),
+              label: Text(tr('Gruppe öffnen', 'Open group'), style: const TextStyle(fontSize: 13)),
               onPressed: groupId.isNotEmpty
                   ? () async {
                       if (groupKey.isNotEmpty) {

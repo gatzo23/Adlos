@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+import 'package:image/image.dart' as img;
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:open_filex/open_filex.dart';
@@ -11,8 +14,12 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../../domain/models/contact.dart';
 import '../../../data/repositories/contact_repository.dart';
+import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
+import '../../../core/events/app_events.dart';
+import '../../../core/session/user_session.dart';
 import '../../../core/services/media_save_service.dart';
 import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -27,7 +34,10 @@ class FullScreenImageScreen extends StatelessWidget {
 
   Future<void> _savePhoto(BuildContext context) async {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Foto wird in Galerie gespeichert...'), duration: Duration(seconds: 2)),
+      SnackBar(
+        content: Text(tr('Foto wird in Galerie gespeichert...', 'Saving photo to gallery...')),
+        duration: const Duration(seconds: 2),
+      ),
     );
     final res = await MediaSaveService.saveImage(
       imageBytes: imageBytes,
@@ -57,8 +67,11 @@ class FullScreenImageScreen extends StatelessWidget {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
               onTap: () {
                 Navigator.pop(ctx);
                 _savePhoto(context);
@@ -66,7 +79,7 @@ class FullScreenImageScreen extends StatelessWidget {
             ),
             ListTile(
               leading: const Icon(Icons.share_rounded, color: Colors.white),
-              title: const Text('Foto weiterleiten / teilen'),
+              title: Text(tr('Foto weiterleiten / teilen', 'Forward / share photo')),
               onTap: () {
                 Navigator.pop(ctx);
                 _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes);
@@ -89,12 +102,12 @@ class FullScreenImageScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.download_rounded, color: Colors.white),
-            tooltip: 'In Galerie speichern',
+            tooltip: tr('In Galerie speichern', 'Save to gallery'),
             onPressed: () => _savePhoto(context),
           ),
           IconButton(
             icon: const Icon(Icons.share, color: Colors.white),
-            tooltip: 'Foto teilen',
+            tooltip: tr('Foto teilen', 'Share photo'),
             onPressed: () => _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes),
           ),
         ],
@@ -220,7 +233,10 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Video wird geladen und entschlüsselt...'), duration: Duration(seconds: 2)),
+          SnackBar(
+            content: Text(tr('Video wird geladen und entschlüsselt...', 'Loading and decrypting video...')),
+            duration: const Duration(seconds: 2),
+          ),
         );
       }
 
@@ -272,13 +288,18 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: const Text('In Galerie speichern', style: TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: const Text('Auf diesem Gerät in Fotos oder Downloads sichern', style: TextStyle(color: Colors.white60, fontSize: 12)),
+              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
               onTap: () async {
                 Navigator.pop(ctx);
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text(isVideo ? 'Video wird geladen & gespeichert...' : 'Foto wird gespeichert...'),
+                    content: Text(isVideo
+                        ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...')
+                        : tr('Foto wird gespeichert...', 'Saving photo...')),
                     duration: const Duration(seconds: 2),
                   ),
                 );
@@ -298,7 +319,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
             if (!isVideo)
               ListTile(
                 leading: const Icon(Icons.share_rounded, color: Colors.white),
-                title: const Text('Foto weiterleiten / teilen'),
+                title: Text(tr('Foto weiterleiten / teilen', 'Forward / share photo')),
                 onTap: () {
                   Navigator.pop(ctx);
                   _showSharePhotoModal(context, imageUrl: fileUrl, roomKey: widget.roomKey);
@@ -324,7 +345,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
             ),
             Text(
-              'Geteilte Medien',
+              tr('Geteilte Medien', 'Shared media'),
               style: TextStyle(fontSize: 12, color: const Color(0xFF00E5FF).withOpacity(0.8)),
             ),
           ],
@@ -339,7 +360,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                   child: Padding(
                     padding: const EdgeInsets.all(24.0),
                     child: Text(
-                      'Fehler beim Laden: $_error',
+                      '${tr('Fehler beim Laden:', 'Error loading:')} $_error',
                       style: const TextStyle(color: Colors.redAccent),
                       textAlign: TextAlign.center,
                     ),
@@ -356,9 +377,9 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
                             color: Colors.white24,
                           ),
                           const SizedBox(height: 16),
-                          const Text(
-                            'Keine geteilten Medien',
-                            style: TextStyle(fontSize: 16, color: Colors.white54),
+                          Text(
+                            tr('Keine geteilten Medien', 'No shared media'),
+                            style: const TextStyle(fontSize: 16, color: Colors.white54),
                           ),
                         ],
                       ),
@@ -441,23 +462,38 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
 }
 
 // --- PHOTO SHARING & FORWARDING HELPER ---
-void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFile, Uint8List? imageBytes, String? roomKey}) async {
+void _showSharePhotoModal(
+  BuildContext context, {
+  String? imageUrl,
+  File? imageFile,
+  List<File>? sharedFiles,
+  Uint8List? imageBytes,
+  String? roomKey,
+  String? initialText,
+  bool isVideo = false,
+}) async {
   final contacts = await getContacts();
   if (contacts.isEmpty) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Keine Kontakte zum Teilen vorhanden.')),
+        SnackBar(content: Text(tr('Keine Kontakte zum Teilen vorhanden.', 'No contacts available for sharing.'))),
       );
     }
     return;
   }
 
   final prefs = await SharedPreferences.getInstance();
-  final myContactId = prefs.getString('contact_id') ?? '';
-  final myUsername = prefs.getString('username') ?? '';
-  final myServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
+  final effectiveMyContactId = (prefs.getString('my_contact_id') ?? prefs.getString('contact_id') ?? myContactId).trim();
+  final effectiveMyUsername = (prefs.getString('username') ?? myUsername).trim();
+  final effectiveServerUrl = prefs.getString('server_url') ?? serverUrl;
+
+  final List<File> filesToShare = <File>[
+    if (sharedFiles != null) ...sharedFiles,
+    if (sharedFiles == null && imageFile != null) imageFile,
+  ];
 
   final Set<String> selectedContactIds = {};
+  final TextEditingController captionController = TextEditingController(text: initialText ?? '');
 
   if (!context.mounted) return;
 
@@ -471,8 +507,14 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
     builder: (modalContext) {
       return StatefulBuilder(
         builder: (context, setModalState) {
+          final bottomInset = MediaQuery.of(context).viewInsets.bottom;
           return Padding(
-            padding: const EdgeInsets.all(20.0),
+            padding: EdgeInsets.only(
+              left: 20.0,
+              right: 20.0,
+              top: 20.0,
+              bottom: 20.0 + bottomInset,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -480,9 +522,19 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Foto teilen mit...',
-                      style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                    Row(
+                      children: [
+                        const Icon(Icons.share_rounded, color: Color(0xFF00E5FF), size: 22),
+                        const SizedBox(width: 10),
+                        Text(
+                          filesToShare.length > 1
+                              ? tr('${filesToShare.length} Medien teilen mit...', 'Share ${filesToShare.length} media items with...')
+                              : (isVideo
+                                  ? tr('Video teilen mit...', 'Share video with...')
+                                  : tr('Foto teilen mit...', 'Share photo with...')),
+                          style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ],
                     ),
                     IconButton(
                       icon: const Icon(Icons.close, color: Colors.white70),
@@ -490,10 +542,83 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                     ),
                   ],
                 ),
+                if (filesToShare.isNotEmpty || imageBytes != null) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 92,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: filesToShare.isNotEmpty ? filesToShare.length : 1,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, idx) {
+                        if (filesToShare.isNotEmpty) {
+                          final f = filesToShare[idx];
+                          final lower = f.path.toLowerCase();
+                          final fileIsVideo = isVideo ||
+                              lower.endsWith('.mp4') ||
+                              lower.endsWith('.mov') ||
+                              lower.endsWith('.mkv') ||
+                              lower.endsWith('.webm');
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              width: 92,
+                              height: 92,
+                              color: const Color(0xFF0F1B24),
+                              child: fileIsVideo
+                                  ? const Center(
+                                      child: Icon(Icons.videocam_rounded, color: Color(0xFF00E5FF), size: 36),
+                                    )
+                                  : Image.file(
+                                      f,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => const Center(
+                                        child: Icon(Icons.image_outlined, color: Colors.white54),
+                                      ),
+                                    ),
+                            ),
+                          );
+                        }
+                        return ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            width: 92,
+                            height: 92,
+                            color: const Color(0xFF0F1B24),
+                            child: Image.memory(
+                              imageBytes!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => const Center(
+                                child: Icon(Icons.image_outlined, color: Colors.white54),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: captionController,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: tr('Nachricht hinzufügen (optional)...', 'Add a caption (optional)...'),
+                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    prefixIcon: const Icon(Icons.chat_bubble_outline_rounded, size: 18, color: Color(0xFF00E5FF)),
+                    filled: true,
+                    fillColor: const Color(0xFF0F1B24),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 12),
                 ConstrainedBox(
                   constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.4,
+                    maxHeight: MediaQuery.of(context).size.height * 0.35,
                   ),
                   child: ListView.builder(
                     shrinkWrap: true,
@@ -501,10 +626,55 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                     itemBuilder: (context, index) {
                       final contact = contacts[index];
                       final isSelected = selectedContactIds.contains(contact.id);
+                      final avatarProvider = getAvatarProvider(contact);
                       return CheckboxListTile(
                         activeColor: const Color(0xFF00E5FF),
                         checkColor: Colors.black,
-                        title: Text(contact.name, style: const TextStyle(color: Colors.white)),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        secondary: CircleAvatar(
+                          radius: 18,
+                          backgroundColor: contact.isGroup
+                              ? const Color(0xFF10B981).withValues(alpha: 0.2)
+                              : (contact.isSelf
+                                  ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
+                                  : const Color(0xFF38BDF8).withValues(alpha: 0.15)),
+                          backgroundImage: avatarProvider,
+                          child: avatarProvider != null
+                              ? null
+                              : Icon(
+                                  contact.isGroup
+                                      ? Icons.group
+                                      : (contact.isSelf ? Icons.bookmark_rounded : Icons.person),
+                                  size: 18,
+                                  color: contact.isGroup
+                                      ? const Color(0xFF34D399)
+                                      : (contact.isSelf ? const Color(0xFF00E5FF) : const Color(0xFF38BDF8)),
+                                ),
+                        ),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                contact.name,
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w500),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (contact.isGroup)
+                              Container(
+                                margin: const EdgeInsets.only(left: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  tr('Gruppe', 'Group'),
+                                  style: const TextStyle(fontSize: 10, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                          ],
+                        ),
                         value: isSelected,
                         onChanged: (val) {
                           setModalState(() {
@@ -523,11 +693,11 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    icon: const Icon(Icons.send),
+                    icon: const Icon(Icons.send_rounded),
                     label: Text(
                       selectedContactIds.isEmpty
-                          ? 'Wähle einen Kontakt'
-                          : 'Teilen (${selectedContactIds.length})',
+                          ? tr('Wähle einen Chat aus', 'Select a chat')
+                          : tr('Senden (${selectedContactIds.length})', 'Send (${selectedContactIds.length})'),
                     ),
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
@@ -536,17 +706,22 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
                     onPressed: selectedContactIds.isEmpty
                         ? null
                         : () async {
+                            final caption = captionController.text.trim();
                             Navigator.pop(modalContext);
-                            _processSharePhoto(
+                            await _processSharePhoto(
                               context,
                               selectedContactIds: selectedContactIds,
                               contacts: contacts,
-                              myContactId: myContactId,
-                              myUsername: myUsername,
-                              myServerUrl: myServerUrl,
+                              myContactId: effectiveMyContactId,
+                              myUsername: effectiveMyUsername.isNotEmpty ? effectiveMyUsername : 'Du',
+                              myServerUrl: effectiveServerUrl,
                               imageUrl: imageUrl,
                               imageFile: imageFile,
+                              sharedFiles: filesToShare.isNotEmpty ? filesToShare : null,
+                              imageBytes: imageBytes,
                               roomKey: roomKey,
+                              captionText: caption,
+                              isVideo: isVideo,
                             );
                           },
                   ),
@@ -560,6 +735,18 @@ void _showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFi
   );
 }
 
+class _PreparedShareItem {
+  final Uint8List bytes;
+  final bool isVideo;
+  final String ext;
+
+  const _PreparedShareItem({
+    required this.bytes,
+    required this.isVideo,
+    required this.ext,
+  });
+}
+
 Future<void> _processSharePhoto(
   BuildContext context, {
   required Set<String> selectedContactIds,
@@ -569,94 +756,326 @@ Future<void> _processSharePhoto(
   required String myServerUrl,
   String? imageUrl,
   File? imageFile,
+  List<File>? sharedFiles,
+  Uint8List? imageBytes,
   String? roomKey,
+  String? captionText,
+  bool isVideo = false,
 }) async {
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Foto wird geteilt...')),
+      SnackBar(content: Text(tr('Wird in ausgewählte Chats gesendet...', 'Sending to selected chats...'))),
     );
   }
 
   try {
-    Uint8List? rawBytes;
-    if (imageFile != null && await imageFile.exists()) {
-      rawBytes = await imageFile.readAsBytes();
+    final List<_PreparedShareItem> preparedItems = [];
+
+    Future<Uint8List> optimizeImageBytes(Uint8List input) async {
+      if (input.length <= 4 * 1024 * 1024) return input;
+      try {
+        final decoded = img.decodeImage(input);
+        if (decoded != null) {
+          img.Image resized = decoded;
+          if (decoded.width > 2048 || decoded.height > 2048) {
+            resized = img.copyResize(
+              decoded,
+              width: decoded.width > decoded.height ? 2048 : null,
+              height: decoded.height >= decoded.width ? 2048 : null,
+            );
+          }
+          return Uint8List.fromList(img.encodeJpg(resized, quality: 80));
+        }
+      } catch (e) {
+        debugPrint("Fehler beim Komprimieren des geteilten Fotos: $e");
+      }
+      return input;
+    }
+
+    if (sharedFiles != null && sharedFiles.isNotEmpty) {
+      for (final file in sharedFiles) {
+        if (await file.exists()) {
+          final lower = file.path.toLowerCase();
+          final itemIsVideo = isVideo ||
+              lower.endsWith('.mp4') ||
+              lower.endsWith('.mov') ||
+              lower.endsWith('.mkv') ||
+              lower.endsWith('.webm');
+          final ext = lower.contains('.') ? lower.split('.').last : (itemIsVideo ? 'mp4' : 'jpg');
+          Uint8List raw = await file.readAsBytes();
+          if (!itemIsVideo) {
+            raw = await optimizeImageBytes(raw);
+          }
+          if (raw.isNotEmpty) {
+            preparedItems.add(_PreparedShareItem(bytes: raw, isVideo: itemIsVideo, ext: ext));
+          }
+        }
+      }
+    } else if (imageBytes != null && imageBytes.isNotEmpty) {
+      final optimized = isVideo ? imageBytes : await optimizeImageBytes(imageBytes);
+      preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+    } else if (imageFile != null && await imageFile.exists()) {
+      final raw = await imageFile.readAsBytes();
+      final optimized = isVideo ? raw : await optimizeImageBytes(raw);
+      preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
     } else if (imageUrl != null && imageUrl.isNotEmpty) {
       final resp = await http.get(Uri.parse(imageUrl));
       if (resp.statusCode == 200) {
+        Uint8List raw;
         if (roomKey != null && roomKey.isNotEmpty) {
-          rawBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey);
+          raw = EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey);
         } else {
-          rawBytes = resp.bodyBytes;
+          raw = resp.bodyBytes;
         }
+        final optimized = isVideo ? raw : await optimizeImageBytes(raw);
+        preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
       }
     }
 
-    if (rawBytes == null || rawBytes.isEmpty) {
+    final hasCaption = captionText != null && captionText.trim().isNotEmpty;
+    if (preparedItems.isEmpty && !hasCaption) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Fehler beim Laden des Fotos.')),
+          SnackBar(content: Text(tr('Fehler beim Laden der geteilten Datei.', 'Error loading shared file.'))),
         );
       }
       return;
     }
 
     int successCount = 0;
-    final tempDir = await getTemporaryDirectory();
+    final prefs = await SharedPreferences.getInstance();
+    final activeIds = prefs.getStringList('active_chats') ?? [];
+    bool activeChatsChanged = false;
+    final mediaDir = !kIsWeb ? await ChatDatabaseHelper.getLocalMediaDirectory() : '';
 
     for (final contactId in selectedContactIds) {
-      final contact = contacts.firstWhere((c) => c.id == contactId, orElse: () => Contact(id: '', name: '', serverUrl: ''));
+      final contact = contacts.firstWhere(
+        (c) => c.id == contactId,
+        orElse: () => Contact(id: '', name: '', serverUrl: ''),
+      );
       if (contact.id.isEmpty) continue;
 
-      final targetRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup) ? contact.id : EncryptionHelper.deriveRoomId(myContactId, contact.id);
+      final targetRoomId = (contact.id == 'homeassistant_bot' || contact.isGroup)
+          ? contact.id
+          : (contact.isSelf ? 'self_$myContactId' : EncryptionHelper.deriveRoomId(myContactId, contact.id));
       final targetRoomKey = await EncryptionHelper.getRoomKey(targetRoomId);
+      final targetServer = contact.serverUrl.isNotEmpty ? contact.serverUrl : myServerUrl;
+      final targetPb = PocketBaseManager.getClient(targetServer);
 
-      File? tempFile;
-      http.MultipartFile multipartFile;
+      bool sentToThisContact = false;
 
-      if (targetRoomKey.isNotEmpty) {
-        final encryptedBytes = EncryptionHelper.encryptBytes(rawBytes, targetRoomKey);
-        tempFile = File('${tempDir.path}/share_enc_${DateTime.now().millisecondsSinceEpoch}.jpg');
-        await tempFile.writeAsBytes(encryptedBytes);
-        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
-      } else {
-        tempFile = File('${tempDir.path}/share_raw_${DateTime.now().millisecondsSinceEpoch}.jpg');
-        await tempFile.writeAsBytes(rawBytes);
-        multipartFile = await http.MultipartFile.fromPath('file', tempFile.path);
-      }
+      for (final item in preparedItems) {
+        final timestamp = DateTime.now().millisecondsSinceEpoch;
+        final fileName = item.isVideo ? 'shared_video_$timestamp.${item.ext}' : 'shared_photo_$timestamp.jpg';
+        final msgType = item.isVideo ? 'video' : 'image';
 
-      try {
-        final targetServer = contact.serverUrl.isNotEmpty ? contact.serverUrl : myServerUrl;
-        final targetPb = PocketBaseManager.getClient(targetServer);
-        final newRecord = await targetPb.collection('messages').create(
-          body: {
-            'room': targetRoomId,
-            'type': 'image',
-            'sender': myUsername,
-          },
-          files: [multipartFile],
+        if (contact.isSelf) {
+          String savedLocalPath = '';
+          if (!kIsWeb && mediaDir.isNotEmpty) {
+            final localSavedFile = File('$mediaDir/self_${timestamp}_$fileName');
+            await localSavedFile.writeAsBytes(item.bytes);
+            savedLocalPath = localSavedFile.path;
+            if (item.isVideo) {
+              VideoThumbnailHelper.generateAndCacheThumbnail(localSavedFile.path, customKey: localSavedFile.path);
+            }
+          }
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final localMsg = LocalChatMessage(
+            id: 'self_$timestamp',
+            roomId: targetRoomId,
+            sender: myUsername,
+            type: msgType,
+            text: '',
+            fileLocalPath: savedLocalPath,
+            created: nowIso,
+            updated: nowIso,
+            isMe: 1,
+            isRead: 1,
+          );
+          await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+          mirrorOutgoingMessageToSyncRoom(
+            targetRoomId: targetRoomId,
+            originalMessageId: localMsg.id,
+            type: msgType,
+            text: '',
+            sender: myUsername,
+            created: localMsg.created,
+            mediaBytes: item.bytes,
+            fileName: fileName,
+          );
+          sentToThisContact = true;
+          continue;
+        }
+
+        final payloadBytes = targetRoomKey.isNotEmpty
+            ? EncryptionHelper.encryptBytes(item.bytes, targetRoomKey)
+            : item.bytes;
+
+        final mediaType = item.isVideo
+            ? MediaType('video', (item.ext == 'mov' || item.ext == 'quicktime') ? 'quicktime' : 'mp4')
+            : MediaType('image', 'jpeg');
+
+        final multipartFile = http.MultipartFile.fromBytes(
+          'file',
+          payloadBytes,
+          filename: fileName,
+          contentType: mediaType,
         );
+
         try {
-          await targetPb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
-        } catch (_) {}
-        successCount++;
-      } catch (err) {
-        debugPrint("Fehler beim Teilen an ${contact.name}: $err");
-      } finally {
-        try { await tempFile.delete(); } catch (_) {}
+          final newRecord = await targetPb.collection('messages').create(
+            body: {
+              'room': targetRoomId,
+              'type': msgType,
+              'sender': myUsername,
+            },
+            files: [multipartFile],
+          );
+
+          String savedLocalPath = '';
+          if (!kIsWeb && mediaDir.isNotEmpty) {
+            try {
+              final localSavedFile = File('$mediaDir/${newRecord.id}_$fileName');
+              await localSavedFile.writeAsBytes(item.bytes);
+              savedLocalPath = localSavedFile.path;
+              if (item.isVideo) {
+                VideoThumbnailHelper.generateAndCacheThumbnail(localSavedFile.path, customKey: localSavedFile.path);
+              }
+            } catch (_) {}
+          }
+
+          final localMsg = LocalChatMessage(
+            id: newRecord.id,
+            roomId: targetRoomId,
+            sender: myUsername,
+            type: msgType,
+            text: '',
+            fileLocalPath: savedLocalPath,
+            created: newRecord.created.isNotEmpty ? newRecord.created : DateTime.now().toUtc().toIso8601String(),
+            updated: newRecord.updated.isNotEmpty ? newRecord.updated : DateTime.now().toUtc().toIso8601String(),
+            isMe: 1,
+            isRead: 1,
+          );
+          await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+          globalMessageStream.add(newRecord);
+          mirrorOutgoingMessageToSyncRoom(
+            targetRoomId: targetRoomId,
+            originalMessageId: newRecord.id,
+            type: msgType,
+            text: '',
+            sender: myUsername,
+            created: localMsg.created,
+            mediaBytes: item.bytes,
+            fileName: fileName,
+          );
+
+          try {
+            await targetPb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+          } catch (_) {}
+          sentToThisContact = true;
+        } catch (err) {
+          debugPrint("Fehler beim Teilen an ${contact.name}: $err");
+        }
       }
+
+      if (hasCaption) {
+        final cleanCaption = captionText!.trim();
+        final isLink = cleanCaption.startsWith('http://') || cleanCaption.startsWith('https://');
+        final textType = isLink ? 'link' : 'text';
+
+        if (contact.isSelf) {
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final localMsg = LocalChatMessage(
+            id: 'self_txt_${DateTime.now().millisecondsSinceEpoch}',
+            roomId: targetRoomId,
+            sender: myUsername,
+            type: textType,
+            text: cleanCaption,
+            created: nowIso,
+            updated: nowIso,
+            isMe: 1,
+            isRead: 1,
+          );
+          await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+          mirrorOutgoingMessageToSyncRoom(
+            targetRoomId: targetRoomId,
+            originalMessageId: localMsg.id,
+            type: textType,
+            text: cleanCaption,
+            sender: myUsername,
+            created: localMsg.created,
+          );
+          sentToThisContact = true;
+        } else {
+          final encryptedCaption = targetRoomKey.isNotEmpty
+              ? EncryptionHelper.encryptText(cleanCaption, targetRoomKey)
+              : cleanCaption;
+          try {
+            final textRecord = await targetPb.collection('messages').create(
+              body: {
+                'room': targetRoomId,
+                'type': textType,
+                'text': encryptedCaption,
+                'sender': myUsername,
+              },
+            );
+            final localMsg = LocalChatMessage(
+              id: textRecord.id,
+              roomId: targetRoomId,
+              sender: myUsername,
+              type: textType,
+              text: cleanCaption,
+              created: textRecord.created.isNotEmpty ? textRecord.created : DateTime.now().toUtc().toIso8601String(),
+              updated: textRecord.updated.isNotEmpty ? textRecord.updated : DateTime.now().toUtc().toIso8601String(),
+              isMe: 1,
+              isRead: 1,
+            );
+            await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+            globalMessageStream.add(textRecord);
+            mirrorOutgoingMessageToSyncRoom(
+              targetRoomId: targetRoomId,
+              originalMessageId: textRecord.id,
+              type: textType,
+              text: cleanCaption,
+              sender: myUsername,
+              created: localMsg.created,
+            );
+            try {
+              await targetPb.collection('messages').update(textRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+            } catch (_) {}
+            sentToThisContact = true;
+          } catch (err) {
+            debugPrint("Fehler beim Senden des Begleittexts an ${contact.name}: $err");
+          }
+        }
+      }
+
+      if (sentToThisContact) {
+        successCount++;
+        if (!activeIds.contains(contact.id)) {
+          activeIds.add(contact.id);
+          activeChatsChanged = true;
+        }
+      }
+    }
+
+    if (activeChatsChanged) {
+      await prefs.setStringList('active_chats', activeIds);
     }
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Foto erfolgreich an $successCount Kontakt(e) geteilt!')),
+        SnackBar(
+          content: Text(tr('Erfolgreich an $successCount Chat(s) gesendet!', 'Successfully sent to $successCount chat(s)!')),
+          backgroundColor: const Color(0xFF10B981),
+        ),
       );
     }
   } catch (e) {
     debugPrint("Fehler beim Teilen des Fotos: $e");
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Fehler beim Teilen: $e')),
+        SnackBar(content: Text('${tr('Fehler beim Teilen:', 'Sharing error:')} $e')),
       );
     }
   }
@@ -664,5 +1083,23 @@ Future<void> _processSharePhoto(
 
 // --- ENCRYPTED IMAGE WIDGET ---
 
-void showSharePhotoModal(BuildContext context, {String? imageUrl, File? imageFile, Uint8List? imageBytes, String? roomKey}) =>
-    _showSharePhotoModal(context, imageUrl: imageUrl, imageFile: imageFile, imageBytes: imageBytes, roomKey: roomKey);
+void showSharePhotoModal(
+  BuildContext context, {
+  String? imageUrl,
+  File? imageFile,
+  List<File>? sharedFiles,
+  Uint8List? imageBytes,
+  String? roomKey,
+  String? initialText,
+  bool isVideo = false,
+}) =>
+    _showSharePhotoModal(
+      context,
+      imageUrl: imageUrl,
+      imageFile: imageFile,
+      sharedFiles: sharedFiles,
+      imageBytes: imageBytes,
+      roomKey: roomKey,
+      initialText: initialText,
+      isVideo: isVideo,
+    );

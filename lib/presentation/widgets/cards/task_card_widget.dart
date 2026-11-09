@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/theme/color_utils.dart';
 import '../encrypted_image.dart';
 
@@ -27,15 +28,15 @@ class TaskCardWidget extends StatelessWidget {
   String _getRecurrenceLabel(String rec) {
     switch (rec) {
       case 'daily':
-        return 'Täglich';
+        return tr('Täglich', 'Daily');
       case 'weekly':
-        return 'Wöchentlich';
+        return tr('Wöchentlich', 'Weekly');
       case 'biweekly':
-        return 'Alle 2 Wochen';
+        return tr('Alle 2 Wochen', 'Every 2 weeks');
       case 'monthly':
-        return 'Monatlich';
+        return tr('Monatlich', 'Monthly');
       case 'yearly':
-        return 'Jährlich';
+        return tr('Jährlich', 'Yearly');
       default:
         return rec;
     }
@@ -107,7 +108,7 @@ class TaskCardWidget extends StatelessWidget {
       }
     }
 
-    final title = rawTitle.isNotEmpty ? rawTitle : 'Aufgabe / Termin';
+    final title = rawTitle.isNotEmpty ? rawTitle : tr('Aufgabe / Termin', 'Task / Event');
     final endTime = taskData['endTime']?.toString() ?? '';
     final durationMode = taskData['durationMode']?.toString() ?? '';
     final durationMinutes = taskData['durationMinutes'] is int
@@ -161,22 +162,22 @@ class TaskCardWidget extends StatelessWidget {
 
     String timeAndDurationDisplay = '';
     if (isAllDay) {
-      timeAndDurationDisplay = 'Ganztägig';
+      timeAndDurationDisplay = tr('Ganztägig', 'All day');
     } else if (time.isNotEmpty) {
       if (endTime.isNotEmpty) {
         String durLabel = '';
         if (durationMinutes != null && durationMinutes > 0) {
           if (durationMinutes % 60 == 0) {
-            durLabel = ' (${durationMinutes ~/ 60} Std.)';
+            durLabel = tr(' (${durationMinutes ~/ 60} Std.)', ' (${durationMinutes ~/ 60} h)');
           } else if (durationMinutes < 60) {
-            durLabel = ' ($durationMinutes Min.)';
+            durLabel = tr(' ($durationMinutes Min.)', ' ($durationMinutes min)');
           } else {
-            durLabel = ' (${durationMinutes ~/ 60} Std. ${durationMinutes % 60} Min.)';
+            durLabel = tr(' (${durationMinutes ~/ 60} Std. ${durationMinutes % 60} Min.)', ' (${durationMinutes ~/ 60} h ${durationMinutes % 60} min)');
           }
         }
-        timeAndDurationDisplay = '$time - $endTime Uhr$durLabel';
+        timeAndDurationDisplay = tr('$time - $endTime Uhr$durLabel', '$time - $endTime$durLabel');
       } else {
-        timeAndDurationDisplay = '$time Uhr';
+        timeAndDurationDisplay = tr('$time Uhr', time);
       }
     }
 
@@ -202,9 +203,9 @@ class TaskCardWidget extends StatelessWidget {
                 child: const Icon(Icons.event_available, color: Color(0xFF00E5FF), size: 20),
               ),
               const SizedBox(width: 8),
-              const Text(
-                'AUFGABE / TERMIN',
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00E5FF), letterSpacing: 1),
+              Text(
+                tr('AUFGABE / TERMIN', 'TASK / EVENT'),
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00E5FF), letterSpacing: 1),
               ),
             ],
           ),
@@ -271,7 +272,7 @@ class TaskCardWidget extends StatelessWidget {
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      'Serientermin: ${_getRecurrenceLabel(recurrence)}${recEndDateFormatted.isNotEmpty ? ' (bis $recEndDateFormatted)' : ''}',
+                      '${tr('Serientermin:', 'Recurring:')} ${_getRecurrenceLabel(recurrence)}${recEndDateFormatted.isNotEmpty ? ' (${tr('bis', 'until')} $recEndDateFormatted)' : ''}',
                       style: const TextStyle(fontSize: 11, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -329,7 +330,7 @@ class TaskCardWidget extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 8),
               ),
               icon: const Icon(Icons.calendar_month, size: 16),
-              label: const Text('In AdlosCal öffnen', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              label: Text(tr('In AdlosCal öffnen', 'Open in AdlosCal'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () async {
                 String? pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
                 if ((pBase64 == null || pBase64.isEmpty) && effectivePhotoUrl.isNotEmpty) {
@@ -356,7 +357,7 @@ class TaskCardWidget extends StatelessWidget {
                     Clipboard.setData(ClipboardData(text: uriStr));
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('AdlosCal Link in Zwischenablage kopiert')),
+                        SnackBar(content: Text(tr('AdlosCal Link in Zwischenablage kopiert', 'AdlosCal link copied to clipboard'))),
                       );
                     }
                   }
@@ -364,7 +365,7 @@ class TaskCardWidget extends StatelessWidget {
                   Clipboard.setData(ClipboardData(text: uriStr));
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('AdlosCal Link in Zwischenablage kopiert')),
+                      SnackBar(content: Text(tr('AdlosCal Link in Zwischenablage kopiert', 'AdlosCal link copied to clipboard'))),
                     );
                   }
                 }

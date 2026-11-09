@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:zxing_lib/zxing.dart';
 import 'package:zxing_lib/common.dart';
+import '../../../core/l10n/app_localizations.dart';
 
 // --- QR SCANNER ---
 class ScannerOverlayPainter extends CustomPainter {
@@ -142,9 +143,12 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
         debugPrint("ZXing error: $e2");
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('QR-Code nicht erkannt. Bitte nah, flach und scharf abfotografieren!'),
-              duration: Duration(seconds: 4),
+            SnackBar(
+              content: Text(tr(
+                'QR-Code nicht erkannt. Bitte nah, flach und scharf abfotografieren!',
+                'QR code not recognized. Please take a close, flat, and sharp photo!',
+              )),
+              duration: const Duration(seconds: 4),
             ),
           );
         }
@@ -165,7 +169,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Einladung scannen'),
+        title: Text(tr('Einladung scannen', 'Scan invitation')),
         actions: [
           IconButton(
             icon: const Icon(Icons.flash_on, color: Colors.white70),
@@ -203,15 +207,15 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'QR-Code im Kasten positionieren',
-                  style: TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w500),
+                Text(
+                  tr('QR-Code im Kasten positionieren', 'Position QR code inside the frame'),
+                  style: const TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w500),
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 24),
                 FilledButton.icon(
                   icon: const Icon(Icons.photo_library),
-                  label: const Text('QR-Code aus Galerie wählen'),
+                  label: Text(tr('QR-Code aus Galerie wählen', 'Choose QR code from gallery')),
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                     backgroundColor: Colors.deepPurpleAccent,
@@ -221,7 +225,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
                 const SizedBox(height: 16),
                 TextButton(
                   onPressed: () => Navigator.pop(context),
-                  child: const Text('Abbrechen', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                  child: Text(tr('Abbrechen', 'Cancel'), style: const TextStyle(color: Colors.grey, fontSize: 16)),
                 ),
               ],
             ),

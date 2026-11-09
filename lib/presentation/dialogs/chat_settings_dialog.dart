@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -37,14 +38,17 @@ Future<void> showPinConfigDialog({
     context: context,
     builder: (dialogCtx) => StatefulBuilder(
       builder: (ctx, setStateDialog) => AlertDialog(
-        title: const Text('PIN-Schutz einrichten'),
+        title: Text(tr('PIN-Schutz einrichten', 'Configure PIN Protection')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                'Sichere diesen Raum mit einer vierstelligen PIN auf diesem Gerät.',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
+              Text(
+                tr(
+                  'Sichere diesen Raum mit einer vierstelligen PIN auf diesem Gerät.',
+                  'Secure this room with a 4-digit PIN on this device.',
+                ),
+                style: const TextStyle(fontSize: 13, color: Colors.grey),
               ),
               const SizedBox(height: 16),
               TextField(
@@ -52,9 +56,9 @@ Future<void> showPinConfigDialog({
                 obscureText: true,
                 keyboardType: TextInputType.number,
                 maxLength: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Chat-PIN (4 Ziffern)',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: tr('Chat-PIN (4 Ziffern)', 'Chat PIN (4 digits)'),
+                  border: const OutlineInputBorder(),
                 ),
                 onChanged: (val) {
                   setStateDialog(() {
@@ -69,10 +73,10 @@ Future<void> showPinConfigDialog({
                 keyboardType: TextInputType.number,
                 maxLength: 4,
                 enabled: hasPin,
-                decoration: const InputDecoration(
-                  labelText: 'Lösch-PIN (4 Ziffern, optional)',
-                  helperText: 'Eingabe löscht den Raum heimlich vom Gerät.',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: tr('Lösch-PIN (4 Ziffern, optional)', 'Delete PIN (4 digits, optional)'),
+                  helperText: tr('Eingabe löscht den Raum heimlich vom Gerät.', 'Entering this PIN silently deletes the room from the device.'),
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
@@ -87,15 +91,15 @@ Future<void> showPinConfigDialog({
               if (dialogCtx.mounted) {
                 Navigator.pop(dialogCtx);
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('PINs erfolgreich entfernt')),
+                  SnackBar(content: Text(tr('PINs erfolgreich entfernt', 'PINs removed successfully'))),
                 );
               }
             },
-            child: const Text('PINs entfernen', style: TextStyle(color: Colors.red)),
+            child: Text(tr('PINs entfernen', 'Remove PINs'), style: const TextStyle(color: Colors.red)),
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogCtx),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             onPressed: () async {
@@ -104,7 +108,7 @@ Future<void> showPinConfigDialog({
 
               if (pin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(pin)) {
                 ScaffoldMessenger.of(dialogCtx).showSnackBar(
-                  const SnackBar(content: Text('Der Chat-PIN muss genau 4 Ziffern enthalten!')),
+                  SnackBar(content: Text(tr('Der Chat-PIN muss genau 4 Ziffern enthalten!', 'Chat PIN must contain exactly 4 digits!'))),
                 );
                 return;
               }
@@ -112,13 +116,13 @@ Future<void> showPinConfigDialog({
               if (deletePin.isNotEmpty) {
                 if (deletePin.length != 4 || !RegExp(r'^\d{4}$').hasMatch(deletePin)) {
                   ScaffoldMessenger.of(dialogCtx).showSnackBar(
-                    const SnackBar(content: Text('Der Lösch-PIN muss genau 4 Ziffern enthalten!')),
+                    SnackBar(content: Text(tr('Der Lösch-PIN muss genau 4 Ziffern enthalten!', 'Delete PIN must contain exactly 4 digits!'))),
                   );
                   return;
                 }
                 if (pin == deletePin) {
                   ScaffoldMessenger.of(dialogCtx).showSnackBar(
-                    const SnackBar(content: Text('Chat-PIN und Lösch-PIN dürfen nicht identisch sein!')),
+                    SnackBar(content: Text(tr('Chat-PIN und Lösch-PIN dürfen nicht identisch sein!', 'Chat PIN and Delete PIN must not be identical!'))),
                   );
                   return;
                 }
@@ -135,11 +139,11 @@ Future<void> showPinConfigDialog({
               if (dialogCtx.mounted) {
                 Navigator.pop(dialogCtx);
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('PIN-Schutz erfolgreich gespeichert')),
+                  SnackBar(content: Text(tr('PIN-Schutz erfolgreich gespeichert', 'PIN protection saved successfully'))),
                 );
               }
             },
-            child: const Text('Speichern'),
+            child: Text(tr('Speichern', 'Save')),
           ),
         ],
       ),
@@ -158,19 +162,19 @@ void showRenameContactDialog({
   showDialog(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('Kontakt umbenennen'),
+      title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
       content: TextField(
         controller: controller,
         autofocus: true,
-        decoration: const InputDecoration(
-          labelText: 'Neuer Name',
-          border: OutlineInputBorder(),
+        decoration: InputDecoration(
+          labelText: tr('Neuer Name', 'New name'),
+          border: const OutlineInputBorder(),
         ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('Abbrechen'),
+          child: Text(tr('Abbrechen', 'Cancel')),
         ),
         FilledButton(
           onPressed: () async {
@@ -180,12 +184,12 @@ void showRenameContactDialog({
               await onRenamed(newName);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Kontakt umbenannt in "$newName"')),
+                  SnackBar(content: Text(tr('Kontakt umbenannt in "$newName"', 'Contact renamed to "$newName"'))),
                 );
               }
             }
           },
-          child: const Text('Speichern'),
+          child: Text(tr('Speichern', 'Save')),
         ),
       ],
     ),
@@ -208,7 +212,7 @@ Future<void> showAddContactsToGroupDialog({
 
   if (candidateContacts.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Keine Kontakte zum Hinzufügen vorhanden.')),
+      SnackBar(content: Text(tr('Keine Kontakte zum Hinzufügen vorhanden.', 'No contacts available to add.'))),
     );
     return;
   }
@@ -224,11 +228,11 @@ Future<void> showAddContactsToGroupDialog({
 
         return AlertDialog(
           backgroundColor: const Color(0xFF1E1E2E),
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.group_add, color: Colors.blueAccent),
-              SizedBox(width: 8),
-              Text('Kontakte hinzufügen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const Icon(Icons.group_add, color: Colors.blueAccent),
+              const SizedBox(width: 8),
+              Text(tr('Kontakte hinzufügen', 'Add Contacts'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ],
           ),
           content: SizedBox(
@@ -240,7 +244,7 @@ Future<void> showAddContactsToGroupDialog({
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('Kontakte (${selectedContactIds.length}/${candidateContacts.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
+                    Text('${tr('Kontakte', 'Contacts')} (${selectedContactIds.length}/${candidateContacts.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
                     TextButton(
                       onPressed: isAdding ? null : () {
                         setDialogState(() {
@@ -251,7 +255,7 @@ Future<void> showAddContactsToGroupDialog({
                           }
                         });
                       },
-                      child: Text(allSelected ? 'Keine' : 'Alle auswählen', style: const TextStyle(fontSize: 12)),
+                      child: Text(allSelected ? tr('Keine', 'None') : tr('Alle auswählen', 'Select all'), style: const TextStyle(fontSize: 12)),
                     ),
                   ],
                 ),
@@ -297,13 +301,13 @@ Future<void> showAddContactsToGroupDialog({
           actions: [
             TextButton(
               onPressed: isAdding ? null : () => Navigator.pop(dialogContext),
-              child: const Text('Abbrechen'),
+              child: Text(tr('Abbrechen', 'Cancel')),
             ),
             FilledButton.icon(
               icon: isAdding
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                   : const Icon(Icons.add, size: 18),
-              label: Text('Hinzufügen (${selectedContactIds.length})'),
+              label: Text('${tr('Hinzufügen', 'Add')} (${selectedContactIds.length})'),
               onPressed: (selectedContactIds.isEmpty || isAdding)
                   ? null
                   : () async {
@@ -316,7 +320,7 @@ Future<void> showAddContactsToGroupDialog({
 
                         final prefs = await SharedPreferences.getInstance();
                         final mySenderName = getSavedUsername(prefs);
-                        final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Gruppenmitglied');
+                        final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : tr('Gruppenmitglied', 'Group member'));
 
                         for (final contact in selectedContacts) {
                           final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
@@ -354,7 +358,7 @@ Future<void> showAddContactsToGroupDialog({
 
                           // Post notice to the group
                           try {
-                            final noticeText = '${contact.name} wurde zur Gruppe hinzugefügt.';
+                            final noticeText = tr('${contact.name} wurde zur Gruppe hinzugefügt.', '${contact.name} was added to the group.');
                             final encryptedNotice = effectiveGroupKey.isNotEmpty
                                 ? EncryptionHelper.encryptText(noticeText, effectiveGroupKey)
                                 : noticeText;
@@ -376,14 +380,14 @@ Future<void> showAddContactsToGroupDialog({
 
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('${selectedContacts.length} Kontakt(e) zur Gruppe hinzugefügt!')),
+                            SnackBar(content: Text(tr('${selectedContacts.length} Kontakt(e) zur Gruppe hinzugefügt!', '${selectedContacts.length} contact(s) added to the group!'))),
                           );
                         }
                       } catch (e) {
                         debugPrint("Fehler beim Hinzufügen der Kontakte zur Gruppe: $e");
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Fehler: $e')),
+                            SnackBar(content: Text('${tr('Fehler:', 'Error:')} $e')),
                           );
                         }
                       }
@@ -438,7 +442,7 @@ void showChatSettingsModal({
               const SizedBox(height: 20),
               ListTile(
                 leading: const Icon(Icons.edit, color: Colors.amberAccent),
-                title: const Text('Kontakt umbenennen'),
+                title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
                 subtitle: Text(localContact?.name ?? roomName, style: const TextStyle(fontSize: 12, color: Colors.white54)),
                 onTap: () {
                   Navigator.pop(modalContext);
@@ -456,7 +460,7 @@ void showChatSettingsModal({
               ),
               ListTile(
                 leading: const Icon(Icons.settings_input_component, color: Color(0xFF03A9F4)),
-                title: const Text('Verbindung & Token anpassen'),
+                title: Text(tr('Verbindung & Token anpassen', 'Configure Connection & Token')),
                 onTap: () async {
                   Navigator.pop(modalContext);
                   final prefs = await SharedPreferences.getInstance();
@@ -479,7 +483,7 @@ void showChatSettingsModal({
               ),
               ListTile(
                 leading: const Icon(Icons.cleaning_services, color: Colors.orangeAccent),
-                title: const Text('Chatverlauf leeren'),
+                title: Text(tr('Chatverlauf leeren', 'Clear chat history')),
                 onTap: () async {
                   Navigator.pop(modalContext);
                   final prefs = await SharedPreferences.getInstance();
@@ -487,14 +491,14 @@ void showChatSettingsModal({
                   onChatCleared();
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Chatverlauf geleert.')),
+                      SnackBar(content: Text(tr('Chatverlauf geleert.', 'Chat history cleared.'))),
                     );
                   }
                 },
               ),
               ListTile(
                 leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
-                title: const Text('Chat entfernen', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                title: Text(tr('Chat entfernen', 'Remove chat'), style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
                 onTap: () async {
                   Navigator.pop(modalContext);
                   final prefs = await SharedPreferences.getInstance();
@@ -524,7 +528,7 @@ void showChatSettingsModal({
               if (!isGroup && !isSelfRoom) ...[
                 ListTile(
                   leading: const Icon(Icons.edit, color: Colors.amberAccent),
-                  title: const Text('Kontakt umbenennen'),
+                  title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
                   subtitle: Text(localContact?.name ?? roomName, style: const TextStyle(fontSize: 12, color: Colors.white54)),
                   onTap: () {
                     Navigator.pop(modalContext);
@@ -560,7 +564,7 @@ void showChatSettingsModal({
                         const SizedBox(height: 6),
                         TextButton.icon(
                           icon: const Icon(Icons.photo_camera, size: 16),
-                          label: const Text('Gruppenbild ändern', style: TextStyle(fontSize: 13)),
+                          label: Text(tr('Gruppenbild ändern', 'Change group picture'), style: const TextStyle(fontSize: 13)),
                           onPressed: () async {
                             final base64 = await ContactRepository.pickAvatarAsBase64();
                             if (base64 != null) {
@@ -569,7 +573,7 @@ void showChatSettingsModal({
                               if (modalContext.mounted) {
                                 Navigator.pop(modalContext);
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Gruppenbild geändert & synchronisiert!')),
+                                  SnackBar(content: Text(tr('Gruppenbild geändert & synchronisiert!', 'Group picture changed & synchronized!'))),
                                 );
                               }
                             }
@@ -614,14 +618,14 @@ void showChatSettingsModal({
                               onPressed: () {
                                 Clipboard.setData(ClipboardData(text: shareText));
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text(key != null ? 'Einladungslink in Zwischenablage kopiert' : 'Raum-ID in Zwischenablage kopiert')),
+                                  SnackBar(content: Text(key != null ? tr('Einladungslink in Zwischenablage kopiert', 'Invite link copied to clipboard') : tr('Raum-ID in Zwischenablage kopiert', 'Room ID copied to clipboard'))),
                                 );
                               },
                             ),
                           ],
                         ),
                         const SizedBox(height: 10),
-                        const Text('Einladungscode scannen:'),
+                        Text(tr('Einladungscode scannen:', 'Scan invitation code:')),
                         const SizedBox(height: 16),
                         Container(
                           color: Colors.white,
@@ -638,7 +642,7 @@ void showChatSettingsModal({
                                 padding: const EdgeInsets.symmetric(vertical: 12),
                               ),
                               icon: const Icon(Icons.group_add, size: 20),
-                              label: const Text('Kontakte zur Gruppe hinzufügen', style: TextStyle(fontWeight: FontWeight.bold)),
+                              label: Text(tr('Kontakte zur Gruppe hinzufügen', 'Add contacts to group'), style: const TextStyle(fontWeight: FontWeight.bold)),
                               onPressed: () {
                                 Navigator.pop(modalContext);
                                 showAddContactsToGroupDialog(
@@ -661,7 +665,7 @@ void showChatSettingsModal({
                 Column(
                   children: [
                     SelectableText(
-                      'Direktchat ID: $roomId',
+                      '${tr('Direktchat ID:', 'Direct chat ID:')} $roomId',
                       style: const TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                     if (localContact != null && localContact.serverUrl.isNotEmpty) ...[
@@ -684,7 +688,7 @@ void showChatSettingsModal({
               if (roomRecord != null)
                 ListTile(
                   leading: const Icon(Icons.image),
-                  title: const Text('Raum-Icon ändern'),
+                  title: Text(tr('Raum-Icon ändern', 'Change room icon')),
                   onTap: () async {
                     final picker = ImagePicker();
                     final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
@@ -702,7 +706,7 @@ void showChatSettingsModal({
 
               ListTile(
                 leading: const Icon(Icons.lock_outline, color: Colors.blue),
-                title: const Text('PIN-Schutz einrichten'),
+                title: Text(tr('PIN-Schutz einrichten', 'Configure PIN protection')),
                 onTap: () {
                   Navigator.pop(modalContext);
                   showPinConfigDialog(context: context, roomId: roomId);
@@ -711,7 +715,7 @@ void showChatSettingsModal({
               if (!isContactChat && !isGroup) ...[
                 ListTile(
                   leading: const Icon(Icons.exit_to_app, color: Colors.orange),
-                  title: const Text('Raum verlassen (Nur für mich entfernen)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
+                  title: Text(tr('Raum verlassen (Nur für mich entfernen)', 'Leave room (remove only for me)'), style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
                   onTap: () async {
                     final prefs = await SharedPreferences.getInstance();
                     List<String> mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
@@ -723,19 +727,19 @@ void showChatSettingsModal({
                 ),
                 ListTile(
                   leading: const Icon(Icons.delete_forever, color: Colors.red),
-                  title: const Text('Raum für alle löschen (Aus Datenbank entfernen)', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                  title: Text(tr('Raum für alle löschen (Aus Datenbank entfernen)', 'Delete room for everyone (remove from database)'), style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
                   onTap: () async {
                     final confirm = await showDialog<bool>(
                       context: modalContext,
                       builder: (ctx) => AlertDialog(
-                        title: const Text('Raum für alle löschen?'),
-                        content: const Text('Dies löscht den Raum unwiderruflich für alle Teilnehmer aus der Datenbank.'),
+                        title: Text(tr('Raum für alle löschen?', 'Delete room for everyone?')),
+                        content: Text(tr('Dies löscht den Raum unwiderruflich für alle Teilnehmer aus der Datenbank.', 'This permanently deletes the room for all participants from the database.')),
                         actions: [
-                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Abbrechen')),
+                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Abbrechen', 'Cancel'))),
                           FilledButton(
                             onPressed: () => Navigator.pop(ctx, true), 
                             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                            child: const Text('Löschen'),
+                            child: Text(tr('Löschen', 'Delete')),
                           ),
                         ],
                       ),
@@ -754,7 +758,7 @@ void showChatSettingsModal({
                         debugPrint("Fehler beim Löschen des Raums für alle: $e");
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Fehler beim Löschen: $e')),
+                            SnackBar(content: Text('${tr('Fehler beim Löschen:', 'Error deleting:')} $e')),
                           );
                         }
                       }
@@ -764,21 +768,21 @@ void showChatSettingsModal({
               ] else ...[
                 ListTile(
                   leading: const Icon(Icons.delete_forever, color: Colors.red),
-                  title: Text(isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                  title: Text(isGroup ? tr('Gruppe verlassen / löschen', 'Leave / delete group') : tr('Kontakt entfernen', 'Remove contact'), style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
                   onTap: () async {
                     final confirm = await showDialog<bool>(
                       context: modalContext,
                       builder: (dialogContext) => AlertDialog(
-                        title: Text(isGroup ? 'Gruppe verlassen / löschen' : 'Kontakt entfernen'),
+                        title: Text(isGroup ? tr('Gruppe verlassen / löschen', 'Leave / delete group') : tr('Kontakt entfernen', 'Remove contact')),
                         content: Text(isGroup 
-                            ? 'Möchtest du die Gruppe "$roomName" wirklich verlassen und löschen?' 
-                            : 'Möchtest du $roomName wirklich aus deinen Kontakten und aktiven Chats entfernen?'),
+                            ? tr('Möchtest du die Gruppe "$roomName" wirklich verlassen und löschen?', 'Do you really want to leave and delete the group "$roomName"?') 
+                            : tr('Möchtest du $roomName wirklich aus deinen Kontakten und aktiven Chats entfernen?', 'Do you really want to remove $roomName from your contacts and active chats?')),
                         actions: [
-                          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Abbrechen')),
+                          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(tr('Abbrechen', 'Cancel'))),
                           FilledButton(
                             onPressed: () => Navigator.pop(dialogContext, true),
                             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                            child: Text(isGroup ? 'Verlassen' : 'Entfernen'),
+                            child: Text(isGroup ? tr('Verlassen', 'Leave') : tr('Entfernen', 'Remove')),
                           ),
                         ],
                       ),

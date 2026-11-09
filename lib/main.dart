@@ -69,6 +69,7 @@ import 'presentation/widgets/encrypted_image.dart';
 import 'presentation/widgets/cards/task_card_widget.dart';
 import 'presentation/widgets/cards/group_invite_card_widget.dart';
 import 'presentation/screens/media/media_gallery_screen.dart';
+import 'core/l10n/app_localizations.dart';
 
 export 'domain/models/contact.dart';
 export 'domain/models/bot_scan_result.dart';
@@ -99,6 +100,7 @@ export 'presentation/widgets/encrypted_image.dart';
 export 'presentation/widgets/cards/task_card_widget.dart';
 export 'presentation/widgets/cards/group_invite_card_widget.dart';
 export 'presentation/screens/media/media_gallery_screen.dart';
+export 'core/l10n/app_localizations.dart';
 
 
 void _handleNotificationTap(String payload) async {
@@ -180,6 +182,7 @@ void main() async {
   }
 
   final prefs = await SharedPreferences.getInstance();
+  await initAppLanguage(prefs);
   serverUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
   pb = PocketBase(
     serverUrl,
@@ -285,9 +288,13 @@ void main() async {
   if (kIsWeb || isDesktop) {
     // Web & Desktop session policy: Closing/restarting application clears session and requires fresh QR pairing
     final savedServerUrl = prefs.getString('server_url');
+    final savedAppLang = prefs.getString('app_language');
     await prefs.clear();
     if (savedServerUrl != null && savedServerUrl.isNotEmpty) {
       await prefs.setString('server_url', savedServerUrl);
+    }
+    if (savedAppLang != null && savedAppLang.isNotEmpty) {
+      await prefs.setString('app_language', savedAppLang);
     }
     myUsername = "";
     myContactId = "";
@@ -410,12 +417,105 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
     WidgetsBinding.instance.addObserver(this);
     _appLinks = AppLinks();
     _initDeepLinks();
+    _initShareIntentListener();
     _initAppLock();
     appLockStateNotifier.addListener(_onAppLockPreferenceChanged);
     if (widget.initialRoutePayload != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (myUsername.isNotEmpty) {
           _handleNotificationTap(widget.initialRoutePayload!);
+        }
+      });
+    }
+  }
+
+  void _initShareIntentListener() {
+    if (kIsWeb || !Platform.isAndroid) return;
+    ContactRepository.interlockingChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onSharedMediaAvailable') {
+        _checkAndConsumeSharedMedia();
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkAndConsumeSharedMedia();
+    });
+  }
+
+  bool _isCheckingSharedMedia = false;
+
+  Future<void> _checkAndConsumeSharedMedia() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (_isAppLocked || myUsername.isEmpty || _isCheckingSharedMedia) return;
+    _isCheckingSharedMedia = true;
+    try {
+      final dynamic rawResult = await ContactRepository.interlockingChannel.invokeMethod('consumeSharedMedia');
+      if (rawResult is List && rawResult.isNotEmpty) {
+        final List<File> sharedFiles = [];
+        String? sharedText;
+        bool hasVideo = false;
+
+        for (final item in rawResult) {
+          if (item is Map) {
+            final pathStr = item['path']?.toString() ?? '';
+            final mimeStr = (item['mimeType']?.toString() ?? '').toLowerCase();
+            final textStr = item['text']?.toString();
+            if (textStr != null && textStr.trim().isNotEmpty) {
+              sharedText = textStr.trim();
+            }
+            if (pathStr.isNotEmpty) {
+              final f = File(pathStr);
+              if (await f.exists()) {
+                sharedFiles.add(f);
+                if (mimeStr.startsWith('video/') ||
+                    pathStr.toLowerCase().endsWith('.mp4') ||
+                    pathStr.toLowerCase().endsWith('.mov')) {
+                  hasVideo = true;
+                }
+              }
+            }
+          }
+        }
+
+        if (sharedFiles.isNotEmpty || (sharedText != null && sharedText.isNotEmpty)) {
+          _openIncomingShareModal(
+            sharedFiles: sharedFiles,
+            initialText: sharedText,
+            isVideo: hasVideo,
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint("Share Intent Check Error: $e");
+    } finally {
+      _isCheckingSharedMedia = false;
+    }
+  }
+
+  void _openIncomingShareModal({
+    required List<File> sharedFiles,
+    String? initialText,
+    bool isVideo = false,
+  }) {
+    final navContext = navigatorKey.currentContext;
+    if (navContext != null) {
+      showSharePhotoModal(
+        navContext,
+        sharedFiles: sharedFiles.isNotEmpty ? sharedFiles : null,
+        imageFile: sharedFiles.length == 1 ? sharedFiles.first : null,
+        initialText: initialText,
+        isVideo: isVideo,
+      );
+    } else {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        final retryContext = navigatorKey.currentContext;
+        if (retryContext != null) {
+          showSharePhotoModal(
+            retryContext,
+            sharedFiles: sharedFiles.isNotEmpty ? sharedFiles : null,
+            imageFile: sharedFiles.length == 1 ? sharedFiles.first : null,
+            initialText: initialText,
+            isVideo: isVideo,
+          );
         }
       });
     }
@@ -442,6 +542,10 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _authenticateBiometric();
       });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _checkAndConsumeSharedMedia();
+      });
     }
   }
 
@@ -451,9 +555,13 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
       if (!kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
         SharedPreferences.getInstance().then((p) async {
           final sUrl = p.getString('server_url');
+          final sLang = p.getString('app_language');
           await p.clear();
           if (sUrl != null && sUrl.isNotEmpty) {
             await p.setString('server_url', sUrl);
+          }
+          if (sLang != null && sLang.isNotEmpty) {
+            await p.setString('app_language', sLang);
           }
         });
         try {
@@ -469,6 +577,8 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
     } else if (state == AppLifecycleState.resumed) {
       if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty && !_isAuthenticating) {
         _authenticateBiometric();
+      } else {
+        _checkAndConsumeSharedMedia();
       }
     }
   }
@@ -481,6 +591,9 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
       if (success && mounted) {
         setState(() {
           _isAppLocked = false;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _checkAndConsumeSharedMedia();
         });
       }
     } finally {
@@ -566,101 +679,106 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: navigatorKey,
-      title: 'Adlos',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00B4D8),
-          brightness: Brightness.dark,
-          primary: const Color(0xFF00B4D8),
-          onPrimary: Colors.white,
-          secondary: const Color(0xFF10B981),
-          onSecondary: Colors.white,
-          tertiary: const Color(0xFF38BDF8),
-          surface: const Color(0xFF12202C),
-          surfaceContainer: const Color(0xFF162736),
-          surfaceContainerHigh: const Color(0xFF1A2F40),
-          onSurface: const Color(0xFFF1F5F9),
-        ),
-        scaffoldBackgroundColor: const Color(0xFF0B131B),
-        cardColor: const Color(0xFF162736),
-        dialogBackgroundColor: const Color(0xFF12202C),
-        dividerColor: const Color(0xFF00B4D8).withValues(alpha: 0.12),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          foregroundColor: Color(0xFFF1F5F9),
-        ),
-        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-          backgroundColor: Color(0xFF0A1219),
-          selectedItemColor: Color(0xFF00E5FF),
-          unselectedItemColor: Color(0xFF64748B),
-          type: BottomNavigationBarType.fixed,
-        ),
-        elevatedButtonTheme: ElevatedButtonThemeData(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF00B4D8),
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    return ValueListenableBuilder<String>(
+      valueListenable: appLanguageNotifier,
+      builder: (context, currentLang, _) {
+        return MaterialApp(
+          navigatorKey: navigatorKey,
+          title: 'Adlos',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            useMaterial3: true,
+            brightness: Brightness.dark,
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF00B4D8),
+              brightness: Brightness.dark,
+              primary: const Color(0xFF00B4D8),
+              onPrimary: Colors.white,
+              secondary: const Color(0xFF10B981),
+              onSecondary: Colors.white,
+              tertiary: const Color(0xFF38BDF8),
+              surface: const Color(0xFF12202C),
+              surfaceContainer: const Color(0xFF162736),
+              surfaceContainerHigh: const Color(0xFF1A2F40),
+              onSurface: const Color(0xFFF1F5F9),
+            ),
+            scaffoldBackgroundColor: const Color(0xFF0B131B),
+            cardColor: const Color(0xFF162736),
+            dialogBackgroundColor: const Color(0xFF12202C),
+            dividerColor: const Color(0xFF00B4D8).withValues(alpha: 0.12),
+            appBarTheme: const AppBarTheme(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              foregroundColor: Color(0xFFF1F5F9),
+            ),
+            bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+              backgroundColor: Color(0xFF0A1219),
+              selectedItemColor: Color(0xFF00E5FF),
+              unselectedItemColor: Color(0xFF64748B),
+              type: BottomNavigationBarType.fixed,
+            ),
+            elevatedButtonTheme: ElevatedButtonThemeData(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF00B4D8),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF00B4D8),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF00E5FF),
+                side: const BorderSide(color: Color(0xFF00B4D8)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: const Color(0xFF0F1B24),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
+              ),
+            ),
+            textSelectionTheme: TextSelectionThemeData(
+              cursorColor: const Color(0xFF00E5FF),
+              selectionColor: const Color(0xFF00B4D8).withValues(alpha: 0.35),
+              selectionHandleColor: const Color(0xFF00E5FF),
+            ),
+            progressIndicatorTheme: const ProgressIndicatorThemeData(
+              color: Color(0xFF00E5FF),
+            ),
           ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFF00B4D8),
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            foregroundColor: const Color(0xFF00E5FF),
-            side: const BorderSide(color: Color(0xFF00B4D8)),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFF0F1B24),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
-          ),
-        ),
-        textSelectionTheme: TextSelectionThemeData(
-          cursorColor: const Color(0xFF00E5FF),
-          selectionColor: const Color(0xFF00B4D8).withValues(alpha: 0.35),
-          selectionHandleColor: const Color(0xFF00E5FF),
-        ),
-        progressIndicatorTheme: const ProgressIndicatorThemeData(
-          color: Color(0xFF00E5FF),
-        ),
-      ),
-      builder: (context, child) {
-        if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty) {
-          return AppLockScreen(
-            onUnlock: _authenticateBiometric,
-          );
-        }
-        return child ?? const SizedBox();
-      },
-      onUnknownRoute: (settings) {
-        return MaterialPageRoute(
-          builder: (context) => myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
+          builder: (context, child) {
+            if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty) {
+              return AppLockScreen(
+                onUnlock: _authenticateBiometric,
+              );
+            }
+            return child ?? const SizedBox();
+          },
+          onUnknownRoute: (settings) {
+            return MaterialPageRoute(
+              builder: (context) => myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
+            );
+          },
+          home: myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
         );
       },
-      home: myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
     );
   }
 }

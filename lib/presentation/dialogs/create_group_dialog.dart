@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
@@ -29,11 +30,11 @@ void showCreateGroupDialog({
 
         return AlertDialog(
           backgroundColor: const Color(0xFF1E1E2E),
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.group_add, color: Colors.blueAccent),
-              SizedBox(width: 8),
-              Text('Gruppe erstellen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const Icon(Icons.group_add, color: Colors.blueAccent),
+              const SizedBox(width: 8),
+              Text(tr('Gruppe erstellen', 'Create group'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ],
           ),
           content: SizedBox(
@@ -45,9 +46,9 @@ void showCreateGroupDialog({
                 children: [
                   TextField(
                     controller: nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Gruppenname *',
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      labelText: tr('Gruppenname *', 'Group name *'),
+                      border: const OutlineInputBorder(),
                     ),
                     autofocus: true,
                     maxLength: 30,
@@ -57,7 +58,10 @@ void showCreateGroupDialog({
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('Mitglieder hinzufügen (${selectedContactIds.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
+                        Text(
+                          tr('Mitglieder hinzufügen (${selectedContactIds.length})', 'Add members (${selectedContactIds.length})'),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey),
+                        ),
                         TextButton(
                           onPressed: () {
                             setDialogState(() {
@@ -68,7 +72,7 @@ void showCreateGroupDialog({
                               }
                             });
                           },
-                          child: Text(allSelected ? 'Keine' : 'Alle auswählen', style: const TextStyle(fontSize: 12)),
+                          child: Text(allSelected ? tr('Keine', 'None') : tr('Alle auswählen', 'Select all'), style: const TextStyle(fontSize: 12)),
                         ),
                       ],
                     ),
@@ -116,7 +120,7 @@ void showCreateGroupDialog({
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Abbrechen'),
+              child: Text(tr('Abbrechen', 'Cancel')),
             ),
             FilledButton(
               onPressed: () async {
@@ -143,7 +147,7 @@ void showCreateGroupDialog({
                 // Invite selected contacts
                 final selectedContacts = candidateContacts.where((c) => selectedContactIds.contains(c.id)).toList();
                 final mySenderName = getSavedUsername(prefs);
-                final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : 'Gruppen-Ersteller');
+                final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : tr('Gruppen-Ersteller', 'Group Creator'));
 
                 for (final contact in selectedContacts) {
                   final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
@@ -185,7 +189,7 @@ void showCreateGroupDialog({
                 onGroupCreated();
                 onOpenRoom(groupId, groupName, serverUrl);
               },
-              child: const Text('Erstellen'),
+              child: Text(tr('Erstellen', 'Create')),
             ),
           ],
         );

@@ -18,6 +18,7 @@ import '../../core/events/app_events.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 import '../../data/datasources/local/database_helper.dart';
 
 // --- TASK ASSIGNMENT DIALOG ---
@@ -107,7 +108,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         if (status.isDenied || status.isPermanentlyDenied) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.')),
+              SnackBar(content: Text(tr('Kamerarecht wurde abgelehnt. Bitte in den Einstellungen erlauben.', 'Camera permission was denied. Please allow it in settings.'))),
             );
           }
           return;
@@ -133,7 +134,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
       debugPrint("Fehler beim Auswählen des Fotos: $e");
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Foto konnte nicht geladen werden: $e')),
+          SnackBar(content: Text(tr('Foto konnte nicht geladen werden: $e', 'Photo could not be loaded: $e'))),
         );
       }
     }
@@ -144,8 +145,8 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
 
     if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Bitte gib einen Namen für die Aufgabe / den Termin ein'),
+        SnackBar(
+          content: Text(tr('Bitte gib einen Namen für die Aufgabe / den Termin ein', 'Please enter a name for the task / event')),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -336,7 +337,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Aufgabe / Termin erfolgreich zugewiesen!')),
+          SnackBar(content: Text(tr('Aufgabe / Termin erfolgreich zugewiesen!', 'Task / event assigned successfully!'))),
         );
       }
     } catch (e) {
@@ -344,7 +345,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
       if (mounted) {
         setState(() => _isSending = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Fehler beim Zuweisen der Aufgabe: $e')),
+          SnackBar(content: Text(tr('Fehler beim Zuweisen der Aufgabe: $e', 'Error assigning task: $e'))),
         );
       }
     }
@@ -359,22 +360,25 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
   @override
   Widget build(BuildContext context) {
     final dateDisplay = _selectedDate == null
-        ? 'Datum auswählen *'
+        ? tr('Datum auswählen *', 'Select date *')
         : '${_selectedDate!.day.toString().padLeft(2, '0')}.${_selectedDate!.month.toString().padLeft(2, '0')}.${_selectedDate!.year}';
     
     final startTime = _selectedTime ?? const TimeOfDay(hour: 12, minute: 0);
-    final startTimeDisplay = '${startTime.hour.toString().padLeft(2, '0')}:${startTime.minute.toString().padLeft(2, '0')} Uhr';
+    final startTimeDisplay = tr(
+      '${startTime.hour.toString().padLeft(2, '0')}:${startTime.minute.toString().padLeft(2, '0')} Uhr',
+      '${startTime.hour.toString().padLeft(2, '0')}:${startTime.minute.toString().padLeft(2, '0')}',
+    );
 
     final screenWidth = MediaQuery.of(context).size.width;
     final dialogWidth = screenWidth > 450 ? 420.0 : (screenWidth * 0.90);
 
     return AlertDialog(
       backgroundColor: const Color(0xFF12202C),
-      title: const Row(
+      title: Row(
         children: [
-          Icon(Icons.event_available, color: Color(0xFF00E5FF)),
-          SizedBox(width: 8),
-          Text('Aufgabe / Termin zuweisen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const Icon(Icons.event_available, color: Color(0xFF00E5FF)),
+          const SizedBox(width: 8),
+          Text(tr('Aufgabe / Termin zuweisen', 'Assign Task / Event'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         ],
       ),
       content: SizedBox(
@@ -384,13 +388,13 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Person(en) zuweisen *',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              Text(
+                tr('Person(en) zuweisen *', 'Assign person(s) *'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
               const SizedBox(height: 6),
               if (_availableContacts.isEmpty)
-                const Text('Keine Kontakte vorhanden', style: TextStyle(color: Colors.grey, fontSize: 13))
+                Text(tr('Keine Kontakte vorhanden', 'No contacts available'), style: const TextStyle(color: Colors.grey, fontSize: 13))
               else
                 Wrap(
                   spacing: 6,
@@ -422,18 +426,18 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
               const SizedBox(height: 16),
               TextField(
                 controller: _titleController,
-                decoration: const InputDecoration(
-                  labelText: 'Name der Aufgabe / des Termins *',
-                  hintText: 'z.B. Einkaufen, Zahnarzt...',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: tr('Name der Aufgabe / des Termins *', 'Task / Event name *'),
+                  hintText: tr('z.B. Einkaufen, Zahnarzt...', 'e.g. Groceries, Dentist...'),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 16),
               
               // --- DATUM ---
-              const Text(
-                'Datum *',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              Text(
+                tr('Datum *', 'Date *'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
               const SizedBox(height: 6),
               SizedBox(
@@ -457,9 +461,9 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
               const SizedBox(height: 16),
 
               // --- DAUER DES TERMINS ---
-              const Text(
-                'Dauer des Termins *',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              Text(
+                tr('Dauer des Termins *', 'Event duration *'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -467,28 +471,28 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                 runSpacing: 6,
                 children: [
                   ChoiceChip(
-                    label: const Text('30 Min.'),
+                    label: Text(tr('30 Min.', '30 min')),
                     selected: _selectedDurationMode == '30min',
                     onSelected: (selected) {
                       if (selected) setState(() => _selectedDurationMode = '30min');
                     },
                   ),
                   ChoiceChip(
-                    label: const Text('1 Std.'),
+                    label: Text(tr('1 Std.', '1 hr')),
                     selected: _selectedDurationMode == '1h',
                     onSelected: (selected) {
                       if (selected) setState(() => _selectedDurationMode = '1h');
                     },
                   ),
                   ChoiceChip(
-                    label: const Text('Ganztägig'),
+                    label: Text(tr('Ganztägig', 'All day')),
                     selected: _selectedDurationMode == 'allDay',
                     onSelected: (selected) {
                       if (selected) setState(() => _selectedDurationMode = 'allDay');
                     },
                   ),
                   ChoiceChip(
-                    label: const Text('Manuell'),
+                    label: Text(tr('Manuell', 'Manual')),
                     selected: _selectedDurationMode == 'manual',
                     onSelected: (selected) {
                       if (selected) setState(() => _selectedDurationMode = 'manual');
@@ -507,14 +511,14 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.3)),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(Icons.wb_sunny_outlined, size: 18, color: Color(0xFF00E5FF)),
-                      SizedBox(width: 8),
+                      const Icon(Icons.wb_sunny_outlined, size: 18, color: Color(0xFF00E5FF)),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Ganztägiger Termin (keine Uhrzeit erforderlich)',
-                          style: TextStyle(fontSize: 12, color: Colors.white70),
+                          tr('Ganztägiger Termin (keine Uhrzeit erforderlich)', 'All-day event (no time required)'),
+                          style: const TextStyle(fontSize: 12, color: Colors.white70),
                         ),
                       ),
                     ],
@@ -526,7 +530,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                     Expanded(
                       child: OutlinedButton.icon(
                         icon: const Icon(Icons.access_time, size: 16),
-                        label: Text('Von: $startTimeDisplay', style: const TextStyle(fontSize: 12)),
+                        label: Text('${tr('Von:', 'From:')} $startTimeDisplay', style: const TextStyle(fontSize: 12)),
                         onPressed: () async {
                           final picked = await showTimePicker(
                             context: context,
@@ -543,7 +547,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                       child: OutlinedButton.icon(
                         icon: const Icon(Icons.access_time_filled, size: 16),
                         label: Text(
-                          'Bis: ${_manualEndTime != null ? '${_manualEndTime!.hour.toString().padLeft(2, '0')}:${_manualEndTime!.minute.toString().padLeft(2, '0')} Uhr' : 'Endzeit'}',
+                          '${tr('Bis:', 'To:')} ${_manualEndTime != null ? tr('${_manualEndTime!.hour.toString().padLeft(2, '0')}:${_manualEndTime!.minute.toString().padLeft(2, '0')} Uhr', '${_manualEndTime!.hour.toString().padLeft(2, '0')}:${_manualEndTime!.minute.toString().padLeft(2, '0')}') : tr('Endzeit', 'End time')}',
                           style: const TextStyle(fontSize: 12),
                         ),
                         onPressed: () async {
@@ -568,7 +572,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                     children: [
                       Text('Start: $startTimeDisplay', style: const TextStyle(fontSize: 12)),
                       Text(
-                        'Ende: ${_selectedDurationMode == '30min' ? _calculateEndTime(startTime, 30).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 30).minute.toString().padLeft(2, '0') : _calculateEndTime(startTime, 60).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 60).minute.toString().padLeft(2, '0')} Uhr',
+                        '${tr('Ende:', 'End:')} ${_selectedDurationMode == '30min' ? _calculateEndTime(startTime, 30).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 30).minute.toString().padLeft(2, '0') : _calculateEndTime(startTime, 60).hour.toString().padLeft(2, '0') + ':' + _calculateEndTime(startTime, 60).minute.toString().padLeft(2, '0')}${tr(' Uhr', '')}',
                         style: const TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ],
@@ -587,9 +591,9 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
               const SizedBox(height: 16),
 
               // --- SERIENTERMIN / WIEDERHOLUNG ---
-              const Text(
-                'Wiederholung (Serientermin)',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              Text(
+                tr('Wiederholung (Serientermin)', 'Recurrence (Recurring event)'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
               const SizedBox(height: 6),
               DropdownButtonFormField<String>(
@@ -602,13 +606,13 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                   contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   isDense: true,
                 ),
-                items: const [
-                  DropdownMenuItem(value: 'none', child: Text('Einmalig (Keine)', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
-                  DropdownMenuItem(value: 'daily', child: Text('Täglich', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
-                  DropdownMenuItem(value: 'weekly', child: Text('Wöchentlich', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
-                  DropdownMenuItem(value: 'biweekly', child: Text('Alle 2 Wochen', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
-                  DropdownMenuItem(value: 'monthly', child: Text('Monatlich', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
-                  DropdownMenuItem(value: 'yearly', child: Text('Jährlich', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                items: [
+                  DropdownMenuItem(value: 'none', child: Text(tr('Einmalig (Keine)', 'One-time (None)'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                  DropdownMenuItem(value: 'daily', child: Text(tr('Täglich', 'Daily'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                  DropdownMenuItem(value: 'weekly', child: Text(tr('Wöchentlich', 'Weekly'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                  DropdownMenuItem(value: 'biweekly', child: Text(tr('Alle 2 Wochen', 'Every 2 weeks'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                  DropdownMenuItem(value: 'monthly', child: Text(tr('Monatlich', 'Monthly'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
+                  DropdownMenuItem(value: 'yearly', child: Text(tr('Jährlich', 'Yearly'), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis)),
                 ],
                 onChanged: (val) {
                   if (val != null) {
@@ -621,7 +625,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                 const SizedBox(height: 8),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Enddatum für Wiederholung festlegen', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                  title: Text(tr('Enddatum für Wiederholung festlegen', 'Set end date for recurrence'), style: const TextStyle(fontSize: 12, color: Colors.white70)),
                   value: _hasRecurrenceEndDate,
                   activeColor: const Color(0xFF00E5FF),
                   controlAffinity: ListTileControlAffinity.leading,
@@ -639,8 +643,8 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                     icon: const Icon(Icons.event_busy, size: 16),
                     label: Text(
                       _recurrenceEndDate == null
-                          ? 'Enddatum auswählen'
-                          : 'Wiederholen bis: ${_recurrenceEndDate!.day.toString().padLeft(2, '0')}.${_recurrenceEndDate!.month.toString().padLeft(2, '0')}.${_recurrenceEndDate!.year}',
+                          ? tr('Enddatum auswählen', 'Select end date')
+                          : '${tr('Wiederholen bis:', 'Repeat until:')} ${_recurrenceEndDate!.day.toString().padLeft(2, '0')}.${_recurrenceEndDate!.month.toString().padLeft(2, '0')}.${_recurrenceEndDate!.year}',
                       style: const TextStyle(fontSize: 12),
                     ),
                     onPressed: () async {
@@ -659,9 +663,9 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
               ],
               const SizedBox(height: 16),
 
-              const Text(
-                'Foto hinzufügen (optional)',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
+              Text(
+                tr('Foto hinzufügen (optional)', 'Add photo (optional)'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
               ),
               const SizedBox(height: 6),
               if (_selectedPhotoBytes != null)
@@ -693,13 +697,13 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
                   children: [
                     ElevatedButton.icon(
                       icon: const Icon(Icons.photo_library, size: 18),
-                      label: const Text('Galerie'),
+                      label: Text(tr('Galerie', 'Gallery')),
                       onPressed: () => _pickPhoto(ImageSource.gallery),
                     ),
                     const SizedBox(width: 8),
                     ElevatedButton.icon(
                       icon: const Icon(Icons.camera_alt, size: 18),
-                      label: const Text('Kamera'),
+                      label: Text(tr('Kamera', 'Camera')),
                       onPressed: () => _pickPhoto(ImageSource.camera),
                     ),
                   ],
@@ -711,7 +715,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
       actions: [
         TextButton(
           onPressed: _isSending ? null : () => Navigator.pop(context),
-          child: const Text('Abbrechen'),
+          child: Text(tr('Abbrechen', 'Cancel')),
         ),
         FilledButton.icon(
           style: FilledButton.styleFrom(
@@ -720,7 +724,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
           icon: _isSending
               ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
               : const Icon(Icons.send),
-          label: const Text('Zuweisen'),
+          label: Text(tr('Zuweisen', 'Assign')),
           onPressed: _isSending ? null : _submitTask,
         ),
       ],
@@ -855,24 +859,24 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
   String _getRecurrenceLabel(String r) {
     switch (r) {
       case 'daily':
-        return 'Täglich';
+        return tr('Täglich', 'Daily');
       case 'weekly':
-        return 'Wöchentlich';
+        return tr('Wöchentlich', 'Weekly');
       case 'biweekly':
-        return 'Alle 2 Wochen';
+        return tr('Alle 2 Wochen', 'Every 2 weeks');
       case 'monthly':
-        return 'Monatlich';
+        return tr('Monatlich', 'Monthly');
       case 'yearly':
-        return 'Jährlich';
+        return tr('Jährlich', 'Yearly');
       default:
-        return 'Keine';
+        return tr('Keine', 'None');
     }
   }
 
   Future<void> _sendTask() async {
     if (_selectedRoom == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Bitte wähle einen Ziel-Chat aus.'), backgroundColor: Colors.orange),
+        SnackBar(content: Text(tr('Bitte wähle einen Ziel-Chat aus.', 'Please select a target chat.')), backgroundColor: Colors.orange),
       );
       return;
     }
@@ -1060,7 +1064,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Termin "${widget.data.title}" erfolgreich an "${targetContact.name}" gesendet!'),
+            content: Text(tr('Termin "${widget.data.title}" erfolgreich an "${targetContact.name}" gesendet!', 'Event "${widget.data.title}" successfully sent to "${targetContact.name}"!')),
             backgroundColor: const Color(0xFF10B981),
           ),
         );
@@ -1070,7 +1074,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
       if (mounted) {
         setState(() => _isSending = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Fehler beim Senden: $e'), backgroundColor: Colors.redAccent),
+          SnackBar(content: Text(tr('Fehler beim Senden: $e', 'Error sending: $e')), backgroundColor: Colors.redAccent),
         );
       }
     }
@@ -1102,17 +1106,17 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                       child: const Icon(Icons.event_available_rounded, color: Color(0xFF00E5FF), size: 28),
                     ),
                     const SizedBox(width: 14),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Termin aus AdlosCal',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                            tr('Termin aus AdlosCal', 'Event from AdlosCal'),
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                           ),
                           Text(
-                            'In einen Chat teilen',
-                            style: TextStyle(fontSize: 13, color: Colors.white60),
+                            tr('In einen Chat teilen', 'Share to a chat'),
+                            style: const TextStyle(fontSize: 13, color: Colors.white60),
                           ),
                         ],
                       ),
@@ -1163,7 +1167,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                               const SizedBox(width: 6),
                               Text(
                                 widget.data.isAllDay
-                                    ? 'Ganztägig'
+                                    ? tr('Ganztägig', 'All day')
                                     : (widget.data.endTime.isNotEmpty
                                         ? '${widget.data.time} - ${widget.data.endTime}'
                                         : widget.data.time),
@@ -1198,7 +1202,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                             const Icon(Icons.repeat_rounded, size: 15, color: Color(0xFF38BDF8)),
                             const SizedBox(width: 8),
                             Text(
-                              'Wiederholung: ${_getRecurrenceLabel(widget.data.recurrence)}',
+                              '${tr('Wiederholung:', 'Recurrence:')} ${_getRecurrenceLabel(widget.data.recurrence)}',
                               style: const TextStyle(fontSize: 13, color: Colors.white70),
                             ),
                           ],
@@ -1242,9 +1246,9 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                 const SizedBox(height: 16),
 
                 // Raumauswahl
-                const Text(
-                  'Ziel-Chat auswählen:',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white70),
+                Text(
+                  tr('Ziel-Chat auswählen:', 'Select target chat:'),
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white70),
                 ),
                 const SizedBox(height: 8),
 
@@ -1256,9 +1260,9 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                     ),
                   )
                 else if (_availableRooms.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text('Keine Chats gefunden.', style: TextStyle(color: Colors.white54)),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(tr('Keine Chats gefunden.', 'No chats found.'), style: const TextStyle(color: Colors.white54)),
                   )
                 else
                   Container(
@@ -1317,9 +1321,9 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                                       color: const Color(0xFF10B981).withValues(alpha: 0.2),
                                       borderRadius: BorderRadius.circular(6),
                                     ),
-                                    child: const Text(
-                                      'Gruppe',
-                                      style: TextStyle(fontSize: 10, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
+                                    child: Text(
+                                      tr('Gruppe', 'Group'),
+                                      style: const TextStyle(fontSize: 10, color: Color(0xFF34D399), fontWeight: FontWeight.bold),
                                     ),
                                   ),
                               ],
@@ -1344,7 +1348,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                   children: [
                     TextButton(
                       onPressed: _isSending ? null : () => Navigator.pop(context),
-                      child: const Text('Abbrechen', style: TextStyle(color: Colors.white60)),
+                      child: Text(tr('Abbrechen', 'Cancel'), style: const TextStyle(color: Colors.white60)),
                     ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
@@ -1361,7 +1365,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
                             )
                           : const Icon(Icons.send_rounded, size: 16),
                       label: Text(
-                        _isSending ? 'Wird gesendet...' : 'In Chat senden',
+                        _isSending ? tr('Wird gesendet...', 'Sending...') : tr('In Chat senden', 'Send to chat'),
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
                     ),

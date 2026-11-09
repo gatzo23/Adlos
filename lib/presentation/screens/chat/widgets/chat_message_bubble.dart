@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/l10n/app_localizations.dart';
 import '../../../../data/services/home_assistant_service.dart';
 import '../../../widgets/audio_bubble.dart';
 import '../../../widgets/encrypted_image.dart';
@@ -110,7 +111,7 @@ class ChatMessageBubble extends StatelessWidget {
                     size: 20,
                     color: const Color(0xFF00E5FF),
                   ),
-                  tooltip: 'Zurückrufen',
+                  tooltip: tr('Zurückrufen', 'Call back'),
                   visualDensity: VisualDensity.compact,
                   onPressed: () => onStartCall!(isVideo),
                 ),
@@ -250,23 +251,23 @@ class ChatMessageBubble extends StatelessWidget {
                 child: const Icon(Icons.location_on_rounded, color: Colors.white, size: 24),
               ),
               const SizedBox(width: 12),
-              const Flexible(
+              Flexible(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'Geteilter Standort',
-                      style: TextStyle(
+                      tr('Geteilter Standort', 'Shared location'),
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'In OpenStreetMap öffnen',
-                      style: TextStyle(
+                      tr('In OpenStreetMap öffnen', 'Open in OpenStreetMap'),
+                      style: const TextStyle(
                         color: Color(0xFF00E5FF),
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
@@ -321,7 +322,7 @@ class ChatMessageBubble extends StatelessWidget {
         children: [
           const Icon(Icons.account_circle, size: 18, color: Colors.blueAccent),
           const SizedBox(width: 6),
-          Text(isMe ? 'Du hast dein Profilbild geändert' : '$sender hat das Profilbild geändert', style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+          Text(isMe ? tr('Du hast dein Profilbild geändert', 'You changed your profile picture') : tr('$sender hat das Profilbild geändert', '$sender changed their profile picture'), style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
         ],
       );
     } else if (type == 'group_avatar_update') {
@@ -330,7 +331,7 @@ class ChatMessageBubble extends StatelessWidget {
         children: [
           const Icon(Icons.group, size: 18, color: Colors.blueAccent),
           const SizedBox(width: 6),
-          Text('$sender hat das Gruppenbild geändert', style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+          Text(tr('$sender hat das Gruppenbild geändert', '$sender changed the group picture'), style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
         ],
       );
     } else {
@@ -346,7 +347,7 @@ class ChatMessageBubble extends StatelessWidget {
           Padding(
             padding: EdgeInsets.only(left: isMe ? 0 : 8, right: isMe ? 8 : 0, bottom: 2),
             child: Text(
-              "${sender.isEmpty ? 'Unbekannt' : sender}$timeText",
+              "${sender.isEmpty ? tr('Unbekannt', 'Unknown') : sender}$timeText",
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ),

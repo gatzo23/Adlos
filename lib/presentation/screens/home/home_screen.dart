@@ -30,6 +30,7 @@ import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/navigation/navigation_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../call/call_screen.dart';
@@ -666,8 +667,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
               final androidDetails = AndroidNotificationDetails(
                 'adlos_calls_channel_v2',
-                'Adlos Anrufe',
-                channelDescription: 'Eingehende Sprach- und Videoanrufe',
+                tr('Adlos Anrufe', 'Adlos Calls'),
+                channelDescription: tr('Eingehende Sprach- und Videoanrufe', 'Incoming voice and video calls'),
                 importance: Importance.max,
                 priority: Priority.max,
                 fullScreenIntent: true,
@@ -680,15 +681,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
                 audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
                 actions: <AndroidNotificationAction>[
-                  const AndroidNotificationAction(
+                  AndroidNotificationAction(
                     'action_call_reject',
-                    'Ablehnen',
+                    tr('Ablehnen', 'Decline'),
                     showsUserInterface: true,
                     cancelNotification: true,
                   ),
-                  const AndroidNotificationAction(
+                  AndroidNotificationAction(
                     'action_call_accept',
-                    'Annehmen',
+                    tr('Annehmen', 'Accept'),
                     showsUserInterface: true,
                     cancelNotification: true,
                   ),
@@ -698,8 +699,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               try {
                 await flutterLocalNotificationsPlugin.show(
                   CALL_NOTIFICATION_ID,
-                  isVideo ? '📹 Eingehender Videoanruf' : '📞 Eingehender Anruf',
-                  '$callerName ruft an...',
+                  isVideo ? tr('📹 Eingehender Videoanruf', '📹 Incoming Video Call') : tr('📞 Eingehender Anruf', '📞 Incoming Call'),
+                  tr('$callerName ruft an...', '$callerName is calling...'),
                   NotificationDetails(android: androidDetails),
                   payload: callPayload,
                 );
@@ -1640,24 +1641,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       final displayTitle = matchedContact != null
           ? (matchedContact.isGroup ? '${matchedContact.name} ($sender)' : matchedContact.name)
-          : (sender.isNotEmpty ? sender : 'Neue Nachricht');
+          : (sender.isNotEmpty ? sender : tr('Neue Nachricht', 'New message'));
 
-      String notifContent = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
-      if (msgType == 'image') notifContent = '📷 Foto';
+      String notifContent = decryptedText.isNotEmpty ? decryptedText : tr('Neue Nachricht', 'New message');
+      if (msgType == 'image') notifContent = tr('📷 Foto', '📷 Photo');
       if (msgType == 'video') notifContent = '🎥 Video';
-      if (msgType == 'audio') notifContent = '🎤 Sprachnachricht';
+      if (msgType == 'audio') notifContent = tr('🎤 Sprachnachricht', '🎤 Voice message');
       if (msgType == 'task') {
-        String taskTitle = 'Aufgabe / Termin';
+        String taskTitle = tr('Aufgabe / Termin', 'Task / Event');
         try {
           final taskMap = jsonDecode(decryptedText);
           if (taskMap is Map && taskMap['title'] != null && taskMap['title'].toString().trim().isNotEmpty) {
             taskTitle = taskMap['title'].toString().trim();
           }
         } catch (_) {}
-        notifContent = '📌 Termin: $taskTitle';
+        notifContent = tr('📌 Termin: $taskTitle', '📌 Event: $taskTitle');
       }
-      if (msgType == 'location') notifContent = '📍 Standort';
-      if (msgType == 'group_invite') notifContent = '👥 Gruppeneinladung';
+      if (msgType == 'location') notifContent = tr('📍 Standort', '📍 Location');
+      if (msgType == 'group_invite') notifContent = tr('👥 Gruppeneinladung', '👥 Group invitation');
 
       showAppNotification(canonicalRoomId, displayTitle, notifContent);
     }
@@ -1842,7 +1843,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onExportAccount: () => _exportAccount(context),
       onLogout: () async {
         final p = await SharedPreferences.getInstance();
+        final savedLang = p.getString('app_language');
+        final savedServer = p.getString('server_url');
         await p.clear();
+        if (savedLang != null && savedLang.isNotEmpty) {
+          await p.setString('app_language', savedLang);
+        }
+        if (savedServer != null && savedServer.isNotEmpty) {
+          await p.setString('server_url', savedServer);
+        }
         myUsername = "";
         myContactId = "";
         if (mounted) {
@@ -1874,21 +1883,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
-              SizedBox(width: 8),
-              Text('Kein PIN vergeben'),
+              const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
+              const SizedBox(width: 8),
+              Text(tr('Kein PIN vergeben', 'No PIN set')),
             ],
           ),
-          content: const Text(
-            'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
-            'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
+          content: Text(
+            tr(
+              'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
+              'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
+              'You have not yet set a pairing PIN for the Web and Desktop app in Settings.\n\n'
+              'For security reasons (protection against unauthorized account cloning), a pairing PIN must first be set in Settings before devices can be paired.',
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Schließen'),
+              child: Text(tr('Schließen', 'Close')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
@@ -1899,7 +1912,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   isInitialSetup: true,
                 );
               },
-              child: const Text('Jetzt PIN vergeben'),
+              child: Text(tr('Jetzt PIN vergeben', 'Set PIN now')),
             ),
           ],
         ),
@@ -1922,7 +1935,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             } else {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Kein gültiger Adlos Web-Pairing QR-Code!')),
+                  SnackBar(content: Text(tr('Kein gültiger Adlos Web-Pairing QR-Code!', 'Not a valid Adlos Web-Pairing QR code!'))),
                 );
               }
             }
@@ -1947,21 +1960,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
-              SizedBox(width: 8),
-              Text('Kein PIN vergeben'),
+              const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
+              const SizedBox(width: 8),
+              Text(tr('Kein PIN vergeben', 'No PIN set')),
             ],
           ),
-          content: const Text(
-            'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
-            'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
+          content: Text(
+            tr(
+              'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
+              'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
+              'You have not yet set a pairing PIN for the Web and Desktop app in Settings.\n\n'
+              'For security reasons (protection against unauthorized account cloning), a pairing PIN must first be set in Settings before devices can be paired.',
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Schließen'),
+              child: Text(tr('Schließen', 'Close')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
@@ -1972,7 +1989,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   isInitialSetup: true,
                 );
               },
-              child: const Text('Jetzt PIN vergeben'),
+              child: Text(tr('Jetzt PIN vergeben', 'Set PIN now')),
             ),
           ],
         ),
@@ -1988,14 +2005,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (ctx, setDialogState) {
           String? pinError;
           return AlertDialog(
-            title: const Text('Web-Gerät verknüpfen'),
+            title: Text(tr('Web-Gerät verknüpfen', 'Pair Web Device')),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Möchtest du deine Kontodaten sicher mit der Web- oder Desktop-App verknüpfen?'),
+                Text(tr('Möchtest du deine Kontodaten sicher mit der Web- oder Desktop-App verknüpfen?', 'Do you want to securely link your account data with the Web or Desktop app?')),
                 const SizedBox(height: 14),
-                const Text('Gib bitte deinen Kopplungs-PIN ein:'),
+                Text(tr('Gib bitte deinen Kopplungs-PIN ein:', 'Please enter your pairing PIN:')),
                 const SizedBox(height: 8),
                 TextField(
                   controller: pinController,
@@ -2003,7 +2020,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   keyboardType: TextInputType.number,
                   autofocus: true,
                   decoration: InputDecoration(
-                    labelText: 'Kopplungs-PIN',
+                    labelText: tr('Kopplungs-PIN', 'Pairing PIN'),
                     prefixIcon: const Icon(Icons.pin, color: Color(0xFF00E5FF)),
                     border: const OutlineInputBorder(),
                     errorText: pinError,
@@ -2014,7 +2031,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx),
-                child: const Text('Abbrechen'),
+                child: Text(tr('Abbrechen', 'Cancel')),
               ),
               FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
@@ -2022,7 +2039,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   final enteredPin = pinController.text.trim();
                   if (enteredPin != configuredPin) {
                     setDialogState(() {
-                      pinError = 'Falscher Kopplungs-PIN!';
+                      pinError = tr('Falscher Kopplungs-PIN!', 'Incorrect pairing PIN!');
                     });
                     return;
                   }
@@ -2034,16 +2051,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     barrierDismissible: false,
                     builder: (lCtx) {
                       loadingDialogCtx = lCtx;
-                      return const PopScope(
+                      return PopScope(
                         canPop: false,
                         child: AlertDialog(
-                          backgroundColor: Color(0xFF12202C),
+                          backgroundColor: const Color(0xFF12202C),
                           content: Row(
                             children: [
-                              CircularProgressIndicator(color: Color(0xFF00B4D8)),
-                              SizedBox(width: 20),
+                              const CircularProgressIndicator(color: Color(0xFF00B4D8)),
+                              const SizedBox(width: 20),
                               Expanded(
-                                child: Text('Konto wird verknüpft...', style: TextStyle(color: Colors.white)),
+                                child: Text(tr('Konto wird verknüpft...', 'Linking account...'), style: const TextStyle(color: Colors.white)),
                               ),
                             ],
                           ),
@@ -2154,14 +2171,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Konto erfolgreich übertragen! Gib denselben PIN jetzt in der Desktop-App ein.')),
+                        SnackBar(content: Text(tr('Konto erfolgreich übertragen! Gib denselben PIN jetzt in der Desktop-App ein.', 'Account transferred successfully! Now enter the same PIN in the Desktop app.'))),
                       );
                     }
                   } catch (e) {
                     debugPrint("Fehler beim Web-Pairing: $e");
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Web-Pairing fehlgeschlagen: $e')),
+                        SnackBar(content: Text(tr('Web-Pairing fehlgeschlagen: $e', 'Web pairing failed: $e'))),
                       );
                     }
                   } finally {
@@ -2170,7 +2187,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     }
                   }
                 },
-                child: const Text('Koppeln & Senden'),
+                child: Text(tr('Koppeln & Senden', 'Pair & Send')),
               ),
             ],
           );
@@ -2290,15 +2307,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(added 
-              ? '$targetName zu den Chats hinzugefügt!' 
-              : 'Verbindung mit $targetName aktualisiert!'),
+              ? tr('$targetName zu den Chats hinzugefügt!', '$targetName added to chats!') 
+              : tr('Verbindung mit $targetName aktualisiert!', 'Connection with $targetName updated!')),
           ),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: Colors.redAccent,
-            content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+            content: Text(tr('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.', 'Error sending handshake to $targetName! Please check your internet connection.')),
           ),
         );
       }
@@ -2324,7 +2341,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Kontakt hinzufügen'),
+        title: Text(tr('Kontakt hinzufügen', 'Add Contact')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2332,7 +2349,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('QR-Code scannen'),
+                label: Text(tr('QR-Code scannen', 'Scan QR code')),
                 onPressed: () {
                   Navigator.pop(dialogContext);
                   Navigator.push(
@@ -2363,7 +2380,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               if (inviteId.isNotEmpty) {
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Löse Einladungstoken ein...'), duration: Duration(seconds: 1)),
+                                    SnackBar(content: Text(tr('Löse Einladungstoken ein...', 'Redeeming invite token...')), duration: const Duration(seconds: 1)),
                                   );
                                 }
                                 final resolved = await _redeemInvite(inviteId, inviteHomeServer);
@@ -2372,9 +2389,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 } else {
                                   if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
+                                      SnackBar(
                                         backgroundColor: Colors.redAccent,
-                                        content: Text('Einladungstoken ist ungültig oder abgelaufen!'),
+                                        content: Text(tr('Einladungstoken ist ungültig oder abgelaufen!', 'Invite token is invalid or expired!')),
                                       ),
                                     );
                                   }
@@ -2391,7 +2408,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           } catch (e) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Ungültiger Kontakt-QR-Code!')),
+                                SnackBar(content: Text(tr('Ungültiger Kontakt-QR-Code!', 'Invalid contact QR code!'))),
                               );
                             }
                           }
@@ -2402,30 +2419,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 },
               ),
               const SizedBox(height: 16),
-              const Row(
+              Row(
                 children: [
-                  Expanded(child: Divider()),
+                  const Expanded(child: Divider()),
                   Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8),
-                    child: Text('ODER MANUELL', style: TextStyle(color: Colors.white30, fontSize: 11, fontWeight: FontWeight.bold)),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(tr('ODER MANUELL', 'OR MANUALLY'), style: const TextStyle(color: Colors.white30, fontSize: 11, fontWeight: FontWeight.bold)),
                   ),
-                  Expanded(child: Divider()),
+                  const Expanded(child: Divider()),
                 ],
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: idController,
-                decoration: const InputDecoration(labelText: 'Kontakt-Code (15-stellig)', border: OutlineInputBorder()),
+                decoration: InputDecoration(labelText: tr('Kontakt-Code (15-stellig)', 'Contact Code (15 characters)'), border: const OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(labelText: 'Anzeigename', border: OutlineInputBorder()),
+                decoration: InputDecoration(labelText: tr('Anzeigename', 'Display Name'), border: const OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: serverController,
-                decoration: const InputDecoration(labelText: 'Heim-Server des Kontakts', border: OutlineInputBorder()),
+                decoration: InputDecoration(labelText: tr('Heim-Server des Kontakts', 'Contact Home Server'), border: const OutlineInputBorder()),
               ),
             ],
           ),
@@ -2433,7 +2450,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             onPressed: () async {
@@ -2444,7 +2461,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               
               if (targetId.length != 15) {
                 ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  const SnackBar(content: Text('Der Kontakt-Code muss genau 15 Zeichen lang sein!')),
+                  SnackBar(content: Text(tr('Der Kontakt-Code muss genau 15 Zeichen lang sein!', 'The contact code must be exactly 15 characters long!'))),
                 );
                 return;
               }
@@ -2468,21 +2485,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(added 
-                        ? '$targetName zu den Chats hinzugefügt!' 
-                        : 'Verbindung mit $targetName aktualisiert!'),
+                        ? tr('$targetName zu den Chats hinzugefügt!', '$targetName added to chats!') 
+                        : tr('Verbindung mit $targetName aktualisiert!', 'Connection with $targetName updated!')),
                     ),
                   );
                 } else {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       backgroundColor: Colors.redAccent,
-                      content: Text('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.'),
+                      content: Text(tr('Fehler beim Senden des Handshakes an $targetName! Bitte Internetverbindung prüfen.', 'Error sending handshake to $targetName! Please check your internet connection.')),
                     ),
                   );
                 }
               }
             },
-            child: const Text('Hinzufügen'),
+            child: Text(tr('Hinzufügen', 'Add')),
           ),
         ],
       ),
@@ -2519,7 +2536,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (inviteId.isNotEmpty) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Löse Einladungstoken ein...'), duration: Duration(seconds: 1)),
+                      SnackBar(content: Text(tr('Löse Einladungstoken ein...', 'Redeeming invite token...')), duration: const Duration(seconds: 1)),
                     );
                   }
                   final resolved = await _redeemInvite(inviteId, inviteHomeServer);
@@ -2528,9 +2545,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   } else {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
+                        SnackBar(
                           backgroundColor: Colors.redAccent,
-                          content: Text('Einladungstoken ist ungültig oder abgelaufen!'),
+                          content: Text(tr('Einladungstoken ist ungültig oder abgelaufen!', 'Invite token is invalid or expired!')),
                         ),
                       );
                     }
@@ -2564,7 +2581,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _initPocketBaseConnection();
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Gruppe "$groupName" erfolgreich beigetreten!')),
+                      SnackBar(content: Text(tr('Gruppe "$groupName" erfolgreich beigetreten!', 'Joined group "$groupName" successfully!'))),
                     );
                     _openRoom(groupId, groupName, homeServer);
                   }
@@ -2573,7 +2590,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             } catch (e) {
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Ungültiger QR-Code!')),
+                  SnackBar(content: Text(tr('Ungültiger QR-Code!', 'Invalid QR code!'))),
                 );
               }
             }
@@ -2597,11 +2614,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final itemCount = activeContacts.length;
 
     if (itemCount == 0) {
-      return const Center(
+      return Center(
         child: Text(
-          'Keine aktiven Chats.\nTippe unten auf "Kontakt hinzufügen" oder "Gruppe hinzufügen", um zu starten!',
+          tr(
+            'Keine aktiven Chats.\nTippe unten auf "Kontakt hinzufügen" oder "Gruppe hinzufügen", um zu starten!',
+            'No active chats.\nTap "Add contact" or "Add group" below to get started!',
+          ),
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white30, fontSize: 16),
+          style: const TextStyle(color: Colors.white30, fontSize: 16),
         ),
       );
     }
@@ -2654,7 +2674,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
             subtitle: contact.isSelf 
-                ? const Text('Notizen & Nachrichten an dich selbst', style: TextStyle(color: Colors.white54, fontSize: 12))
+                ? Text(tr('Notizen & Nachrichten an dich selbst', 'Notes & messages to yourself'), style: const TextStyle(color: Colors.white54, fontSize: 12))
                 : null,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2699,7 +2719,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             ListTile(
               leading: const Icon(Icons.edit, color: Colors.blueAccent),
-              title: const Text('Kontakt umbenennen'),
+              title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
               subtitle: Text(contact.name, style: const TextStyle(fontSize: 12, color: Colors.white54)),
               onTap: () {
                 Navigator.pop(ctx);
@@ -2708,7 +2728,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ListTile(
               leading: const Icon(Icons.delete, color: Colors.redAccent),
-              title: Text(contact.isGroup ? 'Gruppe verlassen' : 'Chat löschen', style: const TextStyle(color: Colors.redAccent)),
+              title: Text(contact.isGroup ? tr('Gruppe verlassen', 'Leave group') : tr('Chat löschen', 'Delete chat'), style: const TextStyle(color: Colors.redAccent)),
               onTap: () {
                 Navigator.pop(ctx);
                 _confirmDeleteChat(contact);
@@ -2725,19 +2745,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Kontakt umbenennen'),
+        title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
         content: TextField(
           controller: controller,
           autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Neuer Name',
-            border: OutlineInputBorder(),
+          decoration: InputDecoration(
+            labelText: tr('Neuer Name', 'New name'),
+            border: const OutlineInputBorder(),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             onPressed: () async {
@@ -2748,12 +2768,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _loadContactsAndChats();
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Kontakt umbenannt in "$newName"')),
+                    SnackBar(content: Text(tr('Kontakt umbenannt in "$newName"', 'Contact renamed to "$newName"'))),
                   );
                 }
               }
             },
-            child: const Text('Speichern'),
+            child: Text(tr('Speichern', 'Save')),
           ),
         ],
       ),
@@ -2773,17 +2793,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(contact.isGroup
-            ? (isCreator ? 'Gruppe für alle auflösen?' : 'Gruppe verlassen?')
-            : 'Chat löschen?'),
+            ? (isCreator ? tr('Gruppe für alle auflösen?', 'Dissolve group for everyone?') : tr('Gruppe verlassen?', 'Leave group?'))
+            : tr('Chat löschen?', 'Delete chat?')),
         content: Text(contact.isGroup
             ? (isCreator
-                ? 'Möchtest du die Gruppe "${contact.name}" für alle Teilnehmer auflösen und alle Nachrichten löschen?'
-                : 'Möchtest du die Gruppe "${contact.name}" verlassen?')
-            : 'Möchtest du den Chat mit "${contact.name}" und den Verlauf für beide Teilnehmer löschen?'),
+                ? tr('Möchtest du die Gruppe "${contact.name}" für alle Teilnehmer auflösen und alle Nachrichten löschen?', 'Do you want to dissolve the group "${contact.name}" for all members and delete all messages?')
+                : tr('Möchtest du die Gruppe "${contact.name}" verlassen?', 'Do you want to leave the group "${contact.name}"?'))
+            : tr('Möchtest du den Chat mit "${contact.name}" und den Verlauf für beide Teilnehmer löschen?', 'Do you want to delete the chat with "${contact.name}" and the history for both participants?')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
@@ -2863,7 +2883,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               _loadContactsAndChats();
             },
-            child: Text(contact.isGroup ? (isCreator ? 'Auflösen' : 'Verlassen') : 'Löschen'),
+            child: Text(contact.isGroup ? (isCreator ? tr('Auflösen', 'Dissolve') : tr('Verlassen', 'Leave')) : tr('Löschen', 'Delete')),
           ),
         ],
       ),
@@ -2881,14 +2901,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           IconButton(
             icon: const Icon(Icons.sync, color: Colors.white70),
-            tooltip: 'Synchronisieren',
+            tooltip: tr('Synchronisieren', 'Synchronize'),
             onPressed: () {
               _requestCatchUpSync();
               _loadContactsAndChats();
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Synchronisierung angefordert...'),
-                  duration: Duration(seconds: 1),
+                SnackBar(
+                  content: Text(tr('Synchronisierung angefordert...', 'Synchronization requested...')),
+                  duration: const Duration(seconds: 1),
                 ),
               );
             },
@@ -2909,7 +2929,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: OutlinedButton.icon(
                   onPressed: _openScanner,
                   icon: const Icon(Icons.person_add),
-                  label: const Text('Kontakt hinzufügen', style: TextStyle(fontWeight: FontWeight.bold)),
+                  label: Text(tr('Kontakt hinzufügen', 'Add contact'), style: const TextStyle(fontWeight: FontWeight.bold)),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2921,7 +2941,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: FilledButton.icon(
                   onPressed: _showCreateGroupDialog,
                   icon: const Icon(Icons.group_add),
-                  label: const Text('Gruppe hinzufügen', style: TextStyle(fontWeight: FontWeight.bold)),
+                  label: Text(tr('Gruppe hinzufügen', 'Add group'), style: const TextStyle(fontWeight: FontWeight.bold)),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF00B4D8),
                     padding: const EdgeInsets.symmetric(vertical: 14),

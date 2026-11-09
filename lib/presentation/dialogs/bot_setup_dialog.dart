@@ -11,6 +11,7 @@ import '../../data/repositories/contact_repository.dart';
 import '../../data/services/home_assistant_service.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 import '../screens/scanner/qr_scanner_screen.dart';
 
 // --- BOT SETUP & MODALS ---
@@ -51,7 +52,7 @@ Future<void> _showBotSetupModal(
           children: [
             const Icon(Icons.smart_toy_outlined, color: Color(0xFF03A9F4), size: 28),
             const SizedBox(width: 10),
-            Expanded(child: Text('${currentScanResult.name} verknüpfen', style: const TextStyle(fontSize: 18))),
+            Expanded(child: Text(tr('${currentScanResult.name} verknüpfen', 'Connect ${currentScanResult.name}'), style: const TextStyle(fontSize: 18))),
           ],
         ),
         content: SingleChildScrollView(
@@ -59,16 +60,19 @@ Future<void> _showBotSetupModal(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Gib bitte den Namen, die Server-/Webhook-Adresse und optional Token und E2EE-Schlüssel ein (oder scanne den QR-Code):',
-                style: TextStyle(fontSize: 14, color: Colors.white70),
+              Text(
+                tr(
+                  'Gib bitte den Namen, die Server-/Webhook-Adresse und optional Token und E2EE-Schlüssel ein (oder scanne den QR-Code):',
+                  'Please enter the name, server/webhook address, and optional token and E2EE key (or scan the QR code):',
+                ),
+                style: const TextStyle(fontSize: 14, color: Colors.white70),
               ),
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.qr_code_scanner, color: Color(0xFF03A9F4)),
-                  label: const Text('QR-Code scannen'),
+                  label: Text(tr('QR-Code scannen', 'Scan QR code')),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
@@ -109,21 +113,21 @@ Future<void> _showBotSetupModal(
               const SizedBox(height: 14),
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Name des Dienstes / Bots',
-                  hintText: 'z.B. Proxmox, Home Assistant, Kalender',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.badge_outlined),
+                decoration: InputDecoration(
+                  labelText: tr('Name des Dienstes / Bots', 'Service / Bot name'),
+                  hintText: tr('z.B. Proxmox, Home Assistant, Kalender', 'e.g. Proxmox, Home Assistant, Calendar'),
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.badge_outlined),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: urlController,
-                decoration: const InputDecoration(
-                  labelText: 'Dienst- / Webhook-URL',
+                decoration: InputDecoration(
+                  labelText: tr('Dienst- / Webhook-URL', 'Service / Webhook URL'),
                   hintText: 'https://...',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.link),
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.link),
                 ),
               ),
               const SizedBox(height: 12),
@@ -131,10 +135,10 @@ Future<void> _showBotSetupModal(
                 controller: tokenController,
                 obscureText: true,
                 maxLines: 1,
-                decoration: const InputDecoration(
-                  labelText: 'Auth Token / API-Key (Optional)',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.key),
+                decoration: InputDecoration(
+                  labelText: tr('Auth Token / API-Key (Optional)', 'Auth Token / API Key (Optional)'),
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.key),
                 ),
               ),
               const SizedBox(height: 12),
@@ -143,18 +147,18 @@ Future<void> _showBotSetupModal(
                 obscureText: false,
                 maxLines: 1,
                 decoration: InputDecoration(
-                  labelText: 'Verschlüsselungsschlüssel (Optional)',
-                  hintText: 'E2EE-Schlüssel aus QR-Code',
+                  labelText: tr('Verschlüsselungsschlüssel (Optional)', 'Encryption Key (Optional)'),
+                  hintText: tr('E2EE-Schlüssel aus QR-Code', 'E2EE key from QR code'),
                   border: const OutlineInputBorder(),
                   prefixIcon: const Icon(Icons.security),
                   suffixIcon: IconButton(
                     icon: const Icon(Icons.copy, size: 20),
-                    tooltip: 'Schlüssel kopieren',
+                    tooltip: tr('Schlüssel kopieren', 'Copy key'),
                     onPressed: () {
                       if (keyController.text.trim().isNotEmpty) {
                         Clipboard.setData(ClipboardData(text: keyController.text.trim()));
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Schlüssel in die Zwischenablage kopiert!')),
+                          SnackBar(content: Text(tr('Schlüssel in die Zwischenablage kopiert!', 'Key copied to clipboard!'))),
                         );
                       }
                     },
@@ -166,7 +170,7 @@ Future<void> _showBotSetupModal(
                 icon: isTesting
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.wifi_find),
-                label: Text(isTesting ? 'Prüfe Verbindung...' : 'Verbindung testen'),
+                label: Text(isTesting ? tr('Prüfe Verbindung...', 'Checking connection...') : tr('Verbindung testen', 'Test connection')),
                 onPressed: isTesting
                     ? null
                     : () async {
@@ -178,7 +182,7 @@ Future<void> _showBotSetupModal(
 
                         try {
                           bool success = false;
-                          String successMsg = '✅ Verbindung erfolgreich!';
+                          String successMsg = tr('✅ Verbindung erfolgreich!', '✅ Connection successful!');
 
                           if (webhookId != null && webhookId.isNotEmpty) {
                             try {
@@ -191,7 +195,7 @@ Future<void> _showBotSetupModal(
 
                               if (res.statusCode >= 200 && res.statusCode < 300) {
                                 success = true;
-                                successMsg = '✅ Verbindung zum Webhook erfolgreich!';
+                                successMsg = tr('✅ Verbindung zum Webhook erfolgreich!', '✅ Connected to webhook successfully!');
                               }
                             } catch (_) {}
                           }
@@ -202,7 +206,7 @@ Future<void> _showBotSetupModal(
                               final healthRes = await http.get(healthEndpoint).timeout(const Duration(seconds: 4));
                               if (healthRes.statusCode == 200) {
                                 success = true;
-                                successMsg = '✅ PocketBase Server erreichbar!';
+                                successMsg = tr('✅ PocketBase Server erreichbar!', '✅ PocketBase server reachable!');
                               }
                             } catch (_) {}
                           }
@@ -221,7 +225,7 @@ Future<void> _showBotSetupModal(
 
                               if (res.statusCode >= 200 && res.statusCode < 500) {
                                 success = true;
-                                successMsg = '✅ Server erreichbar (Status ${res.statusCode})!';
+                                successMsg = tr('✅ Server erreichbar (Status ${res.statusCode})!', '✅ Server reachable (status ${res.statusCode})!');
                               }
                             } catch (_) {}
                           }
@@ -236,9 +240,9 @@ Future<void> _showBotSetupModal(
                               );
                             } else {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
+                                SnackBar(
                                   backgroundColor: Colors.orangeAccent,
-                                  content: Text('⚠️ Keine Antwort oder Fehler. URL und Token prüfen.'),
+                                  content: Text(tr('⚠️ Keine Antwort oder Fehler. URL und Token prüfen.', '⚠️ No response or error. Please check URL and token.')),
                                 ),
                               );
                             }
@@ -248,7 +252,7 @@ Future<void> _showBotSetupModal(
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 backgroundColor: Colors.redAccent,
-                                content: Text('❌ Keine Verbindung: $e'),
+                                content: Text(tr('❌ Keine Verbindung: $e', '❌ No connection: $e')),
                               ),
                             );
                           }
@@ -263,11 +267,11 @@ Future<void> _showBotSetupModal(
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Abbrechen', style: TextStyle(color: Colors.grey)),
+            child: Text(tr('Abbrechen', 'Cancel'), style: const TextStyle(color: Colors.grey)),
           ),
           FilledButton.icon(
             icon: const Icon(Icons.check),
-            label: const Text('Verbinden & Chat öffnen'),
+            label: Text(tr('Verbinden & Chat öffnen', 'Connect & open chat')),
             style: FilledButton.styleFrom(backgroundColor: const Color(0xFF03A9F4)),
             onPressed: () async {
               final finalName = nameController.text.trim().isNotEmpty
@@ -280,7 +284,7 @@ Future<void> _showBotSetupModal(
 
               if (cleanUrl.isEmpty) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Bitte eine URL eingeben!')),
+                  SnackBar(content: Text(tr('Bitte eine URL eingeben!', 'Please enter a URL!'))),
                 );
                 return;
               }

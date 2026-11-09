@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/network/pocketbase_manager.dart';
+import '../../core/l10n/app_localizations.dart';
 
 // --- MY QR DIALOG ---
 class MyQRDialog extends StatefulWidget {
@@ -78,7 +79,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
         if (e.action == 'delete') {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Kontakt erfolgreich verbunden!')),
+            SnackBar(content: Text(tr('Kontakt erfolgreich verbunden!', 'Contact successfully connected!'))),
           );
           _generateInvite();
         }
@@ -90,7 +91,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
       }
       if (mounted) {
         setState(() {
-          _error = 'Fehler beim Erstellen des QR-Codes: $e';
+          _error = '${tr('Fehler beim Erstellen des QR-Codes:', 'Error creating QR code:')} $e';
           _isLoading = false;
         });
       }
@@ -146,7 +147,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
               const SizedBox(height: 12),
               ElevatedButton(
                 onPressed: _generateInvite,
-                child: const Text('Erneut versuchen'),
+                child: Text(tr('Erneut versuchen', 'Try again')),
               ),
             ],
           ),
@@ -162,9 +163,12 @@ class _MyQRDialogState extends State<MyQRDialog> {
       content = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text(
-            'Lass diesen Code von einem Kontakt scannen, um euch anonym und sicher zu verbinden:',
-            style: TextStyle(fontSize: 14, color: Colors.white70),
+          Text(
+            tr(
+              'Lass diesen Code von einem Kontakt scannen, um euch anonym und sicher zu verbinden:',
+              'Have a contact scan this code to connect anonymously and securely:',
+            ),
+            style: const TextStyle(fontSize: 14, color: Colors.white70),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 16),
@@ -178,9 +182,9 @@ class _MyQRDialogState extends State<MyQRDialog> {
             ),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'Einweg-Code (wird nach Scan entwertet):',
-            style: TextStyle(fontWeight: FontWeight.bold),
+          Text(
+            tr('Einweg-Code (wird nach Scan entwertet):', 'One-time code (invalidated after scan):'),
+            style: const TextStyle(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           SelectableText(
@@ -193,7 +197,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
     }
 
     return AlertDialog(
-      title: const Text('Mein Kontakt-QR-Code'),
+      title: Text(tr('Mein Kontakt-QR-Code', 'My Contact QR Code')),
       content: SizedBox(
         width: 320,
         child: content,
@@ -201,7 +205,7 @@ class _MyQRDialogState extends State<MyQRDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Schließen'),
+          child: Text(tr('Schließen', 'Close')),
         ),
       ],
     );

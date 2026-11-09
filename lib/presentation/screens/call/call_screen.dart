@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../../../core/notifications/notification_constants.dart';
+import '../../../core/l10n/app_localizations.dart';
 
 class CallScreen extends StatefulWidget {
   final bool isCaller;
@@ -124,19 +125,19 @@ class _CallScreenState extends State<CallScreen> {
   String _getStatusText() {
     switch (_currentState) {
       case CallState.calling:
-        return 'Rufe an...';
+        return tr('Rufe an...', 'Calling...');
       case CallState.incoming:
-        return 'Eingehender Anruf...';
+        return tr('Eingehender Anruf...', 'Incoming call...');
       case CallState.connecting:
-        return 'Verbinde...';
+        return tr('Verbinde...', 'Connecting...');
       case CallState.connected:
         return _formatDuration(_callDurationSeconds);
       case CallState.ended:
-        return 'Anruf beendet';
+        return tr('Anruf beendet', 'Call ended');
       case CallState.rejected:
-        return 'Anruf abgelehnt';
+        return tr('Anruf abgelehnt', 'Call declined');
       case CallState.busy:
-        return 'Besetzt';
+        return tr('Besetzt', 'Busy');
       default:
         return '';
     }
@@ -488,7 +489,9 @@ class IncomingCallDialog extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              isVideo ? 'Eingehender Videoanruf...' : 'Eingehender Sprachanruf...',
+              isVideo
+                  ? tr('Eingehender Videoanruf...', 'Incoming video call...')
+                  : tr('Eingehender Sprachanruf...', 'Incoming voice call...'),
               style: const TextStyle(
                 fontSize: 14,
                 color: Color(0xFF38BDF8),
@@ -502,7 +505,7 @@ class IncomingCallDialog extends StatelessWidget {
                 ElevatedButton.icon(
                   onPressed: onReject,
                   icon: const Icon(Icons.call_end, color: Colors.white),
-                  label: const Text('Ablehnen', style: TextStyle(color: Colors.white)),
+                  label: Text(tr('Ablehnen', 'Decline'), style: const TextStyle(color: Colors.white)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.redAccent,
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -514,7 +517,7 @@ class IncomingCallDialog extends StatelessWidget {
                 ElevatedButton.icon(
                   onPressed: onAccept,
                   icon: Icon(isVideo ? Icons.videocam : Icons.call, color: Colors.white),
-                  label: const Text('Annehmen', style: TextStyle(color: Colors.white)),
+                  label: Text(tr('Annehmen', 'Accept'), style: const TextStyle(color: Colors.white)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF10B981),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

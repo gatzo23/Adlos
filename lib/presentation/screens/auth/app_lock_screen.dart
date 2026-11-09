@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
+import '../../../core/l10n/app_localizations.dart';
 
 final ValueNotifier<bool> appLockStateNotifier = ValueNotifier<bool>(false);
 
@@ -19,11 +20,14 @@ class BiometricLockHelper {
     }
   }
 
-  static Future<bool> authenticate({String reason = 'Bitte bestätige deine Identität, um Adlos zu öffnen.'}) async {
+  static Future<bool> authenticate({String? reason}) async {
     if (kIsWeb) return true;
     try {
       return await _auth.authenticate(
-        localizedReason: reason,
+        localizedReason: reason ?? tr(
+          'Bitte bestätige deine Identität, um Adlos zu öffnen.',
+          'Please verify your identity to open Adlos.',
+        ),
         options: const AuthenticationOptions(
           stickyAuth: true,
           biometricOnly: false,
@@ -74,9 +78,9 @@ class AppLockScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 32),
-                const Text(
-                  'Adlos ist gesperrt',
-                  style: TextStyle(
+                Text(
+                  tr('Adlos ist gesperrt', 'Adlos is locked'),
+                  style: const TextStyle(
                     fontSize: 24,
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
@@ -84,10 +88,13 @@ class AppLockScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text(
-                  'Bitte bestätige deine Identität, um fortzufahren.',
+                Text(
+                  tr(
+                    'Bitte bestätige deine Identität, um fortzufahren.',
+                    'Please verify your identity to continue.',
+                  ),
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 14,
                     color: Colors.white70,
                   ),
@@ -96,9 +103,9 @@ class AppLockScreen extends StatelessWidget {
                 ElevatedButton.icon(
                   onPressed: onUnlock,
                   icon: const Icon(Icons.fingerprint, size: 28, color: Colors.white),
-                  label: const Text(
-                    'Jetzt entsperren',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                  label: Text(
+                    tr('Jetzt entsperren', 'Unlock now'),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF00B4D8),

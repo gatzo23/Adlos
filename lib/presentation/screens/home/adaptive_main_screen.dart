@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../widgets/adlos_logo.dart';
 import '../chat/chat_room_screen.dart';
 import 'home_screen.dart';
@@ -173,10 +174,13 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Wähle eine Konversation aus der linken Leiste aus,\num Nachrichten zu lesen und zu senden.',
+              Text(
+                tr(
+                  'Wähle eine Konversation aus der linken Leiste aus,\num Nachrichten zu lesen und zu senden.',
+                  'Select a conversation from the left sidebar\nto read and send messages.',
+                ),
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 14,
                   color: Colors.white60,
                   height: 1.5,
@@ -190,17 +194,17 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                 children: [
                   _buildFeatureBadge(
                     icon: Icons.lock_outline,
-                    label: 'Ende-zu-Ende verschlüsselt',
+                    label: tr('Ende-zu-Ende verschlüsselt', 'End-to-end encrypted'),
                     color: const Color(0xFF10B981),
                   ),
                   _buildFeatureBadge(
                     icon: Icons.shield_outlined,
-                    label: 'Kein Cloud-Zwang',
+                    label: tr('Kein Cloud-Zwang', 'No cloud lock-in'),
                     color: const Color(0xFF00E5FF),
                   ),
                   _buildFeatureBadge(
                     icon: Icons.sync_outlined,
-                    label: 'Echtzeit-Synchronisation',
+                    label: tr('Echtzeit-Synchronisation', 'Real-time synchronization'),
                     color: const Color(0xFF38BDF8),
                   ),
                 ],

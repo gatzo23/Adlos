@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
 import '../crypto/encryption_helper.dart';
+import '../l10n/app_localizations.dart';
 
 class MediaSaveResult {
   final bool success;
@@ -59,9 +60,9 @@ class MediaSaveService {
       }
 
       if (bytes == null || bytes.isEmpty) {
-        return const MediaSaveResult(
+        return MediaSaveResult(
           success: false,
-          message: 'Bilddaten konnten nicht geladen werden.',
+          message: tr('Bilddaten konnten nicht geladen werden.', 'Image data could not be loaded.'),
         );
       }
 
@@ -71,9 +72,9 @@ class MediaSaveService {
 
       if (kIsWeb) {
         // Auf Web: Data-Download
-        return const MediaSaveResult(
+        return MediaSaveResult(
           success: true,
-          message: 'Bild wird im Browser heruntergeladen.',
+          message: tr('Bild wird im Browser heruntergeladen.', 'Image is being downloaded in the browser.'),
         );
       }
 
@@ -84,17 +85,17 @@ class MediaSaveService {
           if (!hasAccess) {
             final granted = await Gal.requestAccess();
             if (!granted) {
-              return const MediaSaveResult(
+              return MediaSaveResult(
                 success: false,
-                message: 'Keine Berechtigung zum Speichern in der Fotogalerie.',
+                message: tr('Keine Berechtigung zum Speichern in der Fotogalerie.', 'No permission to save to photo gallery.'),
               );
             }
           }
 
           await Gal.putImageBytes(bytes, name: fileName);
-          return const MediaSaveResult(
+          return MediaSaveResult(
             success: true,
-            message: 'Foto erfolgreich in deiner Galerie gespeichert! 📸',
+            message: tr('Foto erfolgreich in deiner Galerie gespeichert! 📸', 'Photo saved to your gallery successfully! 📸'),
           );
         } catch (e) {
           debugPrint('Gal.putImageBytes Fehler: $e. Verwende Fallback...');
@@ -108,14 +109,14 @@ class MediaSaveService {
 
       return MediaSaveResult(
         success: true,
-        message: 'Foto gespeichert in Downloads: ${targetFile.path}',
+        message: tr('Foto gespeichert in Downloads: ${targetFile.path}', 'Photo saved in Downloads: ${targetFile.path}'),
         savedPath: targetFile.path,
       );
     } catch (e) {
       debugPrint('MediaSaveService.saveImage Fehler: $e');
       return MediaSaveResult(
         success: false,
-        message: 'Fehler beim Speichern: $e',
+        message: tr('Fehler beim Speichern: $e', 'Error saving: $e'),
       );
     }
   }
@@ -161,9 +162,9 @@ class MediaSaveService {
       }
 
       if (videoFile == null || !await videoFile.exists()) {
-        return const MediaSaveResult(
+        return MediaSaveResult(
           success: false,
-          message: 'Videodatei konnte nicht geladen werden.',
+          message: tr('Videodatei konnte nicht geladen werden.', 'Video file could not be loaded.'),
         );
       }
 
@@ -171,9 +172,9 @@ class MediaSaveService {
       final fileName = 'adlos_video_$timestamp.mp4';
 
       if (kIsWeb) {
-        return const MediaSaveResult(
+        return MediaSaveResult(
           success: true,
-          message: 'Video wird im Browser heruntergeladen.',
+          message: tr('Video wird im Browser heruntergeladen.', 'Video is being downloaded in the browser.'),
         );
       }
 
@@ -184,17 +185,17 @@ class MediaSaveService {
           if (!hasAccess) {
             final granted = await Gal.requestAccess();
             if (!granted) {
-              return const MediaSaveResult(
+              return MediaSaveResult(
                 success: false,
-                message: 'Keine Berechtigung zum Speichern in der Fotogalerie.',
+                message: tr('Keine Berechtigung zum Speichern in der Fotogalerie.', 'No permission to save to photo gallery.'),
               );
             }
           }
 
           await Gal.putVideo(videoFile.path);
-          return const MediaSaveResult(
+          return MediaSaveResult(
             success: true,
-            message: 'Video erfolgreich in deiner Galerie gespeichert! 🎥',
+            message: tr('Video erfolgreich in deiner Galerie gespeichert! 🎥', 'Video saved to your gallery successfully! 🎥'),
           );
         } catch (e) {
           debugPrint('Gal.putVideo Fehler: $e. Verwende Fallback...');
@@ -208,14 +209,14 @@ class MediaSaveService {
 
       return MediaSaveResult(
         success: true,
-        message: 'Video gespeichert in Downloads: ${targetFile.path}',
+        message: tr('Video gespeichert in Downloads: ${targetFile.path}', 'Video saved in Downloads: ${targetFile.path}'),
         savedPath: targetFile.path,
       );
     } catch (e) {
       debugPrint('MediaSaveService.saveVideo Fehler: $e');
       return MediaSaveResult(
         success: false,
-        message: 'Fehler beim Speichern: $e',
+        message: tr('Fehler beim Speichern: $e', 'Error saving: $e'),
       );
     }
   }

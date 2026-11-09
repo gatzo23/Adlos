@@ -8,6 +8,7 @@ import '../../domain/models/contact.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../core/session/user_session.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/l10n/app_localizations.dart';
 
 
 class ExportAccountDialog extends StatefulWidget {
@@ -45,7 +46,7 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
     final password = _passwordController.text.trim();
     if (password.isEmpty) {
       setState(() {
-        _errorMessage = 'Bitte gib einen PIN ein.';
+        _errorMessage = tr('Bitte gib einen PIN ein.', 'Please enter a PIN.');
       });
       return;
     }
@@ -136,7 +137,7 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
       debugPrint("Fehler beim Exportieren des Kontos: $e");
       if (mounted) {
         setState(() {
-          _errorMessage = 'Export fehlgeschlagen: $e';
+          _errorMessage = '${tr('Export fehlgeschlagen:', 'Export failed:')} $e';
           _isLoading = false;
         });
       }
@@ -146,7 +147,9 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(_generatedPayload == null ? 'Konto exportieren' : 'Synchronisations-QR-Code'),
+      title: Text(_generatedPayload == null
+          ? tr('Konto exportieren', 'Export Account')
+          : tr('Synchronisations-QR-Code', 'Sync QR Code')),
       content: SizedBox(
         width: 320,
         child: SingleChildScrollView(
@@ -157,8 +160,14 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
                   children: [
                     Text(
                       _configuredPin != null
-                          ? 'Dein Kopplungs-PIN aus den Einstellungen wurde als Schlüssel vorausgewählt:'
-                          : 'Gib einen PIN oder ein Passwort ein, um deine Kontodaten sicher zu verschlüsseln:',
+                          ? tr(
+                              'Dein Kopplungs-PIN aus den Einstellungen wurde als Schlüssel vorausgewählt:',
+                              'Your pairing PIN from settings has been preselected as the encryption key:',
+                            )
+                          : tr(
+                              'Gib einen PIN oder ein Passwort ein, um deine Kontodaten sicher zu verschlüsseln:',
+                              'Enter a PIN or password to securely encrypt your account data:',
+                            ),
                       style: const TextStyle(fontSize: 14, color: Colors.white70),
                     ),
                     const SizedBox(height: 14),
@@ -168,7 +177,9 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
                       autofocus: true,
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
-                        labelText: _configuredPin != null ? 'Kopplungs-PIN (aus Einstellungen)' : 'Kopplungs-PIN / Passwort',
+                        labelText: _configuredPin != null
+                            ? tr('Kopplungs-PIN (aus Einstellungen)', 'Pairing PIN (from settings)')
+                            : tr('Kopplungs-PIN / Passwort', 'Pairing PIN / Password'),
                         prefixIcon: const Icon(Icons.pin, color: Color(0xFF00E5FF)),
                         errorText: _errorMessage,
                         border: const OutlineInputBorder(),
@@ -186,9 +197,12 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'Scanne diesen QR-Code mit der Adlos-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
-                      style: TextStyle(fontSize: 14, color: Colors.white70),
+                    Text(
+                      tr(
+                        'Scanne diesen QR-Code mit der Adlos-App auf deinem anderen Gerät (oder füge den verschlüsselten Code unten ein):',
+                        'Scan this QR code with the Adlos app on your other device (or paste the encrypted code below):',
+                      ),
+                      style: const TextStyle(fontSize: 14, color: Colors.white70),
                     ),
                     const SizedBox(height: 16),
                     Container(
@@ -199,21 +213,24 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
                         version: QrVersions.auto,
                         size: 200.0,
                         errorStateBuilder: (ctx, err) {
-                          return const Padding(
-                            padding: EdgeInsets.all(12.0),
+                          return Padding(
+                            padding: const EdgeInsets.all(12.0),
                             child: Text(
-                              'QR-Code ist zu groß für das Display.\nNutze bitte "In Zwischenablage kopieren".',
+                              tr(
+                                'QR-Code ist zu groß für das Display.\nNutze bitte "In Zwischenablage kopieren".',
+                                'QR code is too large for the screen.\nPlease use "Copy to clipboard".',
+                              ),
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.black87, fontSize: 12),
+                              style: const TextStyle(color: Colors.black87, fontSize: 12),
                             ),
                           );
                         },
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Text(
-                      'Code für die Zwischenablage:',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    Text(
+                      tr('Code für die Zwischenablage:', 'Code for clipboard:'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
                     const SizedBox(height: 8),
                     SelectableText(
@@ -224,11 +241,11 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       icon: const Icon(Icons.copy),
-                      label: const Text('In Zwischenablage kopieren'),
+                      label: Text(tr('In Zwischenablage kopieren', 'Copy to clipboard')),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: _generatedPayload!));
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Code in Zwischenablage kopiert!')),
+                          SnackBar(content: Text(tr('Code in Zwischenablage kopiert!', 'Code copied to clipboard!'))),
                         );
                       },
                     ),
@@ -240,16 +257,16 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
         if (_generatedPayload == null) ...[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             onPressed: _isLoading ? null : _generateQR,
-            child: const Text('QR-Code generieren'),
+            child: Text(tr('QR-Code generieren', 'Generate QR Code')),
           ),
         ] else ...[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Schließen'),
+            child: Text(tr('Schließen', 'Close')),
           ),
         ],
       ],

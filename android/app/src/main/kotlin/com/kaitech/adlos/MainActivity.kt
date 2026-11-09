@@ -1,15 +1,22 @@
 package com.kaitech.adlos
 
 import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.kaitech.adlos/interlocking"
+    private var methodChannel: MethodChannel? = null
+    private var pendingSharedMedia: List<Map<String, Any?>>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -18,6 +25,126 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+        handleShareIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractParcelableUri(intent: Intent): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractParcelableUriList(intent: Intent): List<Uri> {
+        val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        }
+        return list ?: emptyList()
+    }
+
+    private fun copyUriToCache(uri: Uri, index: Int, fallbackType: String?): Map<String, Any?>? {
+        return try {
+            val mimeType = contentResolver.getType(uri) ?: fallbackType ?: "image/jpeg"
+            val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+            val ext = when {
+                !extFromMime.isNullOrBlank() -> extFromMime
+                mimeType.startsWith("video/") -> "mp4"
+                mimeType.contains("png") -> "png"
+                mimeType.contains("webp") -> "webp"
+                mimeType.contains("gif") -> "gif"
+                else -> "jpg"
+            }
+            val outFile = File(cacheDir, "shared_${System.currentTimeMillis()}_${index}.$ext")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (outFile.exists() && outFile.length() > 0) {
+                mapOf(
+                    "path" to outFile.absolutePath,
+                    "mimeType" to mimeType
+                )
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra("adlos_share_handled", false)) return
+
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        intent.putExtra("adlos_share_handled", true)
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val uris = mutableListOf<Uri>()
+
+        if (action == Intent.ACTION_SEND) {
+            val singleUri = extractParcelableUri(intent)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            if (singleUri != null) {
+                uris.add(singleUri)
+            }
+        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+            val multiUris = extractParcelableUriList(intent)
+            if (multiUris.isNotEmpty()) {
+                uris.addAll(multiUris)
+            } else {
+                val clip = intent.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                }
+            }
+        }
+
+        val items = mutableListOf<Map<String, Any?>>()
+        for ((index, uri) in uris.withIndex()) {
+            val copied = copyUriToCache(uri, index, intent.type)
+            if (copied != null) {
+                val itemWithText = copied.toMutableMap()
+                if (!sharedText.isNullOrBlank()) {
+                    itemWithText["text"] = sharedText
+                }
+                items.add(itemWithText)
+            }
+        }
+
+        if (items.isEmpty() && !sharedText.isNullOrBlank()) {
+            items.add(
+                mapOf(
+                    "path" to "",
+                    "mimeType" to "text/plain",
+                    "text" to sharedText
+                )
+            )
+        }
+
+        if (items.isNotEmpty()) {
+            pendingSharedMedia = items
+            runOnUiThread {
+                try {
+                    methodChannel?.invokeMethod("onSharedMediaAvailable", null)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun getCalendarUris(endpoint: String): List<Uri> = listOf(
@@ -27,8 +154,15 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "consumeSharedMedia" -> {
+                    val media = pendingSharedMedia
+                    pendingSharedMedia = null
+                    result.success(media)
+                }
                 "getSiblingProfile" -> {
                     var found = false
                     for (uri in getCalendarUris("profile")) {

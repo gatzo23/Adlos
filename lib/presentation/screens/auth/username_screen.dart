@@ -19,6 +19,7 @@ import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/network/http_factory/http_factory.dart';
 import '../../widgets/adlos_logo.dart';
@@ -148,14 +149,17 @@ class _UsernameScreenState extends State<UsernameScreen> {
           borderRadius: BorderRadius.circular(20),
           side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
         ),
-        title: const Text('Konto-Daten empfangen', style: TextStyle(color: Colors.white)),
+        title: Text(tr('Konto-Daten empfangen', 'Account data received'), style: const TextStyle(color: Colors.white)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Dein Smartphone hat die Kontodaten übertragen. Gib bitte deinen Kopplungs-PIN ein:',
-              style: TextStyle(color: Colors.white70),
+            Text(
+              tr(
+                'Dein Smartphone hat die Kontodaten übertragen. Gib bitte deinen Kopplungs-PIN ein:',
+                'Your smartphone transferred the account data. Please enter your pairing PIN:',
+              ),
+              style: const TextStyle(color: Colors.white70),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -163,10 +167,10 @@ class _UsernameScreenState extends State<UsernameScreen> {
               obscureText: true,
               autofocus: true,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Kopplungs-PIN',
-                prefixIcon: Icon(Icons.pin, color: Color(0xFF00E5FF)),
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: tr('Kopplungs-PIN', 'Pairing PIN'),
+                prefixIcon: const Icon(Icons.pin, color: Color(0xFF00E5FF)),
+                border: const OutlineInputBorder(),
               ),
             ),
           ],
@@ -174,7 +178,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Abbrechen', style: TextStyle(color: Colors.white54)),
+            child: Text(tr('Abbrechen', 'Cancel'), style: const TextStyle(color: Colors.white54)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -187,7 +191,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
               Navigator.pop(ctx);
               _processImportPayload(payload, password, context);
             },
-            child: const Text('Entschlüsseln & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text(tr('Entschlüsseln & Einloggen', 'Decrypt & Log in'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -211,11 +215,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
                 borderRadius: BorderRadius.circular(20),
                 side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
               ),
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.link, color: Color(0xFF00E5FF)),
-                  SizedBox(width: 10),
-                  Text('AdlosCal-Profil gefunden', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Icon(Icons.link, color: Color(0xFF00E5FF)),
+                  const SizedBox(width: 10),
+                  Text(tr('AdlosCal-Profil gefunden', 'AdlosCal profile found'), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 ],
               ),
               content: Column(
@@ -223,20 +227,26 @@ class _UsernameScreenState extends State<UsernameScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Im Adlos Kalender wurde der Name "$siblingName" gefunden.',
+                    tr(
+                      'Im Adlos Kalender wurde der Name "$siblingName" gefunden.',
+                      'The name "$siblingName" was found in Adlos Calendar.',
+                    ),
                     style: const TextStyle(color: Colors.white70, fontSize: 14),
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    'Möchtest du diesen Namen für die Adlos App übernehmen?',
-                    style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                  Text(
+                    tr(
+                      'Möchtest du diesen Namen für die Adlos App übernehmen?',
+                      'Would you like to use this name for the Adlos app?',
+                    ),
+                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
                   ),
                 ],
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Nein, anderer Name', style: TextStyle(color: Colors.white54)),
+                  child: Text(tr('Nein, anderer Name', 'No, different name'), style: const TextStyle(color: Colors.white54)),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
@@ -256,7 +266,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     if (ctx.mounted) Navigator.pop(ctx);
                     _saveName();
                   },
-                  child: const Text('Namen übernehmen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: Text(tr('Namen übernehmen', 'Use name'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 ),
               ],
             ),
@@ -309,7 +319,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
   Future<bool> _processImportPayload(String payload, String password, BuildContext targetContext) async {
     if (!payload.startsWith('ADLOS_SYNC:') && !payload.startsWith('CHAD_SYNC:')) {
       ScaffoldMessenger.of(targetContext).showSnackBar(
-        const SnackBar(content: Text('Ungültiger Code-Typ!')),
+        SnackBar(content: Text(tr('Ungültiger Code-Typ!', 'Invalid code type!'))),
       );
       return false;
     }
@@ -321,7 +331,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
     
     if (decryptedJson == null) {
       ScaffoldMessenger.of(targetContext).showSnackBar(
-        const SnackBar(content: Text('Falsches Passwort oder beschädigter Code!')),
+        SnackBar(content: Text(tr('Falsches Passwort oder beschädigter Code!', 'Wrong password or corrupted code!'))),
       );
       return false;
     }
@@ -417,7 +427,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
       
       if (targetContext.mounted) {
         ScaffoldMessenger.of(targetContext).showSnackBar(
-          const SnackBar(content: Text('Konto erfolgreich verknüpft & importiert!')),
+          SnackBar(content: Text(tr('Konto erfolgreich verknüpft & importiert!', 'Account successfully linked & imported!'))),
         );
         Navigator.pushReplacement(
           targetContext,
@@ -428,7 +438,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
     } catch (e) {
       if (targetContext.mounted) {
         ScaffoldMessenger.of(targetContext).showSnackBar(
-          SnackBar(content: Text('Fehler beim Importieren: $e')),
+          SnackBar(content: Text('${tr('Fehler beim Importieren:', 'Import error:')} $e')),
         );
       }
       return false;
@@ -442,7 +452,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Konto importieren'),
+        title: Text(tr('Konto importieren', 'Import account')),
         content: SizedBox(
           width: 350,
           child: SingleChildScrollView(
@@ -450,21 +460,24 @@ class _UsernameScreenState extends State<UsernameScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text('Füge den verschlüsselten Synchronisations-Code ein oder wähle einen abfotografierten QR-Code:'),
+                Text(tr(
+                  'Füge den verschlüsselten Synchronisations-Code ein oder wähle einen abfotografierten QR-Code:',
+                  'Paste the encrypted sync code or select a photographed QR code:',
+                )),
                 const SizedBox(height: 16),
                 TextField(
                   controller: codeController,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Synchronisations-Code',
+                  decoration: InputDecoration(
+                    labelText: tr('Synchronisations-Code', 'Sync Code'),
                     hintText: 'ADLOS_SYNC:iv_base64:ciphertext_base64',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('QR-Code abfotografieren / importieren'),
+                  label: Text(tr('QR-Code abfotografieren / importieren', 'Scan / import QR code')),
                   onPressed: () {
                     Navigator.push(
                       context,
@@ -481,14 +494,17 @@ class _UsernameScreenState extends State<UsernameScreen> {
                 const SizedBox(height: 24),
                 const Divider(),
                 const SizedBox(height: 12),
-                const Text('Gib das Passwort ein, mit dem der Code verschlüsselt wurde:'),
+                Text(tr(
+                  'Gib das Passwort ein, mit dem der Code verschlüsselt wurde:',
+                  'Enter the password used to encrypt the code:',
+                )),
                 const SizedBox(height: 8),
                 TextField(
                   controller: passwordController,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Passwort',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: tr('Passwort', 'Password'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ],
@@ -498,7 +514,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Abbrechen'),
+            child: Text(tr('Abbrechen', 'Cancel')),
           ),
           FilledButton(
             onPressed: () async {
@@ -509,7 +525,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
               Navigator.pop(dialogContext);
               await _processImportPayload(payload, password, context);
             },
-            child: const Text('Importieren'),
+            child: Text(tr('Importieren', 'Import')),
           ),
         ],
       ),
@@ -531,16 +547,19 @@ class _UsernameScreenState extends State<UsernameScreen> {
                   const AdlosLogo(fontSize: 42),
                   const SizedBox(height: 28),
                   if (!_showManualCreate) ...[
-                    const Text(
-                      'Willkommen bei Adlos',
+                    Text(
+                      tr('Willkommen bei Adlos', 'Welcome to Adlos'),
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.bold),
+                      style: const TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
-                      'Öffne Adlos auf deinem Smartphone → Einstellungen ⚙️ → Web-Gerät verknüpfen (QR scannen)',
+                    Text(
+                      tr(
+                        'Öffne Adlos auf deinem Smartphone → Einstellungen ⚙️ → Web-Gerät verknüpfen (QR scannen)',
+                        'Open Adlos on your smartphone → Settings ⚙️ → Link Web/Desktop Device (Scan QR)',
+                      ),
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: Colors.white70),
+                      style: const TextStyle(fontSize: 13, color: Colors.white70),
                     ),
                     const SizedBox(height: 24),
                     Container(
@@ -588,8 +607,8 @@ class _UsernameScreenState extends State<UsernameScreen> {
                           const SizedBox(width: 10),
                           Text(
                             _receivedPairingData
-                                ? 'Daten empfangen! Passwort eingeben...'
-                                : 'Warte auf Scan vom Smartphone...',
+                                ? tr('Daten empfangen! Passwort eingeben...', 'Data received! Enter password...')
+                                : tr('Warte auf Scan vom Smartphone...', 'Waiting for smartphone scan...'),
                             style: TextStyle(
                               color: _receivedPairingData ? const Color(0xFF34D399) : Colors.white70,
                               fontSize: 13,
@@ -608,7 +627,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       const SizedBox(height: 16),
                       ElevatedButton.icon(
                         icon: const Icon(Icons.lock_open, color: Colors.white),
-                        label: const Text('Passwort eingeben & Einloggen', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        label: Text(tr('Passwort eingeben & Einloggen', 'Enter password & log in'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF00B4D8),
                           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -628,23 +647,23 @@ class _UsernameScreenState extends State<UsernameScreen> {
                           _showManualCreate = true;
                         });
                       },
-                      child: const Text(
-                        'Neues Konto auf diesem Gerät erstellen',
-                        style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
+                      child: Text(
+                        tr('Neues Konto auf diesem Gerät erstellen', 'Create a new account on this device'),
+                        style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
                       ),
                     ),
                   ] else ...[
-                    const Text('Wie möchtest du im Chat heißen?', style: TextStyle(fontSize: 18, color: Colors.white70)),
+                    Text(tr('Wie möchtest du im Chat heißen?', 'What should your name be in the chat?'), style: const TextStyle(fontSize: 18, color: Colors.white70)),
                     const SizedBox(height: 16),
                     TextField(
                       controller: _nameController,
                       autofocus: true,
                       style: const TextStyle(fontSize: 18),
-                      decoration: const InputDecoration(
-                        labelText: 'Dein Name',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: tr('Dein Name', 'Your Name'),
+                        border: const OutlineInputBorder(),
                         filled: true,
-                        fillColor: Color(0xFF12202C),
+                        fillColor: const Color(0xFF12202C),
                       ),
                     ),
                     const SizedBox(height: 20),
@@ -656,7 +675,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                           backgroundColor: const Color(0xFF00B4D8),
                           padding: const EdgeInsets.symmetric(vertical: 16),
                         ),
-                        child: const Text('Neues Konto erstellen (Los geht\'s!)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                        child: Text(tr('Neues Konto erstellen (Los geht\'s!)', 'Create new account (Let\'s go!)'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -666,7 +685,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         icon: const Icon(Icons.qr_code_scanner, color: Color(0xFF00E5FF)),
-                        label: const Text('Bestehendes Konto synchronisieren / QR scannen', style: TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.w600)),
+                        label: Text(tr('Bestehendes Konto synchronisieren / QR scannen', 'Sync existing account / Scan QR'), style: const TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.w600)),
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: Color(0xFF00B4D8)),
                           padding: const EdgeInsets.symmetric(vertical: 14),
@@ -689,7 +708,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     const SizedBox(height: 16),
                     TextButton.icon(
                       icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF38BDF8)),
-                      label: const Text('Zurück zum QR-Code Pairing', style: TextStyle(color: Color(0xFF38BDF8))),
+                      label: Text(tr('Zurück zum QR-Code Pairing', 'Back to QR code pairing'), style: const TextStyle(color: Color(0xFF38BDF8))),
                       onPressed: () {
                         setState(() {
                           _showManualCreate = false;
