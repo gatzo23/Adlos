@@ -81,9 +81,9 @@ class MediaSaveService {
       // Mobil (iOS / Android) sowie macOS: Gal nutzen
       if (Platform.isIOS || Platform.isAndroid || Platform.isMacOS) {
         try {
-          final hasAccess = await Gal.hasAccess();
+          final hasAccess = await Gal.hasAccess(toAlbum: false);
           if (!hasAccess) {
-            final granted = await Gal.requestAccess();
+            final granted = await Gal.requestAccess(toAlbum: false);
             if (!granted) {
               return MediaSaveResult(
                 success: false,
@@ -181,9 +181,9 @@ class MediaSaveService {
       // Mobil (iOS / Android) sowie macOS: Gal nutzen
       if (Platform.isIOS || Platform.isAndroid || Platform.isMacOS) {
         try {
-          final hasAccess = await Gal.hasAccess();
+          final hasAccess = await Gal.hasAccess(toAlbum: false);
           if (!hasAccess) {
-            final granted = await Gal.requestAccess();
+            final granted = await Gal.requestAccess(toAlbum: false);
             if (!granted) {
               return MediaSaveResult(
                 success: false,
