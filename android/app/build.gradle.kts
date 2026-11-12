@@ -1,8 +1,17 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 android {
@@ -17,10 +26,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.kaitech.adlos"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -29,12 +35,25 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystoreFile = file("adlos-release.jks")
-            if (keystoreFile.exists()) {
+            val propStoreFile = keystoreProperties.getProperty("storeFile")
+                ?: System.getenv("ADLOS_KEYSTORE_FILE")
+            val propStorePassword = keystoreProperties.getProperty("storePassword")
+                ?: System.getenv("ADLOS_KEYSTORE_PASSWORD")
+            val propKeyAlias = keystoreProperties.getProperty("keyAlias")
+                ?: System.getenv("ADLOS_KEY_ALIAS")
+            val propKeyPassword = keystoreProperties.getProperty("keyPassword")
+                ?: System.getenv("ADLOS_KEY_PASSWORD")
+
+            val keystoreFile = if (!propStoreFile.isNullOrBlank()) file(propStoreFile) else null
+            if (keystoreFile != null && keystoreFile.exists() &&
+                !propStorePassword.isNullOrBlank() &&
+                !propKeyAlias.isNullOrBlank() &&
+                !propKeyPassword.isNullOrBlank()
+            ) {
                 storeFile = keystoreFile
-                storePassword = "adlos1234"
-                keyAlias = "adlos"
-                keyPassword = "adlos1234"
+                storePassword = propStorePassword
+                keyAlias = propKeyAlias
+                keyPassword = propKeyPassword
             } else {
                 val debugSigning = signingConfigs.getByName("debug")
                 storeFile = debugSigning.storeFile

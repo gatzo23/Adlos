@@ -148,8 +148,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun getCalendarUris(endpoint: String): List<Uri> = listOf(
-        Uri.parse("content://com.kaitech.adlos.adlos_calendar.provider/$endpoint"),
-        Uri.parse("content://com.example.adlos.adlos_calendar.provider/$endpoint")
+        Uri.parse("content://com.kaitech.adlos.adlos_calendar.provider/$endpoint")
     )
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
@@ -725,6 +726,85 @@ void showAppSettingsDialog({
                       }
                       onLogout();
                     }
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 12),
+              Text(
+                tr('Rechtliches & Datenschutz', 'Legal & Privacy'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.privacy_tip_outlined, color: Color(0xFF38BDF8)),
+                  label: Text(
+                    tr('Datenschutzerklärung & Kontolöschung', 'Privacy Policy & Account Deletion'),
+                    style: const TextStyle(color: Color(0xFF38BDF8)),
+                  ),
+                  onPressed: () {
+                    const privacyUrl = 'https://github.com/gatzo23/Adlos/blob/master/PRIVACY_POLICY.md';
+                    showDialog(
+                      context: context,
+                      builder: (privacyCtx) => AlertDialog(
+                        title: Row(
+                          children: [
+                            const Icon(Icons.shield_outlined, color: Color(0xFF00E5FF)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tr('Datenschutz & Kontolöschung', 'Privacy & Account Deletion'),
+                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        content: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                tr(
+                                  '1. Zero-Storage & Ende-zu-Ende-Verschlüsselung (E2EE)\n'
+                                  'Adlos speichert keine dauerhaften Nutzerkonten auf einem Server. Dein Profil, deine Kontakte und kryptografischen Schlüssel (AES-256) liegen ausschließlich lokal auf deinem Gerät. Nachrichten werden auf dem Relay-Server (pb.adlos.de) sofort nach Zustellung rückstandslos gelöscht.\n\n'
+                                  '2. Berechtigungen (Kamera, Mikrofon, Standort)\n'
+                                  '• Kamera & Mikrofon: Nur für QR-Scans, Medienaufnahmen und verschlüsselte WebRTC-Anrufe.\n'
+                                  '• Standort (Vordergrund): Nur einmalig beim aktiven Tippen auf „Standort teilen“ im Chat. Kein Hintergrund-Tracking.\n\n'
+                                  '3. Kontolöschung (Account Deletion)\n'
+                                  'Über „Einstellungen ➔ Konto abmelden / Gerät entkoppeln“ kannst du dein lokales Profil, alle E2EE-Schlüssel und sämtliche Nachrichten jederzeit sofort auf diesem oder allen synchronisierten Geräten vollständig löschen.',
+                                  '1. Zero-Storage & End-to-End Encryption (E2EE)\n'
+                                  'Adlos does not store persistent user accounts on any server. Your profile, contacts, and cryptographic keys (AES-256) reside exclusively on your local device. Messages on the relay server (pb.adlos.de) are permanently deleted immediately upon delivery.\n\n'
+                                  '2. Permissions (Camera, Microphone, Location)\n'
+                                  '• Camera & Microphone: Used strictly for QR scans, media capture, and encrypted WebRTC calls.\n'
+                                  '• Location (Foreground): Accessed once only when actively tapping "Share Location" in a chat. No background tracking.\n\n'
+                                  '3. Account & Data Deletion\n'
+                                  'Via "Settings ➔ Log out / Unlink device", you can immediately and permanently delete your local profile, all E2EE keys, and all messages on this device or across all synced devices at any time.',
+                                ),
+                                style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.45),
+                              ),
+                            ],
+                          ),
+                        ),
+                        actions: [
+                          TextButton.icon(
+                            icon: const Icon(Icons.open_in_new, size: 16),
+                            label: Text(tr('Online öffnen', 'Open Online')),
+                            onPressed: () async {
+                              final uri = Uri.parse(privacyUrl);
+                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            },
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(privacyCtx),
+                            child: Text(tr('Schließen', 'Close')),
+                          ),
+                        ],
+                      ),
+                    );
                   },
                 ),
               ),

@@ -1,0 +1,6 @@
+# Copy this file to android/key.properties (which is ignored by git)
+# and fill in your private upload/release keystore credentials.
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+storeFile=adlos-release.jks

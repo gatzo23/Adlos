@@ -198,10 +198,6 @@ void main() async {
       if (!status.isGranted) {
         await Permission.notification.request();
       }
-      var batteryStatus = await Permission.ignoreBatteryOptimizations.status;
-      if (!batteryStatus.isGranted) {
-        await Permission.ignoreBatteryOptimizations.request();
-      }
     } catch (e) {
       debugPrint("Rechte-Abfrage Fehler: $e");
     }

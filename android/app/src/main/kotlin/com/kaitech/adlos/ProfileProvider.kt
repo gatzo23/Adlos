@@ -2,12 +2,27 @@ package com.kaitech.adlos
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
-import android.content.Context
+import android.os.Binder
+import android.os.Process
 
 class ProfileProvider : ContentProvider() {
+
+    /**
+     * Verifies that the calling process is either this application itself
+     * or another application signed with the exact same signing certificate (e.g. AdlosCal).
+     */
+    private fun isCallerAuthorized(ctx: Context): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return ctx.packageManager.checkSignatures(myUid, callingUid) ==
+            PackageManager.SIGNATURE_MATCH
+    }
 
     override fun onCreate(): Boolean {
         try {
@@ -31,6 +46,9 @@ class ProfileProvider : ContentProvider() {
         sortOrder: String?
     ): Cursor? {
         val ctx = context ?: return null
+        if (!isCallerAuthorized(ctx)) {
+            throw SecurityException("Unauthorized access to ProfileProvider")
+        }
         val prefs = ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
 
         var username = prefs.getString("flutter.username", "") ?: ""
@@ -105,6 +123,9 @@ class ProfileProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         if (values == null) return null
         val ctx = context ?: return null
+        if (!isCallerAuthorized(ctx)) {
+            throw SecurityException("Unauthorized access to ProfileProvider")
+        }
         try {
             val dbFile = ctx.getDatabasePath("adlos_chat.db")
             if (dbFile.exists()) {
@@ -209,7 +230,19 @@ class ProfileProvider : ContentProvider() {
         return null
     }
 
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+        val ctx = context ?: return 0
+        if (!isCallerAuthorized(ctx)) {
+            throw SecurityException("Unauthorized access to ProfileProvider")
+        }
+        return 0
+    }
 
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+        val ctx = context ?: return 0
+        if (!isCallerAuthorized(ctx)) {
+            throw SecurityException("Unauthorized access to ProfileProvider")
+        }
+        return 0
+    }
 }

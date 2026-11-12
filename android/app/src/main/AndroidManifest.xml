@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
@@ -21,15 +21,27 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" tools:node="remove" />
 
+    <!-- Signature-level permission to protect the exported ProfileProvider between Adlos apps -->
+    <permission
+        android:name="com.kaitech.adlos.permission.ACCESS_PROFILE_PROVIDER"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.kaitech.adlos.permission.ACCESS_PROFILE_PROVIDER" />
+    <uses-permission android:name="com.kaitech.adlos.adlos_calendar.permission.ACCESS_PROVIDER" />
+
+    <!-- Required to query sibling Adlos Calendar app and activities that can process text -->
     <queries>
         <package android:name="com.kaitech.adlos.adlos_calendar" />
         <provider android:authorities="com.kaitech.adlos.adlos_calendar.provider" />
-        <package android:name="com.example.adlos.adlos_calendar" />
-        <provider android:authorities="com.example.adlos.adlos_calendar.provider" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="adloscal" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
         </intent>
     </queries>
 
@@ -92,6 +104,9 @@
         <provider
             android:name=".ProfileProvider"
             android:authorities="com.kaitech.adlos.provider"
+            android:permission="com.kaitech.adlos.permission.ACCESS_PROFILE_PROVIDER"
+            android:readPermission="com.kaitech.adlos.permission.ACCESS_PROFILE_PROVIDER"
+            android:writePermission="com.kaitech.adlos.permission.ACCESS_PROFILE_PROVIDER"
             android:exported="true" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
@@ -111,8 +126,14 @@
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:foregroundServiceType="remoteMessaging"
-            android:exported="true"
+            android:exported="false"
             tools:replace="android:exported,android:foregroundServiceType" />
+
+        <!-- Strip foregroundServiceType="location" from GeolocatorLocationService since Adlos only uses one-shot foreground location -->
+        <service
+            android:name="com.baseflow.geolocator.GeolocatorLocationService"
+            android:exported="false"
+            tools:remove="android:foregroundServiceType" />
 
         <!-- Trigger Google Play services to install the backported Android Photo Picker module -->
         <service
@@ -127,19 +148,4 @@
         </service>
 
     </application>
-    <!-- Required to query activities that can process text, see:
-         https://developer.android.com/training/package-visibility and
-         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
-
-         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
-    <queries>
-        <package android:name="com.kaitech.adlos.adlos_calendar" />
-        <provider android:authorities="com.kaitech.adlos.adlos_calendar.provider" />
-        <package android:name="com.example.adlos.adlos_calendar" />
-        <provider android:authorities="com.example.adlos.adlos_calendar.provider" />
-        <intent>
-            <action android:name="android.intent.action.PROCESS_TEXT"/>
-            <data android:mimeType="text/plain"/>
-        </intent>
-    </queries>
 </manifest>

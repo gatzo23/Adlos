@@ -1077,6 +1077,44 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
       LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
+        if (!mounted) return;
+        final bool? disclosureAccepted = await showDialog<bool>(
+          context: context,
+          builder: (dialogCtx) => AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.location_on, color: Color(0xFF00E5FF)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    tr('Standortzugriff (Hinweis)', 'Location Access (Disclosure)'),
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              tr(
+                'Adlos greift ausschließlich im Vordergrund einmalig auf deinen aktuellen GPS-Standort zu, wenn du aktiv auf „Standort teilen“ tippst, um deine Position als OpenStreetMap-Link Ende-zu-Ende-verschlüsselt in diesem Chat zu senden.\n\nEs findet keine Standortverfolgung im Hintergrund und keine Speicherung auf Servern statt.',
+                'Adlos accesses your current GPS location once in the foreground exclusively when you actively tap "Share Location" to send your position as an end-to-end encrypted OpenStreetMap link in this chat.\n\nNo background location tracking or server storage takes place.',
+              ),
+              style: const TextStyle(fontSize: 13.5, color: Colors.white70, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx, false),
+                child: Text(tr('Abbrechen', 'Cancel')),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
+                onPressed: () => Navigator.pop(dialogCtx, true),
+                child: Text(tr('Verstanden & Weiter', 'Continue')),
+              ),
+            ],
+          ),
+        );
+        if (disclosureAccepted != true) return;
+
         permission = await Geolocator.requestPermission();
         if (permission == LocationPermission.denied) {
           if (mounted) {
