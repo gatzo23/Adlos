@@ -116,8 +116,23 @@ docker compose up -d --build
 ```
 Die Web-App ist anschließend unter **`http://localhost:8190`** erreichbar und zeigt direkt den QR-Code zum Koppeln mit deinem Smartphone an.
 
-### 3. Eigene PocketBase-Instanz (Optional)
-Wenn du deinen eigenen Relay-Server betreiben möchtest:
-1. Starte eine [PocketBase](https://pocketbase.io/)-Instanz mit einer `messages`-Collection (`room`, `text`, `type`, `sender`, `file`).
-2. *(Optional)* Lege die Skripte aus [`pb_hooks/`](./pb_hooks/README.md) neben deine PocketBase-Binary, um Zero-Knowledge FCM-Push-Benachrichtigungen zu aktivieren.
-3. Trage deine Server-URL in den Adlos-Einstellungen unter **PocketBase Server-URL** ein.
+### 3. Eigene PocketBase-Instanz aufsetzen (Optional – in 5 Minuten)
+Du möchtest deinen eigenen Relay-Server (auf einem VPS, Heimserver, Raspberry Pi oder per Docker) betreiben? Hier ist die einfache Kurz-Anleitung in Stichpunkten (ausführliche Anleitung in **[POCKETBASE_SETUP.md](./POCKETBASE_SETUP.md)**):
+
+* **1. PocketBase starten:**
+  * Lade die einzelne Binary von [pocketbase.io](https://pocketbase.io/docs/) herunter (oder nutze Docker) und starte sie mit `./pocketbase serve --http="0.0.0.0:8090"`.
+  * Öffne das Admin-Menü im Browser unter `http://DEINE-SERVER-IP:8090/_/` und erstelle dein Admin-Login.
+* **2. Collection `messages` erstellen:**
+  * Lege unter *Collections* ➔ *+ New collection* eine Base-Collection mit dem Namen **`messages`** an.
+  * Füge diese **5 Felder** hinzu:
+    * `room` (*Plain text*)
+    * `text` (*Plain text*)
+    * `type` (*Plain text*)
+    * `sender` (*Plain text*)
+    * `file` (*File* – *Max file size* auf z. B. `52428800` / 50 MB setzen)
+* **3. API Rules freischalten (Unlock):**
+  * Öffne in der Collection `messages` den Reiter **API Rules**.
+  * Schalte alle 5 Regeln (*List/Search, View, Create, Update, Delete*) frei (**Unlock / leeres Feld**), damit die Apps verschlüsselte Nachrichten zustellen und nach Empfang wieder löschen können, und klicke auf **Save**.
+* **4. In Adlos eintragen:**
+  * Öffne in der Adlos-App die **Einstellungen (⚙️)**, trage deine Server-Adresse unter **PocketBase Server** ein und tippe auf **Speichern** – fertig!
+* *(Optional)* Für Zero-Knowledge FCM-Push-Wecksignale siehe [`pb_hooks/README.md`](./pb_hooks/README.md).
