@@ -4,8 +4,6 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:flutter_background_service_android/flutter_background_service_android.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -15,14 +13,11 @@ import 'package:http/http.dart' as http;
 
 import '../../domain/models/contact.dart';
 import '../network/pocketbase_manager.dart';
-import '../notifications/notification_constants.dart';
 import '../notifications/notification_service.dart';
 import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../data/services/home_assistant_service.dart';
-import '../../data/services/sync_service.dart';
 import '../crypto/encryption_helper.dart';
-import '../../data/datasources/local/database_helper.dart';
 
 @pragma('vm:entry-point')
 Future<void> handleIncomingPushRecord({
@@ -99,11 +94,6 @@ Future<void> handleIncomingPushRecord({
               await client.collection('messages').delete(record.id);
             } catch (_) {}
 
-            try {
-              FlutterBackgroundService().invoke('room_updated', {'roomId': roomId});
-              FlutterBackgroundService().invoke('reloadListeners');
-            } catch (_) {}
-
             syncFcmTopics();
           }
         }
@@ -128,9 +118,7 @@ Future<void> handleIncomingPushRecord({
               decoded[cIdx]['server_url'] = newServerUrl;
               await prefs.setString('contacts_list', jsonEncode(decoded));
               debugPrint("BG: Server migration angewandt für Kontakt $migratingContactId -> $newServerUrl");
-              try {
-                FlutterBackgroundService().invoke('reloadListeners');
-              } catch (_) {}
+              syncFcmTopics();
             }
           }
         }
@@ -203,6 +191,62 @@ Future<void> handleIncomingPushRecord({
     }
 
     final typeVal = record.getStringValue('type');
+
+    if (typeVal == 'call_answer' || typeVal == 'call_candidate') {
+      return;
+    }
+    if (typeVal == 'call_hangup' || typeVal == 'call_reject') {
+      try {
+        await (notificationsPlugin ?? flutterLocalNotificationsPlugin).cancel(CALL_NOTIFICATION_ID);
+      } catch (_) {}
+      return;
+    }
+    if (typeVal == 'call_offer') {
+      final rawText = record.getStringValue('text');
+      final roomKey = await EncryptionHelper.getRoomKey(roomId);
+      String callerName = roomName;
+      bool isVideo = false;
+      if (rawText.isNotEmpty && roomKey.isNotEmpty) {
+        try {
+          final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+          final payload = jsonDecode(decrypted);
+          if (payload is Map<String, dynamic>) {
+            callerName = payload['callerName']?.toString() ?? roomName;
+            isVideo = payload['isVideo'] == true;
+          }
+        } catch (_) {}
+      }
+      try {
+        final notifier = notificationsPlugin ?? flutterLocalNotificationsPlugin;
+        final callDetails = AndroidNotificationDetails(
+          'adlos_calls_channel_v2',
+          'Adlos Anrufe',
+          channelDescription: 'Eingehende Sprach- und Videoanrufe',
+          importance: Importance.max,
+          priority: Priority.max,
+          fullScreenIntent: true,
+          category: AndroidNotificationCategory.call,
+          visibility: NotificationVisibility.public,
+          ongoing: true,
+          autoCancel: true,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
+          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        );
+        await notifier.show(
+          CALL_NOTIFICATION_ID,
+          isVideo ? '📹 Eingehender Videoanruf' : '📞 Eingehender Anruf',
+          '$callerName ruft an...',
+          NotificationDetails(android: callDetails),
+          payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
+        );
+      } catch (e) {
+        debugPrint("DEBUG_NOTIF ERROR: Fehler bei Anruf-Benachrichtigung: $e");
+      }
+      return;
+    }
+
     String content = 'Neue Nachricht';
     final rawText = record.getStringValue('text');
     final roomKey = await EncryptionHelper.getRoomKey(roomId);
@@ -395,6 +439,9 @@ Future<void> handleIncomingPushRecord({
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
+  try {
+    await Firebase.initializeApp();
+  } catch (_) {}
   debugPrint("DEBUG_FCM: Background Silent Push empfangen: ${message.data}");
 
   final roomId = message.data['room']?.toString() ?? '';
@@ -405,31 +452,76 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    final bgServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
-    final client = PocketBaseManager.getClient(bgServerUrl);
+    final bgServerUrl = (prefs.getString('server_url') ?? 'https://pb.adlos.de').trim();
+    final myId = (prefs.getString('my_contact_id') ?? '').trim();
+
+    final List<String> candidateServers = [];
+    void addCandidate(String url) {
+      final clean = url.trim();
+      if (clean.isNotEmpty && !candidateServers.contains(clean)) {
+        candidateServers.add(clean);
+      }
+    }
+
+    try {
+      final contactsJson = prefs.getString('contacts_list') ?? '[]';
+      final List<dynamic> decoded = jsonDecode(contactsJson);
+      if (roomId.isNotEmpty) {
+        for (final c in decoded) {
+          if (c is! Map) continue;
+          final cId = c['id']?.toString() ?? '';
+          final sUrl = c['server_url']?.toString() ?? '';
+          if (cId.isEmpty || sUrl.isEmpty) continue;
+          final derived = EncryptionHelper.deriveRoomId(myId, cId);
+          final derivedAlt = EncryptionHelper.deriveRoomIdAlt(myId, cId);
+          if (cId == roomId || derived == roomId || derivedAlt == roomId) {
+            addCandidate(sUrl);
+          }
+        }
+      }
+      addCandidate(bgServerUrl);
+      addCandidate(prefs.getString('previous_server_url') ?? '');
+      for (final c in decoded) {
+        if (c is Map) {
+          addCandidate(c['server_url']?.toString() ?? '');
+        }
+      }
+    } catch (_) {
+      addCandidate(bgServerUrl);
+    }
 
     RecordModel? record;
-    if (msgId.isNotEmpty) {
-      try {
-        record = await client.collection('messages').getOne(msgId);
-      } catch (_) {}
+    PocketBase? matchedClient;
+    String matchedServerUrl = bgServerUrl;
+
+    for (final sUrl in candidateServers) {
+      final client = PocketBaseManager.getClient(sUrl);
+      if (msgId.isNotEmpty) {
+        try {
+          record = await client.collection('messages').getOne(msgId);
+        } catch (_) {}
+      }
+      if (record == null && roomId.isNotEmpty) {
+        try {
+          final list = await client.collection('messages').getList(
+            page: 1,
+            perPage: 1,
+            filter: 'room = "$roomId"',
+            sort: '-created',
+          );
+          if (list.items.isNotEmpty) {
+            record = list.items.first;
+          }
+        } catch (_) {}
+      }
+      if (record != null) {
+        matchedClient = client;
+        matchedServerUrl = sUrl;
+        break;
+      }
     }
 
-    if (record == null && roomId.isNotEmpty) {
-      try {
-        final list = await client.collection('messages').getList(
-          page: 1,
-          perPage: 1,
-          filter: 'room = "$roomId"',
-          sort: '-created',
-        );
-        if (list.items.isNotEmpty) {
-          record = list.items.first;
-        }
-      } catch (_) {}
-    }
-
-    if (record != null) {
+    if (record != null && matchedClient != null) {
       final FlutterLocalNotificationsPlugin bgNotifications = FlutterLocalNotificationsPlugin();
       const AndroidInitializationSettings initializationSettingsAndroid =
           AndroidInitializationSettings('@mipmap/launcher_icon');
@@ -437,10 +529,38 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           InitializationSettings(android: initializationSettingsAndroid);
       await bgNotifications.initialize(initializationSettings);
 
+      final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+          bgNotifications.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      if (androidImplementation != null) {
+        final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
+          'adlos_chat_notifications_v5',
+          'Adlos Benachrichtigungen',
+          description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten und Termine',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+          audioAttributesUsage: AudioAttributesUsage.notification,
+        );
+        final AndroidNotificationChannel callChannel = AndroidNotificationChannel(
+          'adlos_calls_channel_v2',
+          'Adlos Anrufe',
+          description: 'Eingehende Sprach- und Videoanrufe',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
+          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        );
+        await androidImplementation.createNotificationChannel(chatChannel);
+        await androidImplementation.createNotificationChannel(callChannel);
+      }
+
       await handleIncomingPushRecord(
         record: record,
-        client: client,
-        sourceUrl: bgServerUrl,
+        client: matchedClient,
+        sourceUrl: matchedServerUrl,
         notificationsPlugin: bgNotifications,
       );
     }
@@ -520,269 +640,5 @@ Future<void> syncFcmTopics() async {
   } catch (e) {
     debugPrint("DEBUG_FCM: Fehler beim Synchronisieren der FCM-Topics: $e");
   }
-}
-
-// FIX 2: Rückgabetyp von void auf Future<void> geändert
-Future<void> initializeBackgroundService() async {
-  final service = FlutterBackgroundService();
-
-  await service.configure(
-    androidConfiguration: AndroidConfiguration(
-      onStart: onStart,
-      autoStart: false, // Fix für Android 14+ Watchdog Crash
-      autoStartOnBoot: false, // Wichtig für Android 14+, sonst crasht der Watchdog
-      isForegroundMode: true,
-      notificationChannelId: 'adlos_foreground_service',
-      initialNotificationTitle: 'Adlos aktiv',
-      initialNotificationContent: 'Läuft im Hintergrund...',
-      foregroundServiceTypes: [AndroidForegroundType.remoteMessaging],
-    ),
-    iosConfiguration: IosConfiguration(autoStart: false),
-  );
-
-  if (!await service.isRunning()) {
-    await service.startService();
-  } else {
-    service.invoke('reloadListeners');
-  }
-}
-
-@pragma('vm:entry-point')
-void onStart(ServiceInstance service) async {
-  DartPluginRegistrant.ensureInitialized();
-
-  final FlutterLocalNotificationsPlugin bgNotifications = FlutterLocalNotificationsPlugin();
-  const AndroidInitializationSettings initializationSettingsAndroid =
-      AndroidInitializationSettings('@mipmap/launcher_icon');
-  const InitializationSettings initializationSettings =
-      InitializationSettings(android: initializationSettingsAndroid);
-  await bgNotifications.initialize(initializationSettings);
-
-  final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
-      bgNotifications.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
-  
-  if (androidImplementation != null) {
-    final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
-      'adlos_chat_notifications_v5',
-      'Adlos Benachrichtigungen',
-      description: 'Benachrichtigungen mit Ton & Vibration für neue Chat-Nachrichten und Termine',
-      importance: Importance.max,
-      playSound: true,
-      enableVibration: true,
-      vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
-      audioAttributesUsage: AudioAttributesUsage.notification,
-    );
-
-    const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
-      'adlos_foreground_service',
-      'Adlos Hintergrunddienst',
-      description: 'Hintergrund-Synchronisation für neue Nachrichten',
-      importance: Importance.low,
-      playSound: false,
-      enableVibration: false,
-    );
-
-    try {
-      await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
-      await androidImplementation.deleteNotificationChannel('adlos_chat_notifications_v3');
-    } catch (_) {}
-    await androidImplementation.createNotificationChannel(chatChannel);
-    await androidImplementation.createNotificationChannel(foregroundChannel);
-  }
-
-  final prefs = await SharedPreferences.getInstance();
-  final bgServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
-
-  final Set<String> bgUniqueServers = { bgServerUrl };
-  final bgPrevServer = (prefs.getString('previous_server_url') ?? '').trim();
-  if (bgPrevServer.isNotEmpty && bgPrevServer != bgServerUrl) {
-    bgUniqueServers.add(bgPrevServer);
-  }
-  try {
-    final contactsJson = prefs.getString('contacts_list') ?? '[]';
-    final List<dynamic> decoded = jsonDecode(contactsJson);
-    for (final c in decoded) {
-      final sUrl = c['server_url']?.toString() ?? '';
-      if (sUrl.isNotEmpty) {
-        bgUniqueServers.add(sUrl);
-      }
-    }
-  } catch (_) {}
-
-  final Map<String, Future<void> Function()> bgSubscriptions = {};
-  final Set<String> bgNotifiedMessageIds = {};
-
-  late void Function(String) setupBgListener;
-
-  Future<void> handleBgRecord(RecordModel record, PocketBase client, String sourceUrl) async {
-    await handleIncomingPushRecord(
-      record: record,
-      client: client,
-      sourceUrl: sourceUrl,
-      notificationsPlugin: bgNotifications,
-    );
-  }
-
-  setupBgListener = (String url) async {
-    if (url.isEmpty) return;
-    try {
-      if (bgSubscriptions.containsKey(url)) {
-        try {
-          await bgSubscriptions[url]!();
-        } catch (_) {}
-        bgSubscriptions.remove(url);
-      }
-
-      final client = PocketBaseManager.getClient(url);
-      final unsub = await client.collection('messages').subscribe('*', (e) async {
-        if ((e.action == 'create' || e.action == 'update') && e.record != null) {
-          await handleBgRecord(e.record!, client, url);
-        }
-      });
-      bgSubscriptions[url] = unsub;
-      debugPrint("DEBUG_NOTIF_BG: Abonniert auf $url im Hintergrund. ClientId: ${client.realtime.clientId}");
-    } catch (e) {
-      debugPrint("Fehler beim Abonnieren von $url im Hintergrund: $e");
-    }
-  };
-
-  DateTime lastCheckTime = DateTime.now().subtract(const Duration(minutes: 15));
-
-  Future<void> syncMissedMessages() async {
-    final now = DateTime.now();
-    final querySince = lastCheckTime.subtract(const Duration(minutes: 1));
-    lastCheckTime = now;
-
-    for (final url in Set<String>.from(bgUniqueServers)) {
-      if (url.isEmpty) continue;
-      try {
-        final client = PocketBaseManager.getClient(url);
-        final result = await client.collection('messages').getList(
-          page: 1,
-          perPage: 30,
-          sort: '-created',
-        );
-
-        for (final record in result.items.reversed) {
-          if (bgNotifiedMessageIds.contains(record.id)) continue;
-
-          final createdStr = record.getStringValue('created');
-          if (createdStr.isNotEmpty) {
-            final createdTime = DateTime.tryParse(createdStr);
-            if (createdTime != null) {
-              final createdLocal = createdTime.toLocal();
-              if (createdLocal.isBefore(querySince)) {
-                bgNotifiedMessageIds.add(record.id);
-                continue;
-              }
-            }
-          }
-          await handleBgRecord(record, client, url);
-        }
-      } catch (e) {
-        debugPrint("DEBUG_NOTIF_BG: Catch-up Sync Fehler für $url: $e");
-      }
-    }
-  }
-
-  Timer? watchdogTimer;
-
-  void startWatchdog() {
-    watchdogTimer?.cancel();
-    watchdogTimer = Timer.periodic(const Duration(minutes: 3), (timer) async {
-      debugPrint("DEBUG_NOTIF_BG: Watchdog Heartbeat Tick gestartet...");
-
-      // 1. Health check & reconnect dead subscriptions
-      for (final url in Set<String>.from(bgUniqueServers)) {
-        if (url.isEmpty) continue;
-        bool healthy = false;
-        try {
-          final client = PocketBaseManager.getClient(url);
-          final health = await client.health.check().timeout(const Duration(seconds: 8));
-          if (health.code == 200) {
-            healthy = true;
-          }
-        } catch (_) {
-          healthy = false;
-        }
-
-        if (!healthy || !bgSubscriptions.containsKey(url)) {
-          debugPrint("DEBUG_NOTIF_BG: Watchdog fand inaktiven Server $url. Reconnecting...");
-          setupBgListener(url);
-        }
-      }
-
-      // 2. Catch up on any missed messages
-      await syncMissedMessages();
-
-      // 3. Keep foreground service fresh
-      try {
-        if (service is AndroidServiceInstance) {
-          final now = DateTime.now();
-          final timeStr = "${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}";
-          service.setForegroundNotificationInfo(
-            title: 'Adlos aktiv',
-            content: 'Synchronisation aktiv ($timeStr)',
-          );
-        }
-      } catch (_) {}
-    });
-  }
-
-  for (final url in bgUniqueServers) {
-    setupBgListener(url);
-  }
-
-  // Initial catch up and start watchdog
-  syncMissedMessages();
-  startWatchdog();
-
-  // Listen for reload event to refresh connections and SharedPreferences
-  service.on('reloadListeners').listen((event) async {
-    await prefs.reload();
-    final updatedServerUrl = prefs.getString('server_url') ?? 'https://pb.adlos.de';
-    final Set<String> updatedServers = { updatedServerUrl };
-    final updatedPrevServer = (prefs.getString('previous_server_url') ?? '').trim();
-    if (updatedPrevServer.isNotEmpty && updatedPrevServer != updatedServerUrl) {
-      updatedServers.add(updatedPrevServer);
-    }
-    try {
-      final contactsJson = prefs.getString('contacts_list') ?? '[]';
-      final List<dynamic> decoded = jsonDecode(contactsJson);
-      for (final c in decoded) {
-        final sUrl = c['server_url']?.toString() ?? '';
-        if (sUrl.isNotEmpty) {
-          updatedServers.add(sUrl);
-        }
-      }
-    } catch (_) {}
-
-    bgUniqueServers.clear();
-    bgUniqueServers.addAll(updatedServers);
-
-    // Unsubscribe from existing listeners
-    for (final unsub in bgSubscriptions.values) {
-      try { await unsub(); } catch (_) {}
-    }
-    bgSubscriptions.clear();
-
-    // Setup new listeners
-    for (final url in bgUniqueServers) {
-      setupBgListener(url);
-    }
-
-    await syncMissedMessages();
-    startWatchdog();
-  });
-
-  service.on('stopService').listen((event) async {
-    watchdogTimer?.cancel();
-    for (final unsub in bgSubscriptions.values) {
-      try { await unsub(); } catch (_) {}
-    }
-    bgSubscriptions.clear();
-    service.stopSelf();
-  });
 }
 

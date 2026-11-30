@@ -11,12 +11,24 @@ onRecordCreate((e) => {
                 const safeRoom = room.replace(/[^a-zA-Z0-9-_.~%]/g, "_");
                 const topic = "room_" + safeRoom;
                 console.log("[FCM Push] Neue Nachricht -> Sende Push fuer Topic: " + topic);
-                const res = $http.send({
-                    url: "http://fcm-helper:5000/push",
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ topic: topic, msg_id: msgId })
-                });
+                let res;
+                try {
+                    res = $http.send({
+                        url: "http://127.0.0.1:5000/push",
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ topic: topic, msg_id: msgId }),
+                        timeout: 5
+                    });
+                } catch (_) {
+                    res = $http.send({
+                        url: "http://fcm-helper:5000/push",
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ topic: topic, msg_id: msgId }),
+                        timeout: 5
+                    });
+                }
                 console.log("[FCM Push] Status: " + res.statusCode);
             }
         }

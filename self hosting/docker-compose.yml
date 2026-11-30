@@ -1,0 +1,36 @@
+services:
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: adlos_pocketbase
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090" # Für lokalen Zugriff ohne Reverse Proxy auf "8090:8090" ändern
+    volumes:
+      - ./pb_data:/pb_data
+      - ./pb_hooks:/pb_hooks:ro
+    depends_on:
+      - fcm-helper
+    networks:
+      - adlos_internal
+
+  fcm-helper:
+    build:
+      context: ./fcm-helper
+      dockerfile: Dockerfile
+    container_name: adlos_fcm_helper
+    restart: unless-stopped
+    environment:
+      - HOST=0.0.0.0
+      - PORT=5000
+      - SERVICE_ACCOUNT_PATH=/app/service-account.json
+    volumes:
+      # Lege deine Firebase service-account.json in ./fcm-helper/service-account.json ab
+      - ./fcm-helper/service-account.json:/app/service-account.json:ro
+    expose:
+      - "5000" # Nur intern für PocketBase erreichbar, NICHT ins Internet geöffnet
+    networks:
+      - adlos_internal
+
+networks:
+  adlos_internal:
+    driver: bridge

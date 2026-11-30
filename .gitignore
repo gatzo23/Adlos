@@ -49,6 +49,7 @@ app.*.map.json
 
 # Keystore & signing secrets (never commit to public repository)
 **/key.properties
+**/service-account.json
 **/*.jks
 **/*.keystore
 *.jks

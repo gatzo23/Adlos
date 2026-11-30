@@ -74,7 +74,8 @@ class PushHandler(BaseHTTPRequestHandler):
         pass
 
 if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", 5000))
-    server = HTTPServer(('0.0.0.0', port), PushHandler)
-    print(f"FCM Helper Companion laeuft auf Port {port}...", flush=True)
+    server = HTTPServer((host, port), PushHandler)
+    print(f"FCM Helper Companion laeuft auf {host}:{port}...", flush=True)
     server.serve_forever()
