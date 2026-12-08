@@ -1,0 +1,114 @@
+name: Build & Release Adlos (Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Signed APK & Play Store AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Restore local signing & Firebase configs from GitHub Secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          ADLOS_KEYSTORE_PASSWORD: ${{ secrets.ADLOS_KEYSTORE_PASSWORD }}
+          ADLOS_KEY_PASSWORD: ${{ secrets.ADLOS_KEY_PASSWORD }}
+          ADLOS_KEY_ALIAS: ${{ secrets.ADLOS_KEY_ALIAS }}
+          ADLOS_RELAY_URL: ${{ secrets.ADLOS_RELAY_URL }}
+          ADLOS_TURN_HOST: ${{ secrets.ADLOS_TURN_HOST }}
+          ADLOS_TURN_USER: ${{ secrets.ADLOS_TURN_USER }}
+          ADLOS_TURN_SECRET: ${{ secrets.ADLOS_TURN_SECRET }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/adlos-release.jks
+            cat > android/key.properties <<EOF
+          storePassword=$ADLOS_KEYSTORE_PASSWORD
+          keyPassword=$ADLOS_KEY_PASSWORD
+          keyAlias=$ADLOS_KEY_ALIAS
+          storeFile=adlos-release.jks
+          EOF
+          fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > android/app/google-services.json
+          else
+            cp android/app/google-services.json.example android/app/google-services.json
+          fi
+
+          jq -n \
+            --arg relay "$ADLOS_RELAY_URL" \
+            --arg turn_host "$ADLOS_TURN_HOST" \
+            --arg turn_user "$ADLOS_TURN_USER" \
+            --arg turn_secret "$ADLOS_TURN_SECRET" \
+            '{
+              ADLOS_RELAY_URL: $relay,
+              ADLOS_TURN_HOST: $turn_host,
+              ADLOS_TURN_USER: $turn_user,
+              ADLOS_TURN_SECRET: $turn_secret
+            }' > secrets.json
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build signed Release APK
+        run: flutter build apk --release --dart-define-from-file=secrets.json
+
+      - name: Build signed Play Store App Bundle (AAB)
+        run: flutter build appbundle --release --dart-define-from-file=secrets.json
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ github.event.inputs.tag_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare release APK filename
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk "adlos-${{ steps.tag.outputs.name }}-android.apk"
+
+      - name: Upload Play Store AAB as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adlos-${{ steps.tag.outputs.name }}-playstore-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - name: Publish GitHub Release with signed APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Adlos ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          files: |
+            adlos-${{ steps.tag.outputs.name }}-android.apk
