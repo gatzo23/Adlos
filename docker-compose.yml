@@ -1,0 +1,11 @@
+version: '3.8'
+
+services:
+  adlos-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: adlos_web_app
+    restart: always
+    ports:
+      - "8190:80"

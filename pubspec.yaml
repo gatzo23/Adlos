@@ -1,0 +1,69 @@
+name: adlos
+description: "A private family chat application."
+publish_to: 'none'
+version: 1.0.2+3
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pocketbase: ^0.22.0        # Verbindung zu deiner lokalen DB
+  encrypt: ^5.0.3            # Verschlüsselung für Chats
+  app_links: ^6.3.2          # DeepLink Verarbeitung (adlos://...)
+  qr_flutter: ^4.1.0         # Generiert die Einladungs-QR-Codes
+  image_picker: ^1.1.2       # Fotos & Videos auswählen
+  url_launcher: ^6.3.0       # Öffnet Links im Browser
+  http: ^1.3.0               # Erforderlich für den Datei-Upload
+  flutter_local_notifications: 18.0.1
+  flutter_background_service: any
+  local_auth: ^2.3.0
+  flutter_webrtc: ^0.12.5
+  shared_preferences: ^2.5.5
+  path_provider: ^2.1.2
+  sqflite: ^2.4.1
+  path: ^1.9.0
+  permission_handler: ^12.0.3
+  zxing_lib: ^1.1.4
+  image: ^4.8.0
+  record: ^7.1.1
+  audioplayers: ^6.7.1
+  crypto: ^3.0.7
+  intl: ^0.20.2              # Datums-Formatierung
+  mobile_scanner: ^7.4.0
+  open_filex: ^4.7.0
+  video_compress: ^3.1.4
+  gal: ^2.3.3
+  sqflite_common_ffi: ^2.4.2+1
+  firebase_core: ^4.14.0
+  firebase_messaging: ^16.6.0
+  geolocator: ^14.0.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/app_icon.png
+
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: true
+  image_path: "assets/app_icon.png"
+  min_sdk_android: 21
+  web:
+    generate: true
+    image_path: "assets/app_icon.png"
+  windows:
+    generate: true
+    image_path: "assets/app_icon.png"
+  macos:
+    generate: true
+    image_path: "assets/app_icon.png"
+  linux:
+    generate: true
+    image_path: "assets/app_icon.png"
