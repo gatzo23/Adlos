@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../core/utils/video_thumbnail_helper.dart';
@@ -6,6 +7,7 @@ class VideoPreviewWidget extends StatefulWidget {
   final String fileUrl;
   final String? fileLocalPath;
   final String? roomKey;
+  final String? fallbackThumbnailDataUri;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final double width;
@@ -16,6 +18,7 @@ class VideoPreviewWidget extends StatefulWidget {
     required this.fileUrl,
     this.fileLocalPath,
     this.roomKey,
+    this.fallbackThumbnailDataUri,
     this.onTap,
     this.onLongPress,
     this.width = 200,
@@ -55,10 +58,21 @@ class _VideoPreviewWidgetState extends State<VideoPreviewWidget> {
       return;
     }
 
-    final bytes = await VideoThumbnailHelper.getThumbnail(
+    Uint8List? bytes = await VideoThumbnailHelper.getThumbnail(
       candidatePath,
       roomKey: widget.roomKey,
     );
+
+    if ((bytes == null || bytes.isEmpty) &&
+        widget.fallbackThumbnailDataUri != null &&
+        widget.fallbackThumbnailDataUri!.isNotEmpty) {
+      try {
+        final raw = widget.fallbackThumbnailDataUri!;
+        final commaIdx = raw.indexOf(',');
+        final b64 = commaIdx != -1 ? raw.substring(commaIdx + 1) : raw;
+        bytes = base64Decode(b64.replaceAll(RegExp(r'\s+'), ''));
+      } catch (_) {}
+    }
 
     if (mounted) {
       setState(() {

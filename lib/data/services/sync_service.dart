@@ -11,6 +11,7 @@ import '../repositories/contact_repository.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/session/user_session.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/utils/media_thumbnail_helper.dart';
 import '../datasources/local/database_helper.dart';
 
 class MultipartRequestWithProgress extends http.MultipartRequest {
@@ -126,14 +127,40 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
             final List<Map<String, dynamic>> exportedMsgs = [];
             for (final m in msgs) {
               final map = m.toMap();
-              if (m.fileLocalPath.startsWith('data:')) {
+              if (m.type == 'image' || m.type == 'video') {
+                // Option A (Ephemeral Lazy Media): Nur kleines Thumbnail + Metadaten in extra_json mitsenden,
+                // Originaldatei erst bei Klick on-demand via media_request übertragen.
+                final extra = MediaThumbnailHelper.parseExtraJson(m.extraJson);
+                if ((extra['thumbnail']?.toString() ?? '').isEmpty && m.fileLocalPath.isNotEmpty) {
+                  final thumb = await MediaThumbnailHelper.createThumbnailDataUriForLocalMedia(
+                    type: m.type,
+                    localPath: m.fileLocalPath,
+                  );
+                  if (thumb != null && thumb.isNotEmpty) {
+                    extra['thumbnail'] = thumb;
+                  }
+                }
+                if (!kIsWeb && m.fileLocalPath.isNotEmpty && !m.fileLocalPath.startsWith('data:')) {
+                  try {
+                    final f = File(m.fileLocalPath);
+                    if (f.existsSync()) {
+                      extra['file_size'] = f.lengthSync();
+                      extra['file_name'] ??= m.fileLocalPath.split(Platform.pathSeparator).last;
+                    }
+                  } catch (_) {}
+                }
+                if (extra.isNotEmpty) {
+                  map['extra_json'] = jsonEncode(extra);
+                }
+                map['file_local_path'] = '';
+              } else if (m.fileLocalPath.startsWith('data:')) {
                 map['file_local_path'] = m.fileLocalPath;
               } else if (!kIsWeb && m.fileLocalPath.isNotEmpty) {
                 try {
                   final f = File(m.fileLocalPath);
-                  if (f.existsSync() && f.lengthSync() < 600 * 1024) {
+                  if (f.existsSync() && f.lengthSync() < 300 * 1024) {
                     final ext = m.fileLocalPath.split('.').last.toLowerCase();
-                    final mime = (ext == 'png') ? 'image/png' : (ext == 'mp4' ? 'video/mp4' : (ext == 'wav' ? 'audio/wav' : 'image/jpeg'));
+                    final mime = (ext == 'wav') ? 'audio/wav' : 'application/octet-stream';
                     final b64 = base64Encode(f.readAsBytesSync());
                     map['file_local_path'] = 'data:$mime;base64,$b64';
                   } else {
@@ -218,6 +245,8 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
   String created = '',
   Uint8List? mediaBytes,
   String? fileName,
+  String? localFilePath,
+  String? thumbnailDataUri,
 }) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -230,6 +259,37 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
     final syncRoom = 'sync_$cId';
     final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
 
+    final bool isLazyVisualMedia = (type == 'image' || type == 'video');
+    String? effectiveThumbnail = thumbnailDataUri;
+    int fileSize = mediaBytes?.length ?? 0;
+
+    if (isLazyVisualMedia) {
+      if ((effectiveThumbnail == null || effectiveThumbnail.isEmpty)) {
+        effectiveThumbnail = await MediaThumbnailHelper.createThumbnailDataUriForLocalMedia(
+          type: type,
+          localPath: localFilePath ?? '',
+          bytes: type == 'image' ? mediaBytes : null,
+        );
+      }
+      if (fileSize == 0 && !kIsWeb && localFilePath != null && localFilePath.isNotEmpty) {
+        try {
+          final f = File(localFilePath);
+          if (f.existsSync()) fileSize = f.lengthSync();
+        } catch (_) {}
+      }
+    }
+
+    final Map<String, dynamic> extraMeta = {};
+    if (effectiveThumbnail != null && effectiveThumbnail.isNotEmpty) {
+      extraMeta['thumbnail'] = effectiveThumbnail;
+    }
+    if (fileSize > 0) {
+      extraMeta['file_size'] = fileSize;
+    }
+    if (fileName != null && fileName.isNotEmpty) {
+      extraMeta['file_name'] = fileName;
+    }
+
     final Map<String, dynamic> payloadMap = {
       'type': 'sync_message_mirror',
       'device_id': deviceId,
@@ -240,6 +300,7 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
       'text': text,
       'file_name': fileName ?? '',
       'created': created.isNotEmpty ? created : DateTime.now().toUtc().toIso8601String(),
+      if (extraMeta.isNotEmpty) 'extra_json': jsonEncode(extraMeta),
     };
 
     final rawJson = jsonEncode(payloadMap);
@@ -247,7 +308,7 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
 
     final pbClient = PocketBaseManager.getClient(sUrl);
 
-    if (mediaBytes != null && mediaBytes.isNotEmpty) {
+    if (!isLazyVisualMedia && mediaBytes != null && mediaBytes.isNotEmpty) {
       final encryptedBytes = EncryptionHelper.encryptBytes(mediaBytes, syncKey);
       final multipartFile = http.MultipartFile.fromBytes(
         'file',
@@ -266,6 +327,24 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
         file: multipartFile,
         onProgress: (p, s, t) {},
       );
+    } else if (encryptedText.length > 4000) {
+      final multipartFile = http.MultipartFile.fromBytes(
+        'file',
+        utf8.encode(encryptedText),
+        filename: 'mirror_payload.enc',
+        contentType: MediaType('application', 'octet-stream'),
+      );
+      await uploadMessageRecord(
+        serverUrl: sUrl,
+        fields: {
+          'room': syncRoom,
+          'type': 'sync_message_mirror',
+          'sender': myU.isNotEmpty ? myU : 'Du',
+          'text': 'FILE_PAYLOAD',
+        },
+        file: multipartFile,
+        onProgress: (p, s, t) {},
+      );
     } else {
       await pbClient.collection('messages').create(body: {
         'room': syncRoom,
@@ -274,9 +353,138 @@ Future<void> mirrorOutgoingMessageToSyncRoom({
         'text': encryptedText,
       });
     }
-    debugPrint("mirrorOutgoingMessageToSyncRoom: Mirrored $type ($originalMessageId) to $syncRoom");
+    debugPrint("mirrorOutgoingMessageToSyncRoom: Mirrored $type ($originalMessageId) to $syncRoom (lazy=$isLazyVisualMedia)");
   } catch (e) {
     debugPrint("mirrorOutgoingMessageToSyncRoom error: $e");
+  }
+}
+
+/// Fordert eine Original-Mediendatei (Bild/Video) on-demand verschlüsselt vom gekoppelten Peer-Gerät an.
+Future<void> requestMediaFromPeer({
+  required String messageId,
+  required String roomId,
+}) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final cId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    final sUrl = (prefs.getString('server_url') ?? serverUrl).trim();
+    final myU = (prefs.getString('username') ?? myUsername).trim();
+    if (cId.isEmpty || sUrl.isEmpty || messageId.isEmpty) return;
+
+    final deviceId = await getOrCreateDeviceSyncId();
+    final syncRoom = 'sync_$cId';
+    final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
+
+    final payload = jsonEncode({
+      'type': 'media_request',
+      'device_id': deviceId,
+      'message_id': messageId,
+      'room_id': roomId,
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    });
+    final encryptedText = EncryptionHelper.encryptText(payload, syncKey);
+
+    final pbClient = PocketBaseManager.getClient(sUrl);
+    await pbClient.collection('messages').create(body: {
+      'room': syncRoom,
+      'type': 'media_request',
+      'sender': myU.isNotEmpty ? myU : 'Du',
+      'text': encryptedText,
+    });
+    debugPrint("requestMediaFromPeer: Requested media for $messageId in $syncRoom");
+  } catch (e) {
+    debugPrint("requestMediaFromPeer error: $e");
+  }
+}
+
+/// Beantwortet eine `media_request`-Anfrage, sofern die Originaldatei auf diesem Gerät lokal vorhanden ist.
+/// Gibt `true` zurück, wenn die Datei gefunden und verschlüsselt gesendet wurde.
+Future<bool> respondToMediaRequest({
+  required String messageId,
+  required String roomId,
+  required String requesterDeviceId,
+}) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final cId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    final sUrl = (prefs.getString('server_url') ?? serverUrl).trim();
+    final myU = (prefs.getString('username') ?? myUsername).trim();
+    if (cId.isEmpty || sUrl.isEmpty || messageId.isEmpty) return false;
+
+    final msg = await ChatDatabaseHelper.instance.getMessageById(messageId);
+    if (msg == null) return false;
+
+    Uint8List? rawBytes;
+    String fileName = '';
+    final extra = MediaThumbnailHelper.parseExtraJson(msg.extraJson);
+    fileName = extra['file_name']?.toString() ?? '';
+
+    if (msg.fileLocalPath.startsWith('data:')) {
+      final commaIdx = msg.fileLocalPath.indexOf(',');
+      if (commaIdx != -1) {
+        rawBytes = base64Decode(msg.fileLocalPath.substring(commaIdx + 1).replaceAll(RegExp(r'\s+'), ''));
+      }
+    } else if (!kIsWeb) {
+      String candidatePath = msg.fileLocalPath;
+      if (candidatePath.isEmpty || !File(candidatePath).existsSync()) {
+        candidatePath = await ChatDatabaseHelper.findExistingLocalMediaPath(messageId) ?? '';
+      }
+      if (candidatePath.isNotEmpty && File(candidatePath).existsSync()) {
+        rawBytes = await File(candidatePath).readAsBytes();
+        if (fileName.isEmpty) {
+          fileName = candidatePath.split(Platform.pathSeparator).last;
+        }
+      }
+    }
+
+    if (rawBytes == null || rawBytes.isEmpty) {
+      return false;
+    }
+
+    final deviceId = await getOrCreateDeviceSyncId();
+    final syncRoom = 'sync_$cId';
+    final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
+
+    final encryptedBytes = EncryptionHelper.encryptBytes(rawBytes, syncKey);
+    final ext = msg.type == 'video' ? 'mp4' : (msg.type == 'audio' ? 'wav' : 'jpg');
+    final safeFileName = fileName.isNotEmpty ? fileName : '${messageId}_media.$ext';
+
+    final metaPayload = jsonEncode({
+      'type': 'media_response',
+      'device_id': deviceId,
+      'target_device_id': requesterDeviceId,
+      'message_id': messageId,
+      'room_id': roomId.isNotEmpty ? roomId : msg.roomId,
+      'message_type': msg.type,
+      'file_name': safeFileName,
+      'file_size': rawBytes.length,
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    });
+    final encryptedMeta = EncryptionHelper.encryptText(metaPayload, syncKey);
+
+    final multipartFile = http.MultipartFile.fromBytes(
+      'file',
+      encryptedBytes,
+      filename: '$safeFileName.enc',
+      contentType: MediaType('application', 'octet-stream'),
+    );
+
+    await uploadMessageRecord(
+      serverUrl: sUrl,
+      fields: {
+        'room': syncRoom,
+        'type': 'media_response',
+        'sender': myU.isNotEmpty ? myU : 'Du',
+        'text': encryptedMeta,
+      },
+      file: multipartFile,
+      onProgress: (p, s, t) {},
+    );
+    debugPrint("respondToMediaRequest: Uploaded encrypted media for $messageId (${rawBytes.length} bytes)");
+    return true;
+  } catch (e) {
+    debugPrint("respondToMediaRequest error: $e");
+    return false;
   }
 }
 

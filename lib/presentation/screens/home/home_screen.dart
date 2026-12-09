@@ -30,6 +30,7 @@ import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/navigation/navigation_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/utils/media_thumbnail_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
@@ -1189,8 +1190,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         try {
           final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
           String rawJson = '';
-          final textPayload = record.getStringValue('text');
-          if (textPayload.isNotEmpty) {
+          var textPayload = record.getStringValue('text');
+          final fileField = record.getStringValue('file');
+          bool isFilePayloadOnly = false;
+          if (fileField.isNotEmpty && (textPayload == 'FILE_PAYLOAD' || textPayload.isEmpty)) {
+            try {
+              final fileUrl = client.files.getUrl(record, fileField).toString();
+              final resp = await http.get(Uri.parse(fileUrl));
+              if (resp.statusCode == 200) {
+                textPayload = utf8.decode(resp.bodyBytes);
+                isFilePayloadOnly = true;
+              }
+            } catch (e) {
+              debugPrint("Error reading sync_message_mirror file payload: $e");
+            }
+          }
+          if (textPayload.isNotEmpty && textPayload != 'FILE_PAYLOAD') {
             rawJson = EncryptionHelper.decryptText(textPayload, syncKey);
           }
 
@@ -1216,19 +1231,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final origText = decoded['text']?.toString() ?? '';
               final origFileName = decoded['file_name']?.toString() ?? '';
               final origCreated = decoded['created']?.toString() ?? record.created;
+              final origExtraJson = decoded['extra_json']?.toString() ?? '';
 
               final existing = await ChatDatabaseHelper.instance.getMessageById(origMsgId);
               if (existing != null) {
-                final hasMediaOnRecord = record.getStringValue('file').isNotEmpty;
-                if (existing.fileLocalPath.isNotEmpty || !hasMediaOnRecord) {
+                final hasMediaOnRecord = !isFilePayloadOnly && fileField.isNotEmpty;
+                if (existing.fileLocalPath.isNotEmpty || (!hasMediaOnRecord && (existing.extraJson.isNotEmpty || origExtraJson.isEmpty))) {
                   try { await client.collection('messages').delete(recordId); } catch (_) {}
                   return;
                 }
               }
 
               String localSavedPath = '';
-              final fileField = record.getStringValue('file');
-              if (fileField.isNotEmpty) {
+              if (!isFilePayloadOnly && fileField.isNotEmpty) {
                 try {
                   final fileUrl = client.files.getUrl(record, fileField).toString();
                   final resp = await http.get(Uri.parse(fileUrl));
@@ -1264,6 +1279,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 updated: origCreated.isNotEmpty ? origCreated.replaceAll(' ', 'T') : DateTime.now().toUtc().toIso8601String(),
                 isMe: 1,
                 isRead: 1,
+                extraJson: origExtraJson,
               );
               await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
 
@@ -1285,6 +1301,129 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } catch (_) {}
         } catch (e) {
           debugPrint("Error processing sync_message_mirror: $e");
+        }
+        return;
+      } else if (msgType == 'media_request') {
+        try {
+          final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
+          final textPayload = record.getStringValue('text');
+          if (textPayload.isNotEmpty) {
+            final rawJson = EncryptionHelper.decryptText(textPayload, syncKey);
+            final decoded = jsonDecode(rawJson);
+            if (decoded is Map<String, dynamic>) {
+              final senderDeviceId = decoded['device_id']?.toString() ?? '';
+              if (senderDeviceId.isNotEmpty && senderDeviceId == myDeviceId) {
+                try {
+                  final createdTime = DateTime.tryParse(record.created)?.toUtc();
+                  if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inSeconds > 60) {
+                    await client.collection('messages').delete(recordId);
+                  }
+                } catch (_) {}
+                return;
+              }
+
+              final reqMsgId = decoded['message_id']?.toString() ?? '';
+              final reqRoomId = decoded['room_id']?.toString() ?? '';
+              if (reqMsgId.isNotEmpty) {
+                final fulfilled = await respondToMediaRequest(
+                  messageId: reqMsgId,
+                  roomId: reqRoomId,
+                  requesterDeviceId: senderDeviceId,
+                );
+                if (fulfilled) {
+                  try { await client.collection('messages').delete(recordId); } catch (_) {}
+                }
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint("Error processing media_request: $e");
+        }
+        return;
+      } else if (msgType == 'media_response') {
+        try {
+          final syncKey = await EncryptionHelper.getRoomKey(syncRoom);
+          final textPayload = record.getStringValue('text');
+          final fileField = record.getStringValue('file');
+          if (textPayload.isNotEmpty && fileField.isNotEmpty) {
+            final rawJson = EncryptionHelper.decryptText(textPayload, syncKey);
+            final decoded = jsonDecode(rawJson);
+            if (decoded is Map<String, dynamic>) {
+              final senderDeviceId = decoded['device_id']?.toString() ?? '';
+              if (senderDeviceId.isNotEmpty && senderDeviceId == myDeviceId) {
+                try {
+                  final createdTime = DateTime.tryParse(record.created)?.toUtc();
+                  if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inSeconds > 120) {
+                    await client.collection('messages').delete(recordId);
+                  }
+                } catch (_) {}
+                return;
+              }
+
+              final targetDeviceId = decoded['target_device_id']?.toString() ?? '';
+              if (targetDeviceId.isNotEmpty && targetDeviceId != myDeviceId) {
+                return;
+              }
+
+              final respMsgId = decoded['message_id']?.toString() ?? '';
+              final respRoomId = decoded['room_id']?.toString() ?? '';
+              final respType = decoded['message_type']?.toString() ?? 'image';
+              final respFileName = decoded['file_name']?.toString() ?? '';
+
+              final fileUrl = client.files.getUrl(record, fileField).toString();
+              final resp = await http.get(Uri.parse(fileUrl));
+              if (resp.statusCode == 200 && respMsgId.isNotEmpty) {
+                final decryptedBytes = EncryptionHelper.decryptBytes(resp.bodyBytes, syncKey);
+                String localSavedPath = '';
+                if (kIsWeb) {
+                  final lowerName = respFileName.toLowerCase();
+                  final isVideo = respType == 'video' || lowerName.endsWith('.mp4') || lowerName.endsWith('.mov');
+                  final isAudio = respType == 'audio' || lowerName.endsWith('.wav');
+                  final isPng = lowerName.endsWith('.png');
+                  final isWebp = lowerName.endsWith('.webp');
+                  final isGif = lowerName.endsWith('.gif');
+                  final mime = isVideo
+                      ? 'video/mp4'
+                      : (isAudio
+                          ? 'audio/wav'
+                          : (isPng
+                              ? 'image/png'
+                              : (isWebp ? 'image/webp' : (isGif ? 'image/gif' : 'image/jpeg'))));
+                  localSavedPath = 'data:$mime;base64,${base64Encode(decryptedBytes)}';
+                } else {
+                  final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+                  final safeName = respFileName.isNotEmpty ? respFileName : 'media_${DateTime.now().millisecondsSinceEpoch}.bin';
+                  final targetFile = File('$mediaDir/${respMsgId}_$safeName');
+                  await targetFile.writeAsBytes(decryptedBytes);
+                  localSavedPath = targetFile.path;
+                }
+
+                final existing = await ChatDatabaseHelper.instance.getMessageById(respMsgId);
+                final updatedMsg = existing != null
+                    ? existing.copyWith(fileLocalPath: localSavedPath)
+                    : LocalChatMessage(
+                        id: respMsgId,
+                        roomId: respRoomId,
+                        sender: myUsername.isNotEmpty ? myUsername : 'Du',
+                        type: respType,
+                        text: '',
+                        fileLocalPath: localSavedPath,
+                        created: DateTime.now().toUtc().toIso8601String(),
+                        updated: DateTime.now().toUtc().toIso8601String(),
+                        isMe: 1,
+                        isRead: 1,
+                      );
+                await ChatDatabaseHelper.instance.insertOrUpdateMessage(updatedMsg);
+                globalMessageStream.add(updatedMsg.toRecordModel());
+                debugPrint("media_response: Loaded on-demand media for $respMsgId (${decryptedBytes.length} bytes)");
+              }
+            }
+          }
+          try {
+            await client.collection('messages').delete(recordId);
+          } catch (_) {}
+        } catch (e) {
+          debugPrint("Error processing media_response: $e");
         }
         return;
       }
@@ -2113,6 +2252,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           final List<Map<String, dynamic>> exportedMsgs = [];
                           for (final m in msgs) {
                             final map = m.toMap();
+                            if (m.type == 'image' || m.type == 'video') {
+                              final extra = MediaThumbnailHelper.parseExtraJson(m.extraJson);
+                              if ((extra['thumbnail']?.toString() ?? '').isEmpty && m.fileLocalPath.isNotEmpty) {
+                                final thumb = await MediaThumbnailHelper.createThumbnailDataUriForLocalMedia(
+                                  type: m.type,
+                                  localPath: m.fileLocalPath,
+                                );
+                                if (thumb != null && thumb.isNotEmpty) {
+                                  extra['thumbnail'] = thumb;
+                                }
+                              }
+                              if (!kIsWeb && m.fileLocalPath.isNotEmpty && !m.fileLocalPath.startsWith('data:')) {
+                                try {
+                                  final f = File(m.fileLocalPath);
+                                  if (f.existsSync()) {
+                                    extra['file_size'] = f.lengthSync();
+                                    extra['file_name'] ??= m.fileLocalPath.split(Platform.pathSeparator).last;
+                                  }
+                                } catch (_) {}
+                              }
+                              if (extra.isNotEmpty) {
+                                map['extra_json'] = jsonEncode(extra);
+                              }
+                            }
                             map['file_local_path'] = '';
                             exportedMsgs.add(map);
                           }

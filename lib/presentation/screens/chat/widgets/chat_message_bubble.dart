@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/utils/media_thumbnail_helper.dart';
 import '../../../../data/services/home_assistant_service.dart';
 import '../../../widgets/audio_bubble.dart';
 import '../../../widgets/encrypted_image.dart';
@@ -28,6 +31,8 @@ class ChatMessageBubble extends StatelessWidget {
   final VoidCallback? onLongPress;
   final Function(bool isVideo)? onStartCall;
   final Function(String fileUrl)? onPlayVideo;
+  final VoidCallback? onRequestMedia;
+  final bool isDownloadingMedia;
 
   const ChatMessageBubble({
     super.key,
@@ -45,6 +50,8 @@ class ChatMessageBubble extends StatelessWidget {
     this.onLongPress,
     this.onStartCall,
     this.onPlayVideo,
+    this.onRequestMedia,
+    this.isDownloadingMedia = false,
   });
 
   @override
@@ -127,19 +134,20 @@ class ChatMessageBubble extends StatelessWidget {
     if (fileLocalPath.isNotEmpty) {
       if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://')) {
         fileUrl = fileLocalPath;
-      } else if (File(fileLocalPath).existsSync()) {
+      } else if (!kIsWeb && File(fileLocalPath).existsSync()) {
         fileUrl = fileLocalPath;
       }
     }
     if (fileUrl.isEmpty && fileField.isNotEmpty) {
       if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://')) {
         fileUrl = fileField;
-      } else if (File(fileField).existsSync()) {
+      } else if (!kIsWeb && File(fileField).existsSync()) {
         fileUrl = fileField;
       } else if (!fileField.startsWith('/')) {
         fileUrl = pb.files.getUrl(message, fileField).toString();
       }
-    } else {
+    }
+    if (fileUrl.isEmpty) {
       final rawData = message.data;
       final attach = rawData['file_local_path'] ??
           rawData['file'] ??
@@ -149,18 +157,22 @@ class ChatMessageBubble extends StatelessWidget {
           rawData['url'] ??
           extractMediaFromHaJson(rawData);
       if (attach is String && attach.isNotEmpty) {
-        if (File(attach).existsSync() || attach.startsWith('http://') || attach.startsWith('https://') || attach.startsWith('data:')) {
+        if (attach.startsWith('http://') || attach.startsWith('https://') || attach.startsWith('data:') || (!kIsWeb && File(attach).existsSync())) {
           fileUrl = attach;
         }
       } else if (attach is Map) {
         final u = attach['url']?.toString() ?? attach['image']?.toString() ?? '';
-        if (File(u).existsSync() || u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:')) {
+        if (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:') || (!kIsWeb && File(u).existsSync())) {
           fileUrl = u;
         }
       }
     }
 
     Widget messageWidget;
+
+    final extraMeta = MediaThumbnailHelper.parseExtraJson(message.getStringValue('extra_json'));
+    final thumbnailDataUri = extraMeta['thumbnail']?.toString() ?? '';
+    final fileSizeBytes = (extraMeta['file_size'] is num) ? (extraMeta['file_size'] as num).toInt() : 0;
 
     final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio' && type != 'task'));
 
@@ -193,6 +205,25 @@ class ChatMessageBubble extends StatelessWidget {
       } else {
         messageWidget = imageWidget;
       }
+    } else if (type == 'image' && fileUrl.isEmpty) {
+      final thumbWidget = _buildLazyMediaThumbnail(
+        thumbnailDataUri: thumbnailDataUri,
+        isVideo: false,
+        fileSizeBytes: fileSizeBytes,
+      );
+      if (text.trim().isNotEmpty && !isRedundantMediaText) {
+        messageWidget = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            thumbWidget,
+            const SizedBox(height: 8),
+            _buildLinkifiedText(text),
+          ],
+        );
+      } else {
+        messageWidget = thumbWidget;
+      }
     } else if (isMediaOrCrypticString(text) && (text.startsWith('data:image/') || text.startsWith('/api/camera_proxy/') || text.startsWith('/local/'))) {
       messageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(12),
@@ -204,17 +235,26 @@ class ChatMessageBubble extends StatelessWidget {
         ),
       );
     } else if (type == 'video') {
-      messageWidget = VideoPreviewWidget(
-        fileUrl: fileUrl,
-        fileLocalPath: fileLocalPath,
-        roomKey: roomKey,
-        onTap: () {
-          if (fileUrl.isNotEmpty && onPlayVideo != null) {
-            onPlayVideo!(fileUrl);
-          }
-        },
-        onLongPress: onLongPress,
-      );
+      if (fileUrl.isEmpty) {
+        messageWidget = _buildLazyMediaThumbnail(
+          thumbnailDataUri: thumbnailDataUri,
+          isVideo: true,
+          fileSizeBytes: fileSizeBytes,
+        );
+      } else {
+        messageWidget = VideoPreviewWidget(
+          fileUrl: fileUrl,
+          fileLocalPath: fileLocalPath,
+          roomKey: roomKey,
+          fallbackThumbnailDataUri: thumbnailDataUri.isNotEmpty ? thumbnailDataUri : null,
+          onTap: () {
+            if (fileUrl.isNotEmpty && onPlayVideo != null) {
+              onPlayVideo!(fileUrl);
+            }
+          },
+          onLongPress: onLongPress,
+        );
+      }
     } else if (type == 'location' || (text.contains('openstreetmap.org') && text.contains('mlat='))) {
       messageWidget = InkWell(
         onTap: () async {
@@ -444,6 +484,163 @@ class ChatMessageBubble extends StatelessWidget {
     return Text.rich(
       TextSpan(children: spans),
       style: const TextStyle(fontSize: 16),
+    );
+  }
+
+  Widget _buildLazyMediaThumbnail({
+    required String thumbnailDataUri,
+    required bool isVideo,
+    required int fileSizeBytes,
+  }) {
+    Uint8List? thumbBytes;
+    if (thumbnailDataUri.isNotEmpty) {
+      try {
+        final commaIdx = thumbnailDataUri.indexOf(',');
+        final b64 = commaIdx != -1 ? thumbnailDataUri.substring(commaIdx + 1) : thumbnailDataUri;
+        thumbBytes = base64Decode(b64.replaceAll(RegExp(r'\s+'), ''));
+      } catch (_) {}
+    }
+
+    final sizeLabel = MediaThumbnailHelper.formatFileSize(fileSizeBytes);
+    final badgeText = isVideo
+        ? (sizeLabel.isNotEmpty ? 'Video • $sizeLabel' : 'Video')
+        : (sizeLabel.isNotEmpty ? '${tr('Foto', 'Photo')} • $sizeLabel' : tr('Foto', 'Photo'));
+
+    return InkWell(
+      onTap: isDownloadingMedia ? null : onRequestMedia,
+      onLongPress: onLongPress,
+      borderRadius: BorderRadius.circular(12),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: 220,
+          height: 170,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (thumbBytes != null && thumbBytes.isNotEmpty)
+                Image.memory(
+                  thumbBytes,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => _buildLazyFallbackBg(isVideo),
+                )
+              else
+                _buildLazyFallbackBg(isVideo),
+
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.25),
+                      Colors.black.withValues(alpha: 0.62),
+                    ],
+                  ),
+                ),
+              ),
+
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.68),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFF00E5FF).withValues(alpha: 0.85),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Center(
+                        child: isDownloadingMedia
+                            ? const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Color(0xFF00E5FF),
+                                ),
+                              )
+                            : const Icon(
+                                Icons.download_rounded,
+                                size: 28,
+                                color: Colors.white,
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        isDownloadingMedia
+                            ? tr('Wird vom Telefon geladen...', 'Loading from phone...')
+                            : tr('Tippen zum Laden', 'Tap to download'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Positioned(
+                bottom: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isVideo ? Icons.videocam_rounded : Icons.photo_rounded,
+                        size: 13,
+                        color: const Color(0xFF00E5FF),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        badgeText,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLazyFallbackBg(bool isVideo) {
+    return Container(
+      color: const Color(0xFF0F172A),
+      child: Center(
+        child: Icon(
+          isVideo ? Icons.videocam_rounded : Icons.photo_outlined,
+          size: 46,
+          color: Colors.white12,
+        ),
+      ),
     );
   }
 }

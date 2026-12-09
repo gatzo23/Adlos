@@ -206,7 +206,7 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
   Future<void> _playEncryptedVideo(String url) async {
     try {
       String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
-      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      if (!kIsWeb && cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
         final result = await OpenFilex.open(cleanPath);
         if (result.type != ResultType.done) {
           try {

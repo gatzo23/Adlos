@@ -124,8 +124,13 @@ class ChatDatabaseHelper {
     if (kIsWeb) {
       await _ensureWebLoaded();
       final existing = _webMessages[message.id];
-      if (existing != null && msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
-        msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+      if (existing != null) {
+        if (msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
+          msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+        }
+        if (msgToSave.extraJson.isEmpty && existing.extraJson.isNotEmpty) {
+          msgToSave = msgToSave.copyWith(extraJson: existing.extraJson);
+        }
       }
       _webMessages[msgToSave.id] = msgToSave;
       _scheduleWebSave();
@@ -134,8 +139,13 @@ class ChatDatabaseHelper {
 
     final db = await instance.database;
     final existing = await getMessageById(message.id);
-    if (existing != null && msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
-      msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+    if (existing != null) {
+      if (msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
+        msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+      }
+      if (msgToSave.extraJson.isEmpty && existing.extraJson.isNotEmpty) {
+        msgToSave = msgToSave.copyWith(extraJson: existing.extraJson);
+      }
     }
 
     if (msgToSave.fileLocalPath.isEmpty) {
@@ -168,8 +178,13 @@ class ChatDatabaseHelper {
       for (final message in messages) {
         var msgToSave = message;
         final existing = _webMessages[message.id];
-        if (existing != null && msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
-          msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+        if (existing != null) {
+          if (msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
+            msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+          }
+          if (msgToSave.extraJson.isEmpty && existing.extraJson.isNotEmpty) {
+            msgToSave = msgToSave.copyWith(extraJson: existing.extraJson);
+          }
         }
         _webMessages[msgToSave.id] = msgToSave;
       }

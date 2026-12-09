@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:http/http.dart' as http;
@@ -84,7 +85,7 @@ class _AudioBubbleState extends State<AudioBubble> {
 
     try {
       String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
-      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      if (!kIsWeb && cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
         final localFile = File(cleanPath);
         final bytes = await localFile.readAsBytes();
         // Check if WAV header (RIFF)
