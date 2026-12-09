@@ -152,6 +152,9 @@ class ChatDatabaseHelper {
       }
     }
 
+    if (msgToSave.fileLocalPath.isNotEmpty) {
+      invalidateMediaIndexCache(msgToSave.id);
+    }
     await db.insert(
       'local_messages',
       msgToSave.toMap(),
@@ -605,23 +608,56 @@ class ChatDatabaseHelper {
     return mediaDir.path;
   }
 
+  // Cache of message IDs already checked on disk with no matching media file
+  static final Set<String> _missingMediaIds = {};
+  static Map<String, String>? _mediaDirIndexCache;
+  static DateTime? _mediaDirIndexTimestamp;
+
+  static void invalidateMediaIndexCache([String? messageId]) {
+    if (messageId != null && messageId.isNotEmpty) {
+      _missingMediaIds.remove(messageId);
+    } else {
+      _missingMediaIds.clear();
+    }
+    _mediaDirIndexCache = null;
+    _mediaDirIndexTimestamp = null;
+  }
+
   static Future<String?> findExistingLocalMediaPath(String messageId) async {
     if (kIsWeb || messageId.isEmpty) return null;
+    if (_missingMediaIds.contains(messageId)) return null;
     try {
-      final mediaDirStr = await getLocalMediaDirectory();
-      final dir = Directory(mediaDirStr);
-      if (await dir.exists()) {
-        final prefix1 = '${messageId}_';
-        final prefix2 = '$messageId.';
-        for (final entity in dir.listSync()) {
-          if (entity is File) {
-            final name = p.basename(entity.path);
-            if (name.startsWith(prefix1) || name.startsWith(prefix2)) {
-              return entity.path;
+      final now = DateTime.now();
+      if (_mediaDirIndexCache == null ||
+          _mediaDirIndexTimestamp == null ||
+          now.difference(_mediaDirIndexTimestamp!).inSeconds > 30) {
+        final mediaDirStr = await getLocalMediaDirectory();
+        final dir = Directory(mediaDirStr);
+        final Map<String, String> index = {};
+        if (await dir.exists()) {
+          await for (final entity in dir.list(followLinks: false)) {
+            if (entity is File) {
+              final name = p.basename(entity.path);
+              final sepIdx = name.indexOf('_');
+              final dotIdx = name.indexOf('.');
+              if (sepIdx > 0) {
+                index.putIfAbsent(name.substring(0, sepIdx), () => entity.path);
+              }
+              if (dotIdx > 0) {
+                index.putIfAbsent(name.substring(0, dotIdx), () => entity.path);
+              }
             }
           }
         }
+        _mediaDirIndexCache = index;
+        _mediaDirIndexTimestamp = now;
       }
+
+      final found = _mediaDirIndexCache![messageId];
+      if (found != null) {
+        return found;
+      }
+      _missingMediaIds.add(messageId);
     } catch (_) {}
     return null;
   }

@@ -31,10 +31,34 @@ class EncryptedImage extends StatefulWidget {
 }
 
 class _EncryptedImageState extends State<EncryptedImage> {
+  static final Map<String, String> _failedLocalPathKeySignature = {};
+
   Uint8List? _decryptedBytes;
   File? _decryptedFile;
   bool _isLoading = true;
   String? _error;
+
+  Future<List<String>> _collectCandidateKeys(SharedPreferences prefs) async {
+    final keys = <String>[];
+    if (widget.roomKey.trim().isNotEmpty) {
+      keys.add(widget.roomKey.trim());
+    }
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('room_key_')) {
+        final v = prefs.getString(k)?.trim() ?? '';
+        if (v.isNotEmpty) keys.add(v);
+      }
+    }
+    final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    for (final haRoom in ['homeassistant_bot', 'home_assistant_local', 'homeassistant', '2bca4626a423e82', '322590c86f38827']) {
+      keys.add(EncryptionHelper.deriveDeterministicRoomKey(haRoom));
+      if (savedMyId.isNotEmpty) {
+        keys.add(EncryptionHelper.deriveDeterministicRoomKey(EncryptionHelper.deriveRoomId(haRoom, savedMyId)));
+        keys.add(EncryptionHelper.deriveDeterministicRoomKey(EncryptionHelper.deriveRoomIdAlt(haRoom, savedMyId)));
+      }
+    }
+    return keys.toSet().toList();
+  }
 
   @override
   void initState() {
@@ -65,49 +89,42 @@ class _EncryptedImageState extends State<EncryptedImage> {
 
       // 1. Local file path check
       String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
-      if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
+      if (cleanPath.startsWith('/') && !kIsWeb && await File(cleanPath).exists()) {
         final localFile = File(cleanPath);
         final bytes = await localFile.readAsBytes();
-        final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
-                             (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
-                             (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
-                             (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
-        Uint8List decryptedBytes;
-        if (isPlainImage) {
+        Uint8List? decryptedBytes;
+        if (EncryptionHelper.hasImageMagicBytes(bytes)) {
           decryptedBytes = bytes;
         } else {
           final prefs = await SharedPreferences.getInstance();
-          final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
-          decryptedBytes = EncryptionHelper.decryptBytes(
-            bytes,
-            widget.roomKey,
-            roomId: 'homeassistant_bot',
-            contactId: savedMyId,
-          );
-          final bool isDecoded = (decryptedBytes.length >= 3 && decryptedBytes[0] == 0xFF && decryptedBytes[1] == 0xD8 && decryptedBytes[2] == 0xFF) ||
-                                 (decryptedBytes.length >= 4 && decryptedBytes[0] == 0x89 && decryptedBytes[1] == 0x50 && decryptedBytes[2] == 0x4E && decryptedBytes[3] == 0x47) ||
-                                 (decryptedBytes.length >= 3 && decryptedBytes[0] == 0x47 && decryptedBytes[1] == 0x49 && decryptedBytes[2] == 0x46) ||
-                                 (decryptedBytes.length >= 4 && decryptedBytes[0] == 0x52 && decryptedBytes[1] == 0x49 && decryptedBytes[2] == 0x46 && decryptedBytes[3] == 0x46);
-          if (isDecoded) {
+          final candidateKeys = await _collectCandidateKeys(prefs);
+          final keySig = '${widget.roomKey}_${candidateKeys.length}';
+          if (_failedLocalPathKeySignature[cleanPath] == keySig) {
+            if (mounted) {
+              setState(() {
+                _error = 'Foto konnte nicht entschlüsselt werden.';
+                _isLoading = false;
+              });
+            }
+            return;
+          }
+
+          decryptedBytes = await compute(EncryptionHelper.decryptImageBytesFast, {
+            'bytes': bytes,
+            'keys': candidateKeys,
+          });
+          if (decryptedBytes != null) {
+            _failedLocalPathKeySignature.remove(cleanPath);
             try { await localFile.writeAsBytes(decryptedBytes); } catch (_) {}
           } else {
-            // Fallback: try all room keys stored in SharedPreferences
-            final allKeys = prefs.getKeys().where((k) => k.startsWith('room_key_'));
-            for (final k in allKeys) {
-              final candKey = prefs.getString(k)?.trim();
-              if (candKey != null && candKey.isNotEmpty) {
-                final tryBytes = EncryptionHelper.decryptBytes(bytes, candKey);
-                final bool tryDecoded = (tryBytes.length >= 3 && tryBytes[0] == 0xFF && tryBytes[1] == 0xD8 && tryBytes[2] == 0xFF) ||
-                                        (tryBytes.length >= 4 && tryBytes[0] == 0x89 && tryBytes[1] == 0x50 && tryBytes[2] == 0x4E && tryBytes[3] == 0x47) ||
-                                        (tryBytes.length >= 3 && tryBytes[0] == 0x47 && tryBytes[1] == 0x49 && tryBytes[2] == 0x46) ||
-                                        (tryBytes.length >= 4 && tryBytes[0] == 0x52 && tryBytes[1] == 0x49 && tryBytes[2] == 0x46 && tryBytes[3] == 0x46);
-                if (tryDecoded) {
-                  decryptedBytes = tryBytes;
-                  try { await localFile.writeAsBytes(decryptedBytes); } catch (_) {}
-                  break;
-                }
-              }
+            _failedLocalPathKeySignature[cleanPath] = keySig;
+            if (mounted) {
+              setState(() {
+                _error = 'Foto konnte nicht entschlüsselt werden.';
+                _isLoading = false;
+              });
             }
+            return;
           }
         }
         if (mounted) {
@@ -218,24 +235,33 @@ class _EncryptedImageState extends State<EncryptedImage> {
         throw Exception('Download failed: ${response.statusCode}');
       }
 
-      Uint8List decryptedBytes;
       final bytes = response.bodyBytes;
-      final isPlainImage = (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
-                           (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
-                           (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
-                           (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
-
-      if (isPlainImage) {
+      Uint8List? decryptedBytes;
+      if (EncryptionHelper.hasImageMagicBytes(bytes)) {
         decryptedBytes = bytes;
       } else {
-        final prefs = await SharedPreferences.getInstance();
-        final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
-        decryptedBytes = EncryptionHelper.decryptBytes(
-          bytes,
-          widget.roomKey,
-          roomId: 'homeassistant_bot',
-          contactId: savedMyId,
-        );
+        final candidateKeys = await _collectCandidateKeys(prefs);
+        if (kIsWeb) {
+          decryptedBytes = EncryptionHelper.decryptImageBytesFast({
+            'bytes': bytes,
+            'keys': candidateKeys,
+          });
+        } else {
+          decryptedBytes = await compute(EncryptionHelper.decryptImageBytesFast, {
+            'bytes': bytes,
+            'keys': candidateKeys,
+          });
+        }
+      }
+
+      if (decryptedBytes == null) {
+        if (mounted) {
+          setState(() {
+            _error = 'Foto konnte nicht entschlüsselt werden.';
+            _isLoading = false;
+          });
+        }
+        return;
       }
 
       if (!kIsWeb) {

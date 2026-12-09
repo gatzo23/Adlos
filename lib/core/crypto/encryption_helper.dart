@@ -408,4 +408,52 @@ class EncryptionHelper {
       return encryptedFileBytes;
     }
   }
+
+  /// Prüft ob Bytes mit einem bekannten Bild-Header (JPEG, PNG, GIF, WEBP) beginnen
+  static bool hasImageMagicBytes(Uint8List bytes) {
+    return (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) || // JPEG
+        (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
+        (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
+        (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
+  }
+
+  /// Schnelle Bild-Entschlüsselung über eine deduplizierte Liste von Schlüssel-Kandidaten.
+  /// Prüft pro Key zuerst nur den ersten 16-Byte-AES-Block auf gültige Bild-Magic-Bytes
+  /// (Mikrosekunden statt Megabyte-Entschlüsselung) und entschlüsselt nur bei Treffer voll.
+  /// Kann sicher in einem Background-Isolate via `compute()` aufgerufen werden.
+  static Uint8List? decryptImageBytesFast(Map<String, dynamic> args) {
+    final Uint8List encryptedFileBytes = args['bytes'] as Uint8List;
+    final List<String> candidateKeys = (args['keys'] as List).cast<String>();
+
+    if (hasImageMagicBytes(encryptedFileBytes)) return encryptedFileBytes;
+    if (encryptedFileBytes.length < 32) return null;
+
+    final ivBytes = encryptedFileBytes.sublist(0, 16);
+    final firstBlock = encryptedFileBytes.sublist(16, 32);
+    final iv = enc.IV(ivBytes);
+    final firstBlockEnc = enc.Encrypted(firstBlock);
+    final seenKeys = <String>{};
+
+    for (final rawKey in candidateKeys) {
+      final kStr = rawKey.trim();
+      if (kStr.isEmpty || !seenKeys.add(kStr)) continue;
+      try {
+        final keyBytes = _decodeKeyBytes(kStr);
+        final key = enc.Key(Uint8List.fromList(keyBytes));
+        // 1. O(1) first-block header probe (16 bytes only, no padding)
+        final probeEncrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc, padding: null));
+        final firstPlain = Uint8List.fromList(probeEncrypter.decryptBytes(firstBlockEnc, iv: iv));
+        if (!hasImageMagicBytes(firstPlain)) continue;
+
+        // 2. Full decryption only for the matching key
+        final fullEncrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+        final cipherBytes = encryptedFileBytes.sublist(16);
+        final fullPlain = Uint8List.fromList(fullEncrypter.decryptBytes(enc.Encrypted(cipherBytes), iv: iv));
+        if (hasImageMagicBytes(fullPlain)) {
+          return fullPlain;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
 }
