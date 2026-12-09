@@ -135,6 +135,42 @@ class EncryptionHelper {
     }
   }
 
+  /// Löscht alle gespeicherten und gecachten Schlüssel für die angegebenen Raum-IDs
+  static Future<void> clearRoomKeys(Iterable<String> roomIds) async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final raw in roomIds) {
+      final rId = raw.trim();
+      if (rId.isEmpty) continue;
+      _roomKeyCache.remove(rId);
+      await prefs.remove('room_key_$rId');
+    }
+  }
+
+  /// Erkennt, ob ein Text noch im unentschlüsselten `iv_base64:ciphertext_base64`-Format vorliegt
+  static bool looksEncrypted(String text) {
+    final trimmed = text.trim();
+    if (trimmed.length < 36 || trimmed.contains(' ') || trimmed.contains('\n')) {
+      return false;
+    }
+    final parts = trimmed.split(':');
+    if (parts.length != 2) return false;
+    final ivPart = parts[0];
+    final ctPart = parts[1];
+    if (ivPart.length < 20 || ivPart.length > 28 || ctPart.length < 20) {
+      return false;
+    }
+    final b64Re = RegExp(r'^[A-Za-z0-9+/=_-]+$');
+    if (!b64Re.hasMatch(ivPart) || !b64Re.hasMatch(ctPart)) {
+      return false;
+    }
+    try {
+      final ivBytes = base64Decode(ivPart);
+      return ivBytes.length == 16;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Verschlüsselt einen Klartext mit dem übergebenen Base64-Schlüssel (AES-256-CBC mit zufälligem IV)
   /// Das Ergebnis hat das Format: iv_base64:ciphertext_base64
   static String encryptText(String plainText, String keyBase64) {

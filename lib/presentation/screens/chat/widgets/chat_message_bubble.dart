@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/crypto/encryption_helper.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../data/services/home_assistant_service.dart';
 import '../../../widgets/audio_bubble.dart';
@@ -29,6 +30,7 @@ class ChatMessageBubble extends StatelessWidget {
   final VoidCallback? onLongPress;
   final Function(bool isVideo)? onStartCall;
   final Function(String fileUrl)? onPlayVideo;
+  final VoidCallback? onResetEncryptionKey;
 
   const ChatMessageBubble({
     super.key,
@@ -46,6 +48,7 @@ class ChatMessageBubble extends StatelessWidget {
     this.onLongPress,
     this.onStartCall,
     this.onPlayVideo,
+    this.onResetEncryptionKey,
   });
 
   @override
@@ -334,6 +337,50 @@ class ChatMessageBubble extends StatelessWidget {
           const Icon(Icons.group, size: 18, color: Colors.blueAccent),
           const SizedBox(width: 6),
           Text(tr('$sender hat das Gruppenbild geändert', '$sender changed the group picture'), style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+        ],
+      );
+    } else if (EncryptionHelper.looksEncrypted(text)) {
+      messageWidget = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline_rounded, size: 18, color: Colors.amberAccent),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  tr('Nachricht konnte nicht entschlüsselt werden', 'Message could not be decrypted'),
+                  style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            tr('Der Schlüssel stimmt nicht mehr mit dem Absender überein.', 'The encryption key no longer matches the sender.'),
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          if (onResetEncryptionKey != null) ...[
+            const SizedBox(height: 8),
+            ElevatedButton.icon(
+              onPressed: onResetEncryptionKey,
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+              label: Text(
+                tr('Schlüssel zurücksetzen & QR-Code scannen', 'Reset key & scan QR code'),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF00B4D8),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
         ],
       );
     } else {

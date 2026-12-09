@@ -367,39 +367,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         myRooms.add(EncryptionHelper.deriveRoomIdAlt(curContactId, savedHaId));
       }
 
-      // Build targeted PocketBase filter so we never pull hundreds of unrelated rooms every 8s
-      final roomClauses = myRooms
-          .where((r) => r.isNotEmpty && !r.contains('"') && !r.contains("'"))
-          .map((r) => 'room = "$r"')
-          .toList();
-      final String filterQuery = [
-        ...roomClauses,
+      // Build compact PocketBase filter chunks (max 8 clauses per query) to avoid URL/filter limits
+      final allClauses = <String>[
+        ...myRooms
+            .where((r) => r.isNotEmpty && !r.contains('"') && !r.contains("'"))
+            .map((r) => 'room = "$r"'),
         'type = "handshake"',
         'type = "server_migration"',
         'type = "call_offer"',
-      ].join(' || ');
+      ];
+
+      final List<String> filterChunks = [];
+      const int chunkSize = 8;
+      for (int i = 0; i < allClauses.length; i += chunkSize) {
+        final end = (i + chunkSize < allClauses.length) ? i + chunkSize : allClauses.length;
+        filterChunks.add(allClauses.sublist(i, end).join(' || '));
+      }
 
       for (final sUrl in uniqueServers) {
         if (sUrl.trim().isEmpty) continue;
-        try {
-          final client = PocketBaseManager.getClient(sUrl);
-          int page = 1;
-          int totalPages = 1;
-          while (page <= totalPages && page <= 2) {
+        final client = PocketBaseManager.getClient(sUrl);
+        for (final filterQuery in filterChunks) {
+          try {
             final result = await client.collection('messages').getList(
-              page: page,
-              perPage: 100,
+              page: 1,
+              perPage: 50,
               sort: '-created',
               filter: filterQuery,
             );
-            totalPages = result.totalPages;
             for (final record in result.items) {
               await processAndBurnIncomingRecord(client, record);
             }
-            page++;
+          } catch (e) {
+            debugPrint("Fehler beim Abrufen ausstehender Nachrichten von $sUrl: $e");
           }
-        } catch (e) {
-          debugPrint("Fehler beim Abrufen ausstehender Nachrichten von $sUrl: $e");
         }
       }
       _loadUnreadCounts();

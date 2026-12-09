@@ -52,6 +52,7 @@ import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_message_bubble.dart';
 import '../../../data/repositories/message_repository.dart';
 import '../media/media_gallery_screen.dart';
+import '../scanner/qr_scanner_screen.dart';
 
 // Helper aliases for backwards compatibility
 String _extractTextFromHaJson(dynamic item) => extractTextFromHaJson(item);
@@ -813,6 +814,148 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     } catch (e) {
       debugPrint("Fehler beim Laden der Nachrichten aus SQLite: $e");
     }
+  }
+
+  Future<void> _resetKeysAndRescanQr() async {
+    final prefs = await SharedPreferences.getInstance();
+    final curContactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+    final Set<String> keysToClear = { widget.roomId };
+
+    if (_localContact != null && _localContact!.id.isNotEmpty) {
+      keysToClear.add(_localContact!.id);
+      if (curContactId.isNotEmpty) {
+        keysToClear.add(EncryptionHelper.deriveRoomId(curContactId, _localContact!.id));
+        keysToClear.add(EncryptionHelper.deriveRoomIdAlt(curContactId, _localContact!.id));
+      }
+      if (myUsername.isNotEmpty) {
+        keysToClear.add(EncryptionHelper.deriveRoomId(myUsername, _localContact!.id));
+        keysToClear.add(EncryptionHelper.deriveRoomIdAlt(myUsername, _localContact!.id));
+      }
+    }
+
+    if (_isHomeAssistantRoom) {
+      keysToClear.addAll([
+        'homeassistant_bot',
+        'home_assistant_local',
+        '322590c86f38827',
+        '2bca4626a423e82',
+        'aa4abf373424cbc',
+        'fa50f8b099bddfa',
+        'e5912437fc4707e',
+        '240f26a4c7ea1de',
+      ]);
+      final haId = (gHaContactId ?? prefs.getString('ha_contact_id') ?? '').trim();
+      if (haId.isNotEmpty) {
+        keysToClear.add(haId);
+        if (curContactId.isNotEmpty) {
+          keysToClear.add(EncryptionHelper.deriveRoomId(curContactId, haId));
+          keysToClear.add(EncryptionHelper.deriveRoomIdAlt(curContactId, haId));
+        }
+      }
+    }
+
+    await EncryptionHelper.clearRoomKeys(keysToClear);
+    if (mounted) {
+      setState(() {
+        _roomKey = null;
+      });
+    }
+
+    if (!mounted) return;
+    if (kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tr(
+            'Alte Schlüssel wurden zurückgesetzt. Bitte kopple den Kontakt auf deinem Smartphone neu.',
+            'Old keys were reset. Please re-pair the contact on your smartphone.',
+          )),
+        ),
+      );
+      return;
+    }
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (scanCtx) => QRScannerScreen(
+          onScanSuccess: (scannedData) async {
+            try {
+              final raw = scannedData.trim();
+              String targetId = '';
+              String targetName = widget.roomName;
+              String targetServer = serverUrl;
+              bool isBot = _isBotRoom;
+              String? botKey;
+              String? botToken;
+
+              if (raw.startsWith('{') && raw.endsWith('}')) {
+                final decoded = jsonDecode(raw);
+                if (decoded is Map<String, dynamic>) {
+                  final action = decoded['action']?.toString() ?? '';
+                  if (action == 'adlos_bot' || decoded.containsKey('bot_id') || (decoded['id']?.toString().startsWith('ha_') ?? false)) {
+                    isBot = true;
+                  }
+                  targetId = (decoded['id'] ?? decoded['bot_id'] ?? decoded['contact_id'] ?? '').toString().trim();
+                  final n = (decoded['name'] ?? '').toString().trim();
+                  if (n.isNotEmpty) targetName = n;
+                  final s = (decoded['home_server'] ?? decoded['server_url'] ?? decoded['url'] ?? '').toString().trim();
+                  if (s.isNotEmpty) targetServer = s;
+                  botKey = (decoded['encryption_key'] ?? decoded['key'] ?? decoded['room_key'])?.toString().trim();
+                  botToken = decoded['token']?.toString().trim();
+                }
+              }
+
+              if (targetId.isEmpty) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(tr('Ungültiger QR-Code.', 'Invalid QR code.'))),
+                  );
+                }
+                return;
+              }
+
+              await addContact(
+                targetId,
+                targetName,
+                targetServer,
+                isBot: isBot,
+                botToken: botToken,
+                botKey: botKey,
+              );
+              final ok = await sendContactHandshake(targetId, targetServer);
+              if (botKey != null && botKey.isNotEmpty) {
+                await EncryptionHelper.saveRoomKey(targetId, botKey);
+                if (curContactId.isNotEmpty) {
+                  await EncryptionHelper.saveRoomKey(EncryptionHelper.deriveRoomId(curContactId, targetId), botKey);
+                  await EncryptionHelper.saveRoomKey(EncryptionHelper.deriveRoomIdAlt(curContactId, targetId), botKey);
+                }
+              }
+              await broadcastSyncData(includeHistory: false);
+              _loadLocalContact();
+              _loadRoomKey();
+              _loadMessages();
+
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: ok ? const Color(0xFF10B981) : Colors.orangeAccent,
+                    content: Text(ok
+                        ? tr('Schlüssel zurückgesetzt & neu gekoppelt!', 'Key reset & re-paired successfully!')
+                        : tr('Schlüssel zurückgesetzt, aber Handshake fehlgeschlagen.', 'Key reset, but handshake failed.')),
+                  ),
+                );
+              }
+            } catch (e) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${tr('Fehler beim Neukoppeln:', 'Re-pairing error:')} $e')),
+                );
+              }
+            }
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _playEncryptedVideo(String url) async {
@@ -2310,6 +2453,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   onLongPress: () => _showMessageOptions(message, text, type: type, fileUrl: fileUrl),
                   onStartCall: (isVideo) => _startCall(isVideo: isVideo),
                   onPlayVideo: (fileUrl) => _playEncryptedVideo(fileUrl),
+                  onResetEncryptionKey: _resetKeysAndRescanQr,
                 );
               },
             ),
