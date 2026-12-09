@@ -1,0 +1,19 @@
+[Unit]
+Description=Adlos FCM Zero-Knowledge Push Helper
+After=network.target
+Before=pocketbase.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/pocketbase/fcm-helper
+Environment=HOST=127.0.0.1
+Environment=PORT=5000
+Environment=SERVICE_ACCOUNT_PATH=/opt/pocketbase/fcm-helper/service-account.json
+ExecStart=/opt/pocketbase/fcm_venv/bin/python /opt/pocketbase/fcm-helper/server.py
+Restart=always
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
