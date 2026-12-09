@@ -33,12 +33,14 @@ class FullScreenImageScreen extends StatelessWidget {
   const FullScreenImageScreen({super.key, this.imageUrl, this.imageFile, this.imageBytes});
 
   Future<void> _savePhoto(BuildContext context) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(tr('Foto wird in Galerie gespeichert...', 'Saving photo to gallery...')),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    if (!kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tr('Foto wird in Galerie gespeichert...', 'Saving photo to gallery...')),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
     final res = await MediaSaveService.saveImage(
       imageBytes: imageBytes,
       filePath: imageFile?.path,
@@ -67,9 +69,14 @@ class FullScreenImageScreen extends StatelessWidget {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(
+                kIsWeb ? tr('Speichern unter…', 'Save as…') : tr('In Galerie speichern', 'Save to gallery'),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
               subtitle: Text(
-                tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
+                kIsWeb
+                    ? tr('Speicherort auf diesem Gerät wählen', 'Choose save location on this device')
+                    : tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
                 style: const TextStyle(color: Colors.white60, fontSize: 12),
               ),
               onTap: () {
@@ -102,7 +109,7 @@ class FullScreenImageScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.download_rounded, color: Colors.white),
-            tooltip: tr('In Galerie speichern', 'Save to gallery'),
+            tooltip: kIsWeb ? tr('Speichern unter…', 'Save as…') : tr('In Galerie speichern', 'Save to gallery'),
             onPressed: () => _savePhoto(context),
           ),
           IconButton(
@@ -288,21 +295,28 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(
+                kIsWeb ? tr('Speichern unter…', 'Save as…') : tr('In Galerie speichern', 'Save to gallery'),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
               subtitle: Text(
-                tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
+                kIsWeb
+                    ? tr('Speicherort auf diesem Gerät wählen', 'Choose save location on this device')
+                    : tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
                 style: const TextStyle(color: Colors.white60, fontSize: 12),
               ),
               onTap: () async {
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(isVideo
-                        ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...')
-                        : tr('Foto wird gespeichert...', 'Saving photo...')),
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
+                if (!kIsWeb) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(isVideo
+                          ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...')
+                          : tr('Foto wird gespeichert...', 'Saving photo...')),
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                }
                 final res = isVideo
                     ? await MediaSaveService.saveVideo(localFilePath: localPath, remoteUrl: fileUrl, roomKey: widget.roomKey)
                     : await MediaSaveService.saveImage(filePath: localPath, remoteUrl: fileUrl, roomKey: widget.roomKey);

@@ -480,8 +480,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (isMedia)
               ListTile(
                 leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-                title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'), style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                title: Text(
+                  kIsWeb ? tr('Speichern unter…', 'Save as…') : tr('In Galerie speichern', 'Save to gallery'),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  kIsWeb
+                      ? tr('Speicherort auf diesem Gerät wählen', 'Choose save location on this device')
+                      : tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
+                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+                ),
                 onTap: () {
                   Navigator.pop(context);
                   _saveMediaToGallery(message, type, fileUrl);
@@ -496,7 +504,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   showSharePhotoModal(
                     context,
                     imageUrl: fileUrl,
-                    imageFile: message.getStringValue('file_local_path').isNotEmpty
+                    imageFile: (!kIsWeb && message.getStringValue('file_local_path').isNotEmpty)
                         ? File(message.getStringValue('file_local_path'))
                         : null,
                     roomKey: _roomKey,
@@ -571,7 +579,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   Future<void> _saveMediaToGallery(RecordModel message, String type, String fileUrl) async {
-    if (mounted) {
+    if (mounted && !kIsWeb) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(type == 'video' ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...') : tr('Foto wird gespeichert...', 'Saving photo...')),
@@ -581,7 +589,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
 
     final localPath = message.getStringValue('file_local_path');
-    final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+    final needsKey = !localPath.startsWith('data:') && !fileUrl.startsWith('data:');
+    final key = _roomKey ?? (needsKey ? await EncryptionHelper.getRoomKey(widget.roomId) : '');
 
     MediaSaveResult result;
     if (type == 'video') {
