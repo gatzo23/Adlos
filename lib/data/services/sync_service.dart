@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
+import 'package:image/image.dart' as img;
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../repositories/contact_repository.dart';
@@ -83,6 +84,41 @@ Future<void> broadcastSyncData({bool includeHistory = false}) async {
   });
 }
 
+/// Komprimiert ein Foto im Background-Isolate auf eine kompakte Web-Vorschau (max. 800 px, JPEG q=68),
+/// damit aktuelle Fotos sicher unter dem 1-MB-Nginx-Upload-Limit im Sync-Paket ankommen.
+Uint8List? _compressImageForWebSync(Uint8List rawBytes) {
+  if (!EncryptionHelper.hasImageMagicBytes(rawBytes)) return null;
+  if (rawBytes.length <= 45 * 1024) return rawBytes;
+  try {
+    final decoded = img.decodeImage(rawBytes);
+    if (decoded == null) return null;
+    img.Image target = decoded;
+    if (decoded.width > 800 || decoded.height > 800) {
+      target = decoded.width >= decoded.height
+          ? img.copyResize(decoded, width: 800)
+          : img.copyResize(decoded, height: 800);
+    }
+    final jpg = img.encodeJpg(target, quality: 68);
+    return Uint8List.fromList(jpg);
+  } catch (_) {
+    return null;
+  }
+}
+
+class _MediaSyncCandidate {
+  final Map<String, dynamic> msgMap;
+  final String localPath;
+  final String created;
+  final String type;
+
+  _MediaSyncCandidate({
+    required this.msgMap,
+    required this.localPath,
+    required this.created,
+    required this.type,
+  });
+}
+
 Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -99,6 +135,7 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
 
     final Map<String, String> roomKeys = {};
     final Map<String, List<Map<String, dynamic>>> recentHistory = {};
+    final List<_MediaSyncCandidate> mediaCandidates = [];
 
     final allPrefKeys = prefs.getKeys();
     for (final k in allPrefKeys) {
@@ -112,7 +149,10 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
     }
 
     for (final c in contacts) {
-      final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
+      final isHaContact = c.id == 'homeassistant_bot' ||
+          c.id.startsWith('ha_') ||
+          c.name.toLowerCase().contains('home assistant');
+      final roomId = (isHaContact || c.isGroup || c.isBot)
           ? c.id
           : (c.isSelf ? 'self_$cId' : EncryptionHelper.deriveRoomId(cId, c.id));
       final key = prefs.getString('room_key_$roomId');
@@ -121,35 +161,115 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
       }
       if (includeHistory) {
         try {
-          final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 40);
+          List<LocalChatMessage> msgs;
+          if (c.isBot || isHaContact) {
+            final botRooms = <String>{
+              roomId,
+              c.id,
+              EncryptionHelper.deriveRoomId(cId, c.id),
+              EncryptionHelper.deriveRoomIdAlt(cId, c.id),
+              if (isHaContact) ...[
+                'homeassistant_bot',
+                'home_assistant_local',
+                '322590c86f38827',
+                '2bca4626a423e82',
+                'aa4abf373424cbc',
+                'fa50f8b099bddfa',
+                'e5912437fc4707e',
+                '240f26a4c7ea1de',
+              ],
+            }.where((r) => r.isNotEmpty).toList();
+            final botSenders = <String>{
+              if (c.name.isNotEmpty) c.name,
+              if (isHaContact) 'Home Assistant',
+            }.toList();
+            msgs = await ChatDatabaseHelper.instance.getMessagesForRoomsAndSenders(
+              botRooms,
+              senders: botSenders,
+              limit: 40,
+            );
+          } else {
+            msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 40);
+          }
+
           if (msgs.isNotEmpty) {
             final List<Map<String, dynamic>> exportedMsgs = [];
             for (final m in msgs) {
               final map = m.toMap();
-              if (m.fileLocalPath.startsWith('data:')) {
-                map['file_local_path'] = m.fileLocalPath;
-              } else if (!kIsWeb && m.fileLocalPath.isNotEmpty) {
-                try {
-                  final f = File(m.fileLocalPath);
-                  if (f.existsSync() && f.lengthSync() < 600 * 1024) {
-                    final ext = m.fileLocalPath.split('.').last.toLowerCase();
-                    final mime = (ext == 'png') ? 'image/png' : (ext == 'mp4' ? 'video/mp4' : (ext == 'wav' ? 'audio/wav' : 'image/jpeg'));
-                    final b64 = base64Encode(f.readAsBytesSync());
-                    map['file_local_path'] = 'data:$mime;base64,$b64';
-                  } else {
-                    map['file_local_path'] = '';
-                  }
-                } catch (_) {
-                  map['file_local_path'] = '';
-                }
-              } else {
-                map['file_local_path'] = '';
+              map['file_local_path'] = '';
+              if (m.fileLocalPath.startsWith('data:image/') && m.fileLocalPath.length <= 120 * 1024) {
+                mediaCandidates.add(_MediaSyncCandidate(
+                  msgMap: map,
+                  localPath: m.fileLocalPath,
+                  created: m.created,
+                  type: m.type,
+                ));
+              } else if (!kIsWeb && m.fileLocalPath.isNotEmpty && (m.type == 'image' || m.fileLocalPath.toLowerCase().endsWith('.jpg') || m.fileLocalPath.toLowerCase().endsWith('.jpeg') || m.fileLocalPath.toLowerCase().endsWith('.png') || m.fileLocalPath.toLowerCase().endsWith('.webp'))) {
+                mediaCandidates.add(_MediaSyncCandidate(
+                  msgMap: map,
+                  localPath: m.fileLocalPath,
+                  created: m.created,
+                  type: m.type,
+                ));
               }
               exportedMsgs.add(map);
             }
             recentHistory[roomId] = exportedMsgs;
           }
         } catch (_) {}
+      }
+    }
+
+    // Prioritize newest photos across all chats and keep total payload safely below Nginx's 1 MB default limit
+    if (includeHistory && mediaCandidates.isNotEmpty) {
+      mediaCandidates.sort((a, b) => b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T')));
+      const int maxTotalMediaB64Chars = 520 * 1024; // ~520 KB base64 -> encrypted multipart stays comfortably < 850 KB
+      const int maxEmbeddedPhotos = 15;
+      int usedMediaChars = 0;
+      int embeddedCount = 0;
+
+      final List<Map<String, dynamic>> embeddedPhotoMaps = [];
+      for (final cand in mediaCandidates) {
+        if (embeddedCount >= maxEmbeddedPhotos || usedMediaChars >= maxTotalMediaB64Chars) {
+          break;
+        }
+        try {
+          if (cand.localPath.startsWith('data:')) {
+            if (usedMediaChars + cand.localPath.length <= maxTotalMediaB64Chars) {
+              cand.msgMap['file_local_path'] = cand.localPath;
+              embeddedPhotoMaps.add(cand.msgMap);
+              usedMediaChars += cand.localPath.length;
+              embeddedCount++;
+            }
+            continue;
+          }
+
+          final f = File(cand.localPath);
+          if (!await f.exists()) continue;
+          final fileLen = await f.length();
+          if (fileLen <= 0 || fileLen > 12 * 1024 * 1024) continue;
+
+          final rawBytes = await f.readAsBytes();
+          final compressed = await compute(_compressImageForWebSync, rawBytes);
+          if (compressed == null || compressed.isEmpty) continue;
+
+          final dataUri = 'data:image/jpeg;base64,${base64Encode(compressed)}';
+          if (usedMediaChars + dataUri.length <= maxTotalMediaB64Chars) {
+            cand.msgMap['file_local_path'] = dataUri;
+            embeddedPhotoMaps.add(cand.msgMap);
+            usedMediaChars += dataUri.length;
+            embeddedCount++;
+          }
+        } catch (_) {}
+      }
+      debugPrint("broadcastSyncData: Embedded $embeddedCount recent photos ($usedMediaChars chars) for web sync.");
+
+      // Keep oldest photos droppable if total JSON exceeds safe proxy budget (~680 KB raw -> ~910 KB encrypted)
+      while (embeddedPhotoMaps.isNotEmpty) {
+        final probeSize = jsonEncode(recentHistory).length;
+        if (probeSize <= 660 * 1024) break;
+        final oldest = embeddedPhotoMaps.removeLast();
+        oldest['file_local_path'] = '';
       }
     }
 
@@ -173,8 +293,20 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
       'timestamp': DateTime.now().toUtc().toIso8601String(),
     };
 
-    final rawJson = jsonEncode(payloadMap);
-    final encryptedText = EncryptionHelper.encryptText(rawJson, syncKey);
+    String rawJson = jsonEncode(payloadMap);
+    String encryptedText = EncryptionHelper.encryptText(rawJson, syncKey);
+
+    // Final safety guard against HTTP 413 on strict 1 MB reverse proxies: drop embedded media if still > 920 KB
+    if (encryptedText.length > 920 * 1024 && includeHistory && recentHistory.isNotEmpty) {
+      for (final list in recentHistory.values) {
+        for (final msg in list) {
+          msg['file_local_path'] = '';
+        }
+      }
+      rawJson = jsonEncode(payloadMap);
+      encryptedText = EncryptionHelper.encryptText(rawJson, syncKey);
+      debugPrint("broadcastSyncData: Trimmed media to stay under 1MB proxy limit (${encryptedText.length} bytes).");
+    }
 
     final pbClient = PocketBaseManager.getClient(sUrl);
     if (encryptedText.length > 4000) {
@@ -203,7 +335,7 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
         'text': encryptedText,
       });
     }
-    debugPrint("broadcastSyncData: Sent sync_data to $syncRoom (device: $deviceId)");
+    debugPrint("broadcastSyncData: Sent sync_data to $syncRoom (device: $deviceId, size: ${encryptedText.length} bytes)");
   } catch (e) {
     debugPrint("broadcastSyncData error: $e");
   }
