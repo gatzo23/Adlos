@@ -1,10 +1,11 @@
-version: '3.8'
-
 services:
   adlos-web:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/gatzo23/adlos-web:latest
+    # Für einen lokalen Build (nach `flutter build web --release --dart-define-from-file=secrets.json`)
+    # stattdessen `image:` auskommentieren und `build:` aktivieren:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: adlos_web_app
     restart: always
     ports:
