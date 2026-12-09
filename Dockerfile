@@ -1,7 +1,7 @@
 FROM nginx:alpine
 
-# Force Docker layer cache busting for Minimal Web QR Welcome Screen & Ephemeral Session Policy
-ARG BUILD_DATE=2026-08-22_10:45:00
+# Force Docker layer cache busting for updated Web History & Media Display
+ARG BUILD_DATE=2026-12-09_13:30:00
 LABEL build_date="${BUILD_DATE}"
 
 COPY build/web /usr/share/nginx/html

@@ -375,6 +375,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     });
 
     _roomSubscription = globalRoomStream.stream.listen((record) {
+      if (record.getStringValue('type') == 'sync_data') {
+        _loadMessages();
+        return;
+      }
       if (record.id == widget.roomId) {
         _loadRoomDetails();
       }
@@ -814,7 +818,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   Future<void> _playEncryptedVideo(String url) async {
     try {
       String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
-      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
         final result = await OpenFilex.open(cleanPath);
         if (result.type != ResultType.done) {
           try {
@@ -2279,12 +2283,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final fileLocalPath = message.getStringValue('file_local_path');
                 final fileField = message.getStringValue('file');
                 if (fileLocalPath.isNotEmpty) {
-                  if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://') || File(fileLocalPath).existsSync()) {
+                  if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://') || (!kIsWeb && File(fileLocalPath).existsSync())) {
                     fileUrl = fileLocalPath;
                   }
                 }
                 if (fileUrl.isEmpty && fileField.isNotEmpty) {
-                  if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://') || File(fileField).existsSync()) {
+                  if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://') || (!kIsWeb && File(fileField).existsSync())) {
                     fileUrl = fileField;
                   } else if (!fileField.startsWith('/')) {
                     fileUrl = _pb.files.getUrl(message, fileField).toString();

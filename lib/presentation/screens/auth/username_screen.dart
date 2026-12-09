@@ -400,16 +400,19 @@ class _UsernameScreenState extends State<UsernameScreen> {
       }
 
       if (data.containsKey('chat_history') && data['chat_history'] is Map) {
-        final historyMap = data['chat_history'] as Map<String, dynamic>;
+        final historyMap = Map<String, dynamic>.from(data['chat_history'] as Map);
+        final List<LocalChatMessage> importedMessages = [];
         for (final entry in historyMap.entries) {
           if (entry.value is List) {
             for (final msgMap in entry.value) {
-              if (msgMap is Map<String, dynamic>) {
-                final localMsg = LocalChatMessage.fromMap(Map<String, dynamic>.from(msgMap));
-                await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+              if (msgMap is Map) {
+                importedMessages.add(LocalChatMessage.fromMap(Map<String, dynamic>.from(msgMap)));
               }
             }
           }
+        }
+        if (importedMessages.isNotEmpty) {
+          await ChatDatabaseHelper.instance.insertOrUpdateMessages(importedMessages);
         }
       }
       

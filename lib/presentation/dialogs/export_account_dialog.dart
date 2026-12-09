@@ -81,8 +81,11 @@ class _ExportAccountDialogState extends State<ExportAccountDialog> {
         }
       }
 
+      final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
       for (final c in contacts) {
-        final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+        final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
+            ? c.id
+            : (c.isSelf ? 'self_$effectiveContactId' : EncryptionHelper.deriveRoomId(effectiveContactId, c.id));
         final key = prefs.getString('room_key_$roomId');
         if (key != null && key.isNotEmpty) {
           roomKeys[roomId] = key;

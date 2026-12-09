@@ -112,7 +112,9 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
     }
 
     for (final c in contacts) {
-      final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot) ? c.id : EncryptionHelper.deriveRoomId(cId, c.id);
+      final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
+          ? c.id
+          : (c.isSelf ? 'self_$cId' : EncryptionHelper.deriveRoomId(cId, c.id));
       final key = prefs.getString('room_key_$roomId');
       if (key != null && key.isNotEmpty) {
         roomKeys[roomId] = key;

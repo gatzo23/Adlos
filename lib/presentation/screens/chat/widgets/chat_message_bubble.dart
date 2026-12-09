@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pocketbase/pocketbase.dart';
@@ -127,19 +128,20 @@ class ChatMessageBubble extends StatelessWidget {
     if (fileLocalPath.isNotEmpty) {
       if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://')) {
         fileUrl = fileLocalPath;
-      } else if (File(fileLocalPath).existsSync()) {
+      } else if (!kIsWeb && File(fileLocalPath).existsSync()) {
         fileUrl = fileLocalPath;
       }
     }
     if (fileUrl.isEmpty && fileField.isNotEmpty) {
       if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://')) {
         fileUrl = fileField;
-      } else if (File(fileField).existsSync()) {
+      } else if (!kIsWeb && File(fileField).existsSync()) {
         fileUrl = fileField;
       } else if (!fileField.startsWith('/')) {
         fileUrl = pb.files.getUrl(message, fileField).toString();
       }
-    } else {
+    }
+    if (fileUrl.isEmpty) {
       final rawData = message.data;
       final attach = rawData['file_local_path'] ??
           rawData['file'] ??
@@ -149,12 +151,12 @@ class ChatMessageBubble extends StatelessWidget {
           rawData['url'] ??
           extractMediaFromHaJson(rawData);
       if (attach is String && attach.isNotEmpty) {
-        if (File(attach).existsSync() || attach.startsWith('http://') || attach.startsWith('https://') || attach.startsWith('data:')) {
+        if (attach.startsWith('http://') || attach.startsWith('https://') || attach.startsWith('data:') || (!kIsWeb && File(attach).existsSync())) {
           fileUrl = attach;
         }
       } else if (attach is Map) {
         final u = attach['url']?.toString() ?? attach['image']?.toString() ?? '';
-        if (File(u).existsSync() || u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:')) {
+        if (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:') || (!kIsWeb && File(u).existsSync())) {
           fileUrl = u;
         }
       }
