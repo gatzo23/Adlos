@@ -11,7 +11,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:image/image.dart' as img;
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
@@ -29,6 +28,7 @@ import '../../../core/theme/color_utils.dart';
 import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/navigation/navigation_service.dart';
+import '../../../core/services/background_message_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -1887,13 +1887,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
         final isAndroid = !kIsWeb && Platform.isAndroid;
         if (isAndroid) {
-          final service = FlutterBackgroundService();
-          if (await service.isRunning()) {
-            service.invoke('stopService');
-            Future.delayed(const Duration(seconds: 1), () {
-              service.startService();
-            });
-          }
+          unawaited(syncFcmTopics());
         }
       },
       onRefreshContacts: _loadContactsAndChats,
