@@ -133,7 +133,7 @@ class TaskCardWidget extends StatelessWidget {
     } else if (effectivePhotoUrl.isNotEmpty && effectivePhotoUrl.startsWith('/') && !kIsWeb && !File(effectivePhotoUrl).existsSync()) {
       if (pBase64 != null && pBase64.isNotEmpty) {
         effectivePhotoUrl = pBase64.startsWith('data:') ? pBase64 : 'data:image/jpeg;base64,$pBase64';
-      } else if (taskFileUrl.isNotEmpty && (!taskFileUrl.startsWith('/') || (!kIsWeb && File(taskFileUrl).existsSync()))) {
+      } else if (taskFileUrl.isNotEmpty && (!taskFileUrl.startsWith('/') || File(taskFileUrl).existsSync())) {
         effectivePhotoUrl = taskFileUrl;
       } else {
         effectivePhotoUrl = '';
@@ -336,7 +336,7 @@ class TaskCardWidget extends StatelessWidget {
                 if ((pBase64 == null || pBase64.isEmpty) && effectivePhotoUrl.isNotEmpty) {
                   try {
                     String cleanPath = effectivePhotoUrl.startsWith('file://') ? effectivePhotoUrl.replaceFirst('file://', '') : effectivePhotoUrl;
-                    if (!kIsWeb && cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+                    if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
                       final raw = await File(cleanPath).readAsBytes();
                       final decrypted = (effectiveRoomKey.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, effectiveRoomKey) : raw;
                       pBase64 = base64Encode(decrypted);

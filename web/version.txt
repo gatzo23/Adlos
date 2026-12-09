@@ -1,1 +1,1 @@
-Adlos Web Version 2.0.1 (Build: 2026-12-09_09:20:00 - Web History Sync & Ephemeral Session Policy)
+Adlos Web Version 2.0.0 (Build: 2026-08-12_20:28:00 - Minimal Web QR Welcome Screen & Ephemeral Session Policy)

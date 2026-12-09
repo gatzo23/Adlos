@@ -18,7 +18,7 @@ class VideoThumbnailHelper {
 
   /// Ruft das Thumbnail für ein Video ab oder erzeugt es aus dem 10./1. Frame.
   static Future<Uint8List?> getThumbnail(String videoPathOrUrl, {String? roomKey}) async {
-    if (kIsWeb || videoPathOrUrl.isEmpty) return null;
+    if (videoPathOrUrl.isEmpty) return null;
 
     // 1. In-Memory Cache prüfen
     if (_memoryCache.containsKey(videoPathOrUrl)) {

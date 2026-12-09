@@ -1,5 +1,6 @@
 # Schützt die ZXing-Bibliothek vor der Code-Optimierung
 -keep class com.google.zxing.** { *; }
+-keep class id.flutter.flutter_background_service.** { *; }
 
 # flutter_local_notifications & Gson support (prevents 'Missing type parameter' crash)
 -keep class com.dexterous.flutterlocalnotifications.** { *; }

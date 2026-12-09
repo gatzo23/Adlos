@@ -105,40 +105,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   bool _isUploading = false;
   double _uploadProgress = 0.0;
   String _uploadStatusText = '';
-  final Set<String> _downloadingMediaIds = {};
-
-  Future<void> _requestOnDemandMedia(RecordModel message) async {
-    final msgId = message.id;
-    if (msgId.isEmpty || _downloadingMediaIds.contains(msgId)) return;
-
-    if (mounted) {
-      setState(() {
-        _downloadingMediaIds.add(msgId);
-      });
-    }
-
-    await requestMediaFromPeer(
-      messageId: msgId,
-      roomId: widget.roomId,
-    );
-
-    Future.delayed(const Duration(seconds: 25), () {
-      if (!mounted) return;
-      if (_downloadingMediaIds.contains(msgId)) {
-        setState(() {
-          _downloadingMediaIds.remove(msgId);
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tr(
-              'Smartphone hat nicht geantwortet. Öffne Adlos kurz auf dem Telefon und tippe erneut.',
-              'Smartphone did not respond. Briefly open Adlos on your phone and tap again.',
-            )),
-          ),
-        );
-      }
-    });
-  }
 
   Future<RecordModel> _uploadMessageRecord({
     required String serverUrl,
@@ -404,24 +370,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           _loadLocalContact();
           return;
         }
-        if (record.getStringValue('file_local_path').isNotEmpty && _downloadingMediaIds.contains(record.id)) {
-          if (mounted) {
-            setState(() {
-              _downloadingMediaIds.remove(record.id);
-            });
-          } else {
-            _downloadingMediaIds.remove(record.id);
-          }
-        }
         _loadMessages();
       }
     });
 
     _roomSubscription = globalRoomStream.stream.listen((record) {
-      if (record.getStringValue('type') == 'sync_data') {
-        _loadMessages();
-        return;
-      }
       if (record.id == widget.roomId) {
         _loadRoomDetails();
       }
@@ -480,16 +433,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (isMedia)
               ListTile(
                 leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-                title: Text(
-                  kIsWeb ? tr('Speichern unter…', 'Save as…') : tr('In Galerie speichern', 'Save to gallery'),
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  kIsWeb
-                      ? tr('Speicherort auf diesem Gerät wählen', 'Choose save location on this device')
-                      : tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
-                  style: const TextStyle(color: Colors.white60, fontSize: 12),
-                ),
+                title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'), style: const TextStyle(color: Colors.white60, fontSize: 12)),
                 onTap: () {
                   Navigator.pop(context);
                   _saveMediaToGallery(message, type, fileUrl);
@@ -504,7 +449,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   showSharePhotoModal(
                     context,
                     imageUrl: fileUrl,
-                    imageFile: (!kIsWeb && message.getStringValue('file_local_path').isNotEmpty)
+                    imageFile: message.getStringValue('file_local_path').isNotEmpty
                         ? File(message.getStringValue('file_local_path'))
                         : null,
                     roomKey: _roomKey,
@@ -579,7 +524,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   Future<void> _saveMediaToGallery(RecordModel message, String type, String fileUrl) async {
-    if (mounted && !kIsWeb) {
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(type == 'video' ? tr('Video wird geladen & gespeichert...', 'Loading & saving video...') : tr('Foto wird gespeichert...', 'Saving photo...')),
@@ -589,8 +534,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
 
     final localPath = message.getStringValue('file_local_path');
-    final needsKey = !localPath.startsWith('data:') && !fileUrl.startsWith('data:');
-    final key = _roomKey ?? (needsKey ? await EncryptionHelper.getRoomKey(widget.roomId) : '');
+    final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
 
     MediaSaveResult result;
     if (type == 'video') {
@@ -870,7 +814,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   Future<void> _playEncryptedVideo(String url) async {
     try {
       String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
-      if (!kIsWeb && cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
+      if (cleanPath.startsWith('/') && File(cleanPath).existsSync()) {
         final result = await OpenFilex.open(cleanPath);
         if (result.type != ResultType.done) {
           try {
@@ -1604,7 +1548,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           created: localMsg.created,
           mediaBytes: bytes,
           fileName: fileName,
-          localFilePath: savedLocalPath,
         );
         if (mounted) {
           setState(() {
@@ -1731,7 +1674,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           created: localMsg.created,
           mediaBytes: bytes,
           fileName: fileName,
-          localFilePath: localMsg.fileLocalPath,
         );
         try {
           await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
@@ -2337,12 +2279,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final fileLocalPath = message.getStringValue('file_local_path');
                 final fileField = message.getStringValue('file');
                 if (fileLocalPath.isNotEmpty) {
-                  if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://') || (!kIsWeb && File(fileLocalPath).existsSync())) {
+                  if (fileLocalPath.startsWith('data:') || fileLocalPath.startsWith('http://') || fileLocalPath.startsWith('https://') || File(fileLocalPath).existsSync()) {
                     fileUrl = fileLocalPath;
                   }
                 }
                 if (fileUrl.isEmpty && fileField.isNotEmpty) {
-                  if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://') || (!kIsWeb && File(fileField).existsSync())) {
+                  if (fileField.startsWith('data:') || fileField.startsWith('http://') || fileField.startsWith('https://') || File(fileField).existsSync()) {
                     fileUrl = fileField;
                   } else if (!fileField.startsWith('/')) {
                     fileUrl = _pb.files.getUrl(message, fileField).toString();
@@ -2364,8 +2306,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   onLongPress: () => _showMessageOptions(message, text, type: type, fileUrl: fileUrl),
                   onStartCall: (isVideo) => _startCall(isVideo: isVideo),
                   onPlayVideo: (fileUrl) => _playEncryptedVideo(fileUrl),
-                  onRequestMedia: () => _requestOnDemandMedia(message),
-                  isDownloadingMedia: _downloadingMediaIds.contains(message.id),
                 );
               },
             ),

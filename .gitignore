@@ -63,4 +63,3 @@ android/app/google-services.json
 ios/Runner/GoogleService-Info.plist
 pb_hooks/*firebase*.json
 pb_hooks/*service-account*.json
-self hosting/fcm-helper/service-account.json

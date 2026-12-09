@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,7 +18,6 @@ import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
-import '../../../core/services/background_message_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -400,19 +400,16 @@ class _UsernameScreenState extends State<UsernameScreen> {
       }
 
       if (data.containsKey('chat_history') && data['chat_history'] is Map) {
-        final historyMap = Map<String, dynamic>.from(data['chat_history'] as Map);
-        final List<LocalChatMessage> importedMessages = [];
+        final historyMap = data['chat_history'] as Map<String, dynamic>;
         for (final entry in historyMap.entries) {
           if (entry.value is List) {
             for (final msgMap in entry.value) {
-              if (msgMap is Map) {
-                importedMessages.add(LocalChatMessage.fromMap(Map<String, dynamic>.from(msgMap)));
+              if (msgMap is Map<String, dynamic>) {
+                final localMsg = LocalChatMessage.fromMap(Map<String, dynamic>.from(msgMap));
+                await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
               }
             }
           }
-        }
-        if (importedMessages.isNotEmpty) {
-          await ChatDatabaseHelper.instance.insertOrUpdateMessages(importedMessages);
         }
       }
       
@@ -425,7 +422,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
       myUsername = username;
       
       if (!kIsWeb && Platform.isAndroid) {
-        unawaited(syncFcmTopics());
+        FlutterBackgroundService().invoke('reloadListeners');
       }
       
       if (targetContext.mounted) {

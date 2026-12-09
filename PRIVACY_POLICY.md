@@ -19,7 +19,7 @@ Adlos fordert Systemberechtigungen ausschließlich zweckgebunden für aktive Nut
 - **Kamera (`android.permission.CAMERA`):** Zum Scannen von Kontakt-/Kopplungs-QR-Codes, zum Aufnehmen von Fotos/Videos für den Chat sowie für Ende-zu-Ende-verschlüsselte WebRTC-Videoanrufe.
 - **Mikrofon (`android.permission.RECORD_AUDIO`):** Zum Aufnehmen von verschlüsselten Sprachnachrichten und für WebRTC-Sprach-/Videoanrufe.
 - **Standort (`android.permission.ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`):** Ausschließlich einmalig im Vordergrund, wenn du im Chat aktiv auf **„Standort teilen“** tippst, um deine aktuelle GPS-Position als verschlüsselten OpenStreetMap-Link zu senden. Es findet **keine** Standortverfolgung im Hintergrund (`ACCESS_BACKGROUND_LOCATION`) und keine Speicherung von Standortverläufen auf Servern statt.
-- **Benachrichtigungen (`POST_NOTIFICATIONS`):** Zum Anzeigen lokal entschlüsselter Benachrichtigungen für eingehende Nachrichten und Anrufe (aufgeweckt über ein inhaltsloses Zero-Knowledge-Wecksignal via Firebase Cloud Messaging ohne Klartextdaten).
+- **Benachrichtigungen & Hintergrund-Synchronisation (`POST_NOTIFICATIONS`, `FOREGROUND_SERVICE_REMOTE_MESSAGING`):** Zum sofortigen Empfangen und Entschlüsseln eingehender Nachrichten und Anrufe in Echtzeit.
 - **Biometrie (`USE_BIOMETRIC`):** Optional für die lokale App-Sperre (Fingerabdruck / Gesichtserkennung). Biometrische Merkmale verlassen niemals das Betriebssystem deines Geräts.
 
 ### 3. Richtlinie zur Kontolöschung (Account & Data Deletion Policy)
@@ -49,7 +49,7 @@ Adlos requests system permissions strictly on demand for user-initiated features
 - **Camera (`android.permission.CAMERA`):** Used to scan contact/pairing QR codes, capture photos/videos to share in chats, and conduct end-to-end encrypted WebRTC video calls.
 - **Microphone (`android.permission.RECORD_AUDIO`):** Used to record encrypted voice messages and conduct WebRTC voice/video calls.
 - **Location (`android.permission.ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`):** Accessed once in the foreground strictly when you actively tap **"Share Location"** inside a chat to send your current GPS coordinates as an encrypted OpenStreetMap link. Adlos **never** tracks your location in the background (`ACCESS_BACKGROUND_LOCATION`) and never stores location history on any server.
-- **Notifications (`POST_NOTIFICATIONS`):** Used to display locally decrypted notifications for incoming messages and calls (triggered via a contentless zero-knowledge wake-up signal through Firebase Cloud Messaging containing no plaintext message content).
+- **Notifications & Real-Time Messaging (`POST_NOTIFICATIONS`, `FOREGROUND_SERVICE_REMOTE_MESSAGING`):** Used to receive and decrypt incoming messages and calls in real time.
 - **Biometrics (`USE_BIOMETRIC`):** Optionally used for local App Lock (fingerprint / face unlock). Biometric data never leaves your device's operating system.
 
 ### 3. Account & Data Deletion Policy
