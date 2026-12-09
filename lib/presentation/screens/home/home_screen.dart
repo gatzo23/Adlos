@@ -339,23 +339,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (myContactId.isEmpty || _isCheckingPendingMessages) return;
     _isCheckingPendingMessages = true;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final curContactId = (prefs.getString('my_contact_id') ?? myContactId).trim();
+      if (curContactId.isEmpty) return;
+
+      final contacts = _contacts.isNotEmpty ? _contacts : await getContacts();
       final Set<String> uniqueServers = { serverUrl };
-      for (final contact in _contacts) {
+      final Set<String> myRooms = { 'sync_$curContactId' };
+
+      for (final contact in contacts) {
         if (contact.serverUrl.isNotEmpty) {
           uniqueServers.add(contact.serverUrl);
         }
+        if (contact.isSelf) continue;
+        myRooms.add(contact.id);
+        myRooms.add(EncryptionHelper.deriveRoomId(curContactId, contact.id));
+        myRooms.add(EncryptionHelper.deriveRoomIdAlt(curContactId, contact.id));
+        if (myUsername.isNotEmpty) {
+          myRooms.add(EncryptionHelper.deriveRoomId(myUsername, contact.id));
+          myRooms.add(EncryptionHelper.deriveRoomIdAlt(myUsername, contact.id));
+        }
+      }
+      final savedHaId = (gHaContactId ?? prefs.getString('ha_contact_id') ?? '').trim();
+      if (savedHaId.isNotEmpty) {
+        myRooms.add(savedHaId);
+        myRooms.add(EncryptionHelper.deriveRoomId(curContactId, savedHaId));
+        myRooms.add(EncryptionHelper.deriveRoomIdAlt(curContactId, savedHaId));
       }
 
+      // Build targeted PocketBase filter so we never pull hundreds of unrelated rooms every 8s
+      final roomClauses = myRooms
+          .where((r) => r.isNotEmpty && !r.contains('"') && !r.contains("'"))
+          .map((r) => 'room = "$r"')
+          .toList();
+      final String filterQuery = [
+        ...roomClauses,
+        'type = "handshake"',
+        'type = "server_migration"',
+        'type = "call_offer"',
+      ].join(' || ');
+
       for (final sUrl in uniqueServers) {
+        if (sUrl.trim().isEmpty) continue;
         try {
           final client = PocketBaseManager.getClient(sUrl);
           int page = 1;
           int totalPages = 1;
-          while (page <= totalPages && page <= 5) {
+          while (page <= totalPages && page <= 2) {
             final result = await client.collection('messages').getList(
               page: page,
               perPage: 100,
               sort: '-created',
+              filter: filterQuery,
             );
             totalPages = result.totalPages;
             for (final record in result.items) {
@@ -945,8 +980,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final decoded = jsonDecode(decryptedText);
             if (decoded is Map<String, dynamic>) {
               final senderDeviceId = decoded['device_id']?.toString() ?? '';
+              final createdTime = DateTime.tryParse(record.created)?.toUtc();
+              final ageSeconds = createdTime != null
+                  ? DateTime.now().toUtc().difference(createdTime).inSeconds
+                  : 0;
+
               if (senderDeviceId.isNotEmpty && senderDeviceId == myDeviceId) {
-                // Ignore our own broadcast echo
+                // Ignore our own broadcast echo; burn if stale (>60s) so sync room never piles up
+                if (ageSeconds > 60) {
+                  try { await client.collection('messages').delete(recordId); } catch (_) {}
+                }
+                return;
+              }
+
+              // Drop stale sync_data (>2 min) from other devices so old room keys never overwrite fresh keys
+              if (ageSeconds > 120) {
+                try { await client.collection('messages').delete(recordId); } catch (_) {}
                 return;
               }
 
@@ -1357,14 +1406,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     if (matchedContact == null && isHomeAssistantRoomId(incomingRoomId)) {
-      final haId = gHaContactId ?? prefs.getString('ha_contact_id') ?? 'ha_540aa0a54f1b';
-      matchedContact = Contact(
-        id: haId,
-        name: 'Home Assistant',
-        serverUrl: serverUrl,
-        isBot: true,
-      );
-      await addContact(matchedContact.id, matchedContact.name, matchedContact.serverUrl, isBot: true);
+      final existingHa = contactsList.where((c) => isHomeAssistantContact(c, prefs)).toList();
+      if (existingHa.isNotEmpty) {
+        matchedContact = existingHa.first;
+      } else {
+        final haId = gHaContactId ?? prefs.getString('ha_contact_id') ?? 'ha_540aa0a54f1b';
+        matchedContact = Contact(
+          id: haId,
+          name: 'Home Assistant',
+          serverUrl: serverUrl,
+          isBot: true,
+        );
+        await addContact(matchedContact.id, matchedContact.name, matchedContact.serverUrl, isBot: true);
+      }
     }
 
     if (matchedContact == null || matchedContact.isSelf) {

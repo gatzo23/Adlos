@@ -178,7 +178,14 @@ class EncryptionHelper {
           final keyBytes = _decodeKeyBytes(kStr);
           final key = enc.Key(Uint8List.fromList(keyBytes));
           final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-          return encrypter.decrypt64(ciphertext, iv: iv);
+          final decryptedBytes = encrypter.decryptBytes(enc.Encrypted.fromBase64(ciphertext), iv: iv);
+          final decoded = utf8.decode(decryptedBytes, allowMalformed: false);
+          for (final codeUnit in decoded.codeUnits) {
+            if (codeUnit < 0x20 && codeUnit != 0x09 && codeUnit != 0x0A && codeUnit != 0x0D) {
+              return null;
+            }
+          }
+          return decoded;
         } catch (_) {
           return null;
         }
