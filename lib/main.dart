@@ -29,8 +29,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:video_compress/video_compress.dart';
 import 'core/network/http_factory/http_factory.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:flutter_background_service_android/flutter_background_service_android.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'dart:ui';
@@ -256,15 +254,6 @@ void main() async {
         audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
       );
 
-      const AndroidNotificationChannel foregroundChannel = AndroidNotificationChannel(
-        'adlos_foreground_service',
-        'Adlos Hintergrunddienst',
-        description: 'Hintergrund-Synchronisation für neue Nachrichten',
-        importance: Importance.low,
-        playSound: false,
-        enableVibration: false,
-      );
-
       final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
           flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
@@ -273,10 +262,10 @@ void main() async {
         try {
           await androidImplementation.deleteNotificationChannel('adlos_chat_notifications');
           await androidImplementation.deleteNotificationChannel('adlos_chat_notifications_v3');
+          await androidImplementation.deleteNotificationChannel('adlos_foreground_service');
         } catch (_) {}
         await androidImplementation.createNotificationChannel(chatChannel);
         await androidImplementation.createNotificationChannel(callChannel);
-        await androidImplementation.createNotificationChannel(foregroundChannel);
         await androidImplementation.requestNotificationsPermission();
       }
     } catch (e) {
@@ -319,12 +308,6 @@ void main() async {
 
   if (isAndroid) {
     try {
-      await initializeBackgroundService();
-    } catch (e) {
-      debugPrint("Service Start Fehler: $e");
-    }
-
-    try {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       await FirebaseMessaging.instance.requestPermission(
@@ -344,7 +327,6 @@ void main() async {
   ContactRepository.broadcastSyncFn = broadcastSyncData;
   ContactRepository.onContactsChangedFn = () async {
     if (!kIsWeb && Platform.isAndroid) {
-      FlutterBackgroundService().invoke('reloadListeners');
       syncFcmTopics();
     }
   };
