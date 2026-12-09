@@ -35,23 +35,17 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Create secrets.json from GitHub Secrets
+      - name: Create secrets.json from GitHub Secrets (public relay URL only)
         env:
           ADLOS_RELAY_URL: ${{ secrets.ADLOS_RELAY_URL }}
-          ADLOS_TURN_HOST: ${{ secrets.ADLOS_TURN_HOST }}
-          ADLOS_TURN_USER: ${{ secrets.ADLOS_TURN_USER }}
-          ADLOS_TURN_SECRET: ${{ secrets.ADLOS_TURN_SECRET }}
         run: |
           jq -n \
             --arg relay "$ADLOS_RELAY_URL" \
-            --arg turn_host "$ADLOS_TURN_HOST" \
-            --arg turn_user "$ADLOS_TURN_USER" \
-            --arg turn_secret "$ADLOS_TURN_SECRET" \
             '{
               ADLOS_RELAY_URL: $relay,
-              ADLOS_TURN_HOST: $turn_host,
-              ADLOS_TURN_USER: $turn_user,
-              ADLOS_TURN_SECRET: $turn_secret
+              ADLOS_TURN_HOST: "",
+              ADLOS_TURN_USER: "",
+              ADLOS_TURN_SECRET: ""
             }' > secrets.json
 
       - name: Install dependencies
