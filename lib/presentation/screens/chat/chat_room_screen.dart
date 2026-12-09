@@ -375,6 +375,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     });
 
     _roomSubscription = globalRoomStream.stream.listen((record) {
+      if (record.getStringValue('type') == 'sync_data') {
+        _loadMessages();
+        return;
+      }
       if (record.id == widget.roomId) {
         _loadRoomDetails();
       }

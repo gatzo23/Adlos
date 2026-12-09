@@ -1131,10 +1131,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               // 5. Merge chat history
               final dynamic rawHistory = decoded['chat_history'] ?? (!decoded.containsKey('contacts_list') ? decoded : null);
               if (rawHistory is Map) {
+                final List<LocalChatMessage> syncedMessages = [];
                 for (final entry in rawHistory.entries) {
                   if (entry.value is List) {
                     for (final item in entry.value) {
-                      if (item is Map<String, dynamic>) {
+                      if (item is Map) {
                         var localMsg = LocalChatMessage.fromMap(Map<String, dynamic>.from(item));
                         if (!kIsWeb && localMsg.fileLocalPath.startsWith('data:')) {
                           try {
@@ -1161,10 +1162,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             }
                           } catch (_) {}
                         }
-                        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+                        syncedMessages.add(localMsg);
                       }
                     }
                   }
+                }
+                if (syncedMessages.isNotEmpty) {
+                  await ChatDatabaseHelper.instance.insertOrUpdateMessages(syncedMessages);
                 }
               }
 
@@ -2094,8 +2098,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       }
                     }
 
+                    final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
                     for (final c in contacts) {
-                      final roomId = (c.id == 'homeassistant_bot' || c.isGroup) ? c.id : EncryptionHelper.deriveRoomId(myContactId, c.id);
+                      final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
+                          ? c.id
+                          : (c.isSelf ? 'self_$effectiveContactId' : EncryptionHelper.deriveRoomId(effectiveContactId, c.id));
                       final key = prefs.getString('room_key_$roomId');
                       if (key != null && key.isNotEmpty) {
                         roomKeys[roomId] = key;

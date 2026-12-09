@@ -19,6 +19,7 @@ class ChatDatabaseHelper {
   // Web storage in-memory cache
   static final Map<String, LocalChatMessage> _webMessages = {};
   static bool _webLoaded = false;
+  static Timer? _webSaveDebounceTimer;
 
   ChatDatabaseHelper._init();
 
@@ -30,8 +31,8 @@ class ChatDatabaseHelper {
       if (jsonStr != null && jsonStr.isNotEmpty) {
         final List list = jsonDecode(jsonStr);
         for (final item in list) {
-          if (item is Map<String, dynamic>) {
-            final msg = LocalChatMessage.fromMap(item);
+          if (item is Map) {
+            final msg = LocalChatMessage.fromMap(Map<String, dynamic>.from(item));
             _webMessages[msg.id] = msg;
           }
         }
@@ -42,13 +43,35 @@ class ChatDatabaseHelper {
     _webLoaded = true;
   }
 
+  void _scheduleWebSave() {
+    _webSaveDebounceTimer?.cancel();
+    _webSaveDebounceTimer = Timer(const Duration(milliseconds: 250), () {
+      unawaited(_saveWebMessages());
+    });
+  }
+
   Future<void> _saveWebMessages() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final list = _webMessages.values.map((m) => m.toMap()).toList();
       await prefs.setString('chat_db_messages_web', jsonEncode(list));
     } catch (e) {
-      debugPrint("Error saving web chat storage: $e");
+      // Fallback: strip large base64 data URLs if browser localStorage quota (~5MB) is exceeded.
+      // Full messages including media remain available in the in-memory _webMessages cache.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final compactList = _webMessages.values.map((m) {
+          final map = m.toMap();
+          final path = map['file_local_path']?.toString() ?? '';
+          if (path.startsWith('data:') && path.length > 4096) {
+            map['file_local_path'] = '';
+          }
+          return map;
+        }).toList();
+        await prefs.setString('chat_db_messages_web', jsonEncode(compactList));
+      } catch (e2) {
+        debugPrint("Error saving web chat storage: $e2");
+      }
     }
   }
 
@@ -105,7 +128,7 @@ class ChatDatabaseHelper {
         msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
       }
       _webMessages[msgToSave.id] = msgToSave;
-      await _saveWebMessages();
+      _scheduleWebSave();
       return;
     }
 
@@ -136,6 +159,26 @@ class ChatDatabaseHelper {
       msgToSave.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  Future<void> insertOrUpdateMessages(List<LocalChatMessage> messages) async {
+    if (messages.isEmpty) return;
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      for (final message in messages) {
+        var msgToSave = message;
+        final existing = _webMessages[message.id];
+        if (existing != null && msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
+          msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
+        }
+        _webMessages[msgToSave.id] = msgToSave;
+      }
+      await _saveWebMessages();
+      return;
+    }
+    for (final message in messages) {
+      await insertOrUpdateMessage(message);
+    }
   }
 
   Future<List<LocalChatMessage>> getMessagesForRoom(String roomId, {int limit = 100, int offset = 0}) async {
@@ -393,6 +436,7 @@ class ChatDatabaseHelper {
 
   Future<void> clearAllData() async {
     if (kIsWeb) {
+      _webSaveDebounceTimer?.cancel();
       _webMessages.clear();
       _webLoaded = true;
       final prefs = await SharedPreferences.getInstance();
