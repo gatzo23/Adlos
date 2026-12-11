@@ -12,6 +12,7 @@ import '../../../../core/session/user_session.dart';
 import '../../../../core/network/pocketbase_manager.dart';
 import '../../../../core/events/app_events.dart';
 import '../../../../core/crypto/encryption_helper.dart';
+import '../../../../core/utils/message_timestamp_utils.dart';
 
 /// ViewModel für den ChatRoomScreen zur Trennung von UI und Business-Logik (MVVM).
 class ChatRoomViewModel extends ChangeNotifier {
@@ -128,10 +129,16 @@ class ChatRoomViewModel extends ChangeNotifier {
     }
   }
 
+  /// Sortiert Nachrichten deterministisch nach geparstem UTC-Zeitstempel absteigend (Fallback: ID)
+  void _sortMessages() {
+    sortRecordModelsDesc(_messages);
+  }
+
   /// Lädt Nachrichten aus dem Repository
   Future<void> loadMessages() async {
     final localMessages = await _messageRepository.getMessagesForRoom(roomId, limit: 100);
     _messages = localMessages.map((m) => m.toRecordModel()).toList();
+    _sortMessages();
     notifyListeners();
   }
 
@@ -155,6 +162,7 @@ class ChatRoomViewModel extends ChangeNotifier {
       } else {
         _messages.insert(0, sent.toRecordModel());
       }
+      _sortMessages();
       notifyListeners();
       return true;
     }
@@ -208,6 +216,7 @@ class ChatRoomViewModel extends ChangeNotifier {
         } else {
           _messages.insert(0, record);
         }
+        _sortMessages();
         notifyListeners();
       }
     });

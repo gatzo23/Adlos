@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/services/audio_autoplay_service.dart';
 
 // --- AUDIO BUBBLE ---
 class AudioBubble extends StatefulWidget {
@@ -23,13 +24,19 @@ class _AudioBubbleState extends State<AudioBubble> {
   bool _isPlaying = false;
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
-  
+
   File? _decryptedFile;
+  Uint8List? _decryptedBytes;
   bool _isDecrypting = false;
   String? _decryptError;
 
+  static const List<String> _supportedExts = ['.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac'];
+
   Source _getSource() {
-    if (widget.roomKey != null && _decryptedFile != null) {
+    if (_decryptedBytes != null && kIsWeb) {
+      return BytesSource(_decryptedBytes!);
+    }
+    if (_decryptedFile != null) {
       return DeviceFileSource(_decryptedFile!.path);
     }
     if (widget.fileUrl.startsWith('http://') || widget.fileUrl.startsWith('https://')) {
@@ -43,8 +50,8 @@ class _AudioBubbleState extends State<AudioBubble> {
   void initState() {
     super.initState();
     _audioPlayer = AudioPlayer();
-    
-    if (widget.roomKey != null) {
+
+    if (widget.roomKey != null || widget.fileUrl.startsWith('data:')) {
       _loadAndDecrypt();
     } else {
       _audioPlayer.setSource(_getSource()).catchError((_) {});
@@ -76,35 +83,93 @@ class _AudioBubbleState extends State<AudioBubble> {
     });
   }
 
+  Future<File> _writeTempAudio(Uint8List bytes, String keyHash, {String? fileNameOrUrl}) async {
+    final ext = detectAudioExtension(bytes, fileNameOrUrl: fileNameOrUrl);
+    final tempDir = await getTemporaryDirectory();
+    final outFile = File('${tempDir.path}/decrypted_audio_$keyHash$ext');
+    await outFile.writeAsBytes(bytes, flush: true);
+    return outFile;
+  }
+
+  Future<File?> _findCachedAudio(String keyHash) async {
+    final tempDir = await getTemporaryDirectory();
+    for (final ext in _supportedExts) {
+      final candidate = File('${tempDir.path}/decrypted_audio_$keyHash$ext');
+      if (await candidate.exists()) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   Future<void> _loadAndDecrypt() async {
-    if (widget.roomKey == null) return;
     setState(() {
       _isDecrypting = true;
       _decryptError = null;
     });
 
     try {
-      String cleanPath = widget.fileUrl.startsWith('file://') ? widget.fileUrl.replaceFirst('file://', '') : widget.fileUrl;
+      // 1. Data URI (e.g., Web or synced inline audio)
+      if (widget.fileUrl.startsWith('data:') && widget.fileUrl.contains(',')) {
+        Uint8List rawBytes = base64Decode(widget.fileUrl.split(',').last);
+        if (!isKnownPlainAudioBytes(rawBytes) && widget.roomKey != null && widget.roomKey!.isNotEmpty) {
+          rawBytes = EncryptionHelper.decryptBytes(rawBytes, widget.roomKey!);
+        }
+        if (kIsWeb) {
+          if (mounted) {
+            setState(() {
+              _decryptedBytes = rawBytes;
+              _isDecrypting = false;
+            });
+            _audioPlayer.setSource(BytesSource(rawBytes)).catchError((_) {});
+          }
+          return;
+        }
+        final hash = sha256.convert(utf8.encode(widget.fileUrl)).toString();
+        final tempFile = await _writeTempAudio(rawBytes, hash, fileNameOrUrl: widget.fileUrl);
+        if (mounted) {
+          setState(() {
+            _decryptedFile = tempFile;
+            _isDecrypting = false;
+          });
+          _audioPlayer.setSource(DeviceFileSource(tempFile.path)).catchError((_) {});
+        }
+        return;
+      }
+
+      // 2. Local file path
+      final cleanPath = widget.fileUrl.startsWith('file://')
+          ? widget.fileUrl.replaceFirst('file://', '')
+          : widget.fileUrl;
       if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
         final localFile = File(cleanPath);
         final bytes = await localFile.readAsBytes();
-        // Check if WAV header (RIFF)
-        final isPlainWav = (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46);
-        if (isPlainWav || widget.roomKey == null) {
+        final isPlain = isKnownPlainAudioBytes(bytes);
+
+        if (isPlain || widget.roomKey == null || widget.roomKey!.isEmpty) {
+          final ext = detectAudioExtension(bytes, fileNameOrUrl: cleanPath);
+          File playableFile = localFile;
+          if (!cleanPath.toLowerCase().endsWith(ext)) {
+            final hash = sha256.convert(utf8.encode(cleanPath)).toString();
+            playableFile = await _writeTempAudio(bytes, hash, fileNameOrUrl: cleanPath);
+          }
           if (mounted) {
             setState(() {
-              _decryptedFile = localFile;
+              _decryptedFile = playableFile;
               _isDecrypting = false;
             });
-            _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+            _audioPlayer.setSource(DeviceFileSource(playableFile.path)).catchError((_) {});
           }
           return;
         } else {
           try {
             final decryptedBytes = EncryptionHelper.decryptBytes(bytes, widget.roomKey!);
-            final tempDir = await getTemporaryDirectory();
-            final tempDecrypted = File('${tempDir.path}/decrypted_audio_${DateTime.now().millisecondsSinceEpoch}.wav');
-            await tempDecrypted.writeAsBytes(decryptedBytes);
+            final hash = sha256.convert(utf8.encode(cleanPath)).toString();
+            final tempDecrypted = await _writeTempAudio(
+              decryptedBytes,
+              hash,
+              fileNameOrUrl: cleanPath,
+            );
             if (mounted) {
               setState(() {
                 _decryptedFile = tempDecrypted;
@@ -126,20 +191,22 @@ class _AudioBubbleState extends State<AudioBubble> {
         }
       }
 
+      // 3. Remote HTTP/HTTPS URL
       final urlBytes = utf8.encode(widget.fileUrl);
       final urlHash = sha256.convert(urlBytes).toString();
-      final tempDir = await getTemporaryDirectory();
-      final localFile = File('${tempDir.path}/decrypted_audio_$urlHash.wav');
 
-      if (await localFile.exists()) {
-        if (mounted) {
-          setState(() {
-            _decryptedFile = localFile;
-            _isDecrypting = false;
-          });
-          _audioPlayer.setSource(DeviceFileSource(localFile.path)).catchError((_) {});
+      if (!kIsWeb) {
+        final cachedFile = await _findCachedAudio(urlHash);
+        if (cachedFile != null) {
+          if (mounted) {
+            setState(() {
+              _decryptedFile = cachedFile;
+              _isDecrypting = false;
+            });
+            _audioPlayer.setSource(DeviceFileSource(cachedFile.path)).catchError((_) {});
+          }
+          return;
         }
-        return;
       }
 
       final response = await http.get(Uri.parse(widget.fileUrl));
@@ -147,8 +214,27 @@ class _AudioBubbleState extends State<AudioBubble> {
         throw Exception('Download failed: ${response.statusCode}');
       }
 
-      final decryptedBytes = EncryptionHelper.decryptBytes(response.bodyBytes, widget.roomKey!);
-      await localFile.writeAsBytes(decryptedBytes);
+      Uint8List audioBytes = response.bodyBytes;
+      if (!isKnownPlainAudioBytes(audioBytes) && widget.roomKey != null && widget.roomKey!.isNotEmpty) {
+        audioBytes = EncryptionHelper.decryptBytes(audioBytes, widget.roomKey!);
+      }
+
+      if (kIsWeb) {
+        if (mounted) {
+          setState(() {
+            _decryptedBytes = audioBytes;
+            _isDecrypting = false;
+          });
+          _audioPlayer.setSource(BytesSource(audioBytes)).catchError((_) {});
+        }
+        return;
+      }
+
+      final localFile = await _writeTempAudio(
+        audioBytes,
+        urlHash,
+        fileNameOrUrl: widget.fileUrl,
+      );
 
       if (mounted) {
         setState(() {
@@ -215,7 +301,7 @@ class _AudioBubbleState extends State<AudioBubble> {
               child: Slider(
                 min: 0.0,
                 max: _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0,
-                value: _duration.inMilliseconds > 0 
+                value: _duration.inMilliseconds > 0
                     ? _position.inMilliseconds.toDouble().clamp(0.0, _duration.inMilliseconds.toDouble())
                     : 0.0,
                 onChanged: (value) async {
@@ -238,4 +324,3 @@ class _AudioBubbleState extends State<AudioBubble> {
     );
   }
 }
-

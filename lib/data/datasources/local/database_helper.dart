@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../../../core/utils/message_timestamp_utils.dart';
 import '../../../../domain/models/chat_message.dart';
 export '../../../../domain/models/chat_message.dart';
 
@@ -89,9 +90,34 @@ class ChatDatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
+  }
+
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      try {
+        final rows = await db.query('local_messages', columns: ['id', 'created', 'updated']);
+        final batch = db.batch();
+        for (final row in rows) {
+          final id = row['id']?.toString();
+          if (id == null || id.isEmpty) continue;
+          final normCreated = normalizeUtcTimestamp(row['created']?.toString());
+          final normUpdated = normalizeUtcTimestamp(row['updated']?.toString());
+          batch.update(
+            'local_messages',
+            {'created': normCreated, 'updated': normUpdated},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+        await batch.commit(noResult: true);
+      } catch (e) {
+        debugPrint('Error normalizing legacy message timestamps in DB v2 upgrade: $e');
+      }
+    }
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -117,7 +143,10 @@ class ChatDatabaseHelper {
   }
 
   Future<void> insertOrUpdateMessage(LocalChatMessage message) async {
-    var msgToSave = message;
+    var msgToSave = message.copyWith(
+      created: normalizeUtcTimestamp(message.created),
+      updated: normalizeUtcTimestamp(message.updated),
+    );
 
     if (kIsWeb) {
       await _ensureWebLoaded();
@@ -167,7 +196,10 @@ class ChatDatabaseHelper {
     if (kIsWeb) {
       await _ensureWebLoaded();
       for (final message in messages) {
-        var msgToSave = message;
+        var msgToSave = message.copyWith(
+          created: normalizeUtcTimestamp(message.created),
+          updated: normalizeUtcTimestamp(message.updated),
+        );
         final existing = _webMessages[message.id];
         if (existing != null && msgToSave.fileLocalPath.isEmpty && existing.fileLocalPath.isNotEmpty) {
           msgToSave = msgToSave.copyWith(fileLocalPath: existing.fileLocalPath);
@@ -188,7 +220,7 @@ class ChatDatabaseHelper {
       final list = _webMessages.values
           .where((m) => m.roomId == roomId)
           .toList();
-      list.sort((a, b) => b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T')));
+      list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
       if (offset >= list.length) return [];
       final end = (offset + limit < list.length) ? offset + limit : list.length;
       return list.sublist(offset, end);
@@ -198,12 +230,13 @@ class ChatDatabaseHelper {
       'local_messages',
       where: 'room_id = ?',
       whereArgs: [roomId],
-      orderBy: "replace(created, ' ', 'T') DESC",
+      orderBy: "replace(created, ' ', 'T') DESC, id DESC",
       limit: limit,
       offset: offset,
     );
 
     final list = maps.map((e) => LocalChatMessage.fromMap(e)).toList();
+    list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
     if (!kIsWeb) {
       for (int i = 0; i < list.length; i++) {
         final m = list[i];
@@ -235,7 +268,7 @@ class ChatDatabaseHelper {
       final list = _webMessages.values
           .where((m) => cleanRooms.contains(m.roomId) || (cleanSenders.isNotEmpty && cleanSenders.contains(m.sender)))
           .toList();
-      list.sort((a, b) => b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T')));
+      list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
       if (offset >= list.length) return [];
       final end = (offset + limit < list.length) ? offset + limit : list.length;
       return list.sublist(offset, end);
@@ -261,12 +294,13 @@ class ChatDatabaseHelper {
       'local_messages',
       where: whereStr,
       whereArgs: whereArgs,
-      orderBy: "replace(created, ' ', 'T') DESC",
+      orderBy: "replace(created, ' ', 'T') DESC, id DESC",
       limit: limit,
       offset: offset,
     );
 
     final list = maps.map((e) => LocalChatMessage.fromMap(e)).toList();
+    list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
     if (!kIsWeb) {
       for (int i = 0; i < list.length; i++) {
         final m = list[i];
@@ -290,7 +324,7 @@ class ChatDatabaseHelper {
       final list = _webMessages.values
           .where((m) => m.roomId == roomId && (m.type == 'image' || m.type == 'video'))
           .toList();
-      list.sort((a, b) => b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T')));
+      list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
       return list;
     }
     final db = await instance.database;
@@ -298,9 +332,10 @@ class ChatDatabaseHelper {
       'local_messages',
       where: 'room_id = ? AND (type = ? OR type = ?)',
       whereArgs: [roomId, 'image', 'video'],
-      orderBy: "replace(created, ' ', 'T') DESC",
+      orderBy: "replace(created, ' ', 'T') DESC, id DESC",
     );
     final list = maps.map((e) => LocalChatMessage.fromMap(e)).toList();
+    list.sort((a, b) => compareTimestampsDesc(a.created, a.id, b.created, b.id));
     if (!kIsWeb) {
       for (int i = 0; i < list.length; i++) {
         final m = list[i];
@@ -433,6 +468,61 @@ class ChatDatabaseHelper {
       }
     }
     await db.delete('local_messages', where: 'room_id = ?', whereArgs: [roomId]);
+  }
+
+  Future<void> clearMessagesForRoomsAndSenders(
+    List<String> roomIds, {
+    List<String> senders = const [],
+  }) async {
+    final cleanRooms = roomIds.where((r) => r.isNotEmpty).toSet().toList();
+    final cleanSenders = senders.where((s) => s.isNotEmpty).toSet().toList();
+    if (cleanRooms.isEmpty && cleanSenders.isEmpty) return;
+
+    if (kIsWeb) {
+      await _ensureWebLoaded();
+      _webMessages.removeWhere((key, m) =>
+          cleanRooms.contains(m.roomId) ||
+          (cleanSenders.isNotEmpty && cleanSenders.contains(m.sender)));
+      await _saveWebMessages();
+      return;
+    }
+
+    final msgs = await getMessagesForRoomsAndSenders(
+      cleanRooms,
+      senders: cleanSenders,
+      limit: 10000,
+    );
+    for (final m in msgs) {
+      if (m.fileLocalPath.isNotEmpty && !m.fileLocalPath.startsWith('data:')) {
+        try {
+          final f = File(m.fileLocalPath);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+    }
+
+    final db = await instance.database;
+    final whereClauses = <String>[];
+    final whereArgs = <dynamic>[];
+
+    if (cleanRooms.isNotEmpty) {
+      final placeholders = List.filled(cleanRooms.length, '?').join(',');
+      whereClauses.add('room_id IN ($placeholders)');
+      whereArgs.addAll(cleanRooms);
+    }
+    if (cleanSenders.isNotEmpty) {
+      final placeholders = List.filled(cleanSenders.length, '?').join(',');
+      whereClauses.add('sender IN ($placeholders)');
+      whereArgs.addAll(cleanSenders);
+    }
+
+    if (whereClauses.isNotEmpty) {
+      await db.delete(
+        'local_messages',
+        where: whereClauses.join(' OR '),
+        whereArgs: whereArgs,
+      );
+    }
   }
 
   Future<void> clearAllData() async {

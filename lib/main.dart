@@ -61,6 +61,7 @@ import 'presentation/screens/home/adaptive_main_screen.dart';
 import 'presentation/screens/chat/chat_room_screen.dart';
 import 'data/repositories/contact_repository.dart';
 import 'core/theme/color_utils.dart';
+import 'core/theme/app_theme.dart';
 import 'presentation/widgets/adlos_logo.dart';
 import 'presentation/widgets/audio_bubble.dart';
 import 'presentation/widgets/encrypted_image.dart';
@@ -93,6 +94,7 @@ export 'presentation/screens/home/adaptive_main_screen.dart';
 export 'presentation/screens/chat/chat_room_screen.dart';
 export 'data/repositories/contact_repository.dart';
 export 'core/theme/color_utils.dart';
+export 'core/theme/app_theme.dart';
 export 'presentation/widgets/adlos_logo.dart';
 export 'presentation/widgets/audio_bubble.dart';
 export 'presentation/widgets/encrypted_image.dart';
@@ -182,6 +184,7 @@ void main() async {
 
   final prefs = await SharedPreferences.getInstance();
   await initAppLanguage(prefs);
+  await initAppTheme(prefs);
   serverUrl = prefs.getString('server_url') ?? DefaultRelayConfig.defaultRelayUrl;
   if (prefs.getString('server_url') == null && serverUrl.isNotEmpty) {
     await prefs.setString('server_url', serverUrl);
@@ -206,7 +209,7 @@ void main() async {
 
     try {
       const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('@mipmap/launcher_icon');
+          AndroidInitializationSettings('@drawable/ic_stat_adlos');
       const InitializationSettings initializationSettings = InitializationSettings(
         android: initializationSettingsAndroid,
       );
@@ -538,12 +541,16 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
         SharedPreferences.getInstance().then((p) async {
           final sUrl = p.getString('server_url');
           final sLang = p.getString('app_language');
+          final sTheme = p.getString('app_theme');
           await p.clear();
           if (sUrl != null && sUrl.isNotEmpty) {
             await p.setString('server_url', sUrl);
           }
           if (sLang != null && sLang.isNotEmpty) {
             await p.setString('app_language', sLang);
+          }
+          if (sTheme != null && sTheme.isNotEmpty) {
+            await p.setString('app_theme', sTheme);
           }
         });
         try {
@@ -664,101 +671,30 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
     return ValueListenableBuilder<String>(
       valueListenable: appLanguageNotifier,
       builder: (context, currentLang, _) {
-        return MaterialApp(
-          navigatorKey: navigatorKey,
-          title: 'Adlos',
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            useMaterial3: true,
-            brightness: Brightness.dark,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFF00B4D8),
-              brightness: Brightness.dark,
-              primary: const Color(0xFF00B4D8),
-              onPrimary: Colors.white,
-              secondary: const Color(0xFF10B981),
-              onSecondary: Colors.white,
-              tertiary: const Color(0xFF38BDF8),
-              surface: const Color(0xFF12202C),
-              surfaceContainer: const Color(0xFF162736),
-              surfaceContainerHigh: const Color(0xFF1A2F40),
-              onSurface: const Color(0xFFF1F5F9),
-            ),
-            scaffoldBackgroundColor: const Color(0xFF0B131B),
-            cardColor: const Color(0xFF162736),
-            dialogBackgroundColor: const Color(0xFF12202C),
-            dividerColor: const Color(0xFF00B4D8).withValues(alpha: 0.12),
-            appBarTheme: const AppBarTheme(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              foregroundColor: Color(0xFFF1F5F9),
-            ),
-            bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-              backgroundColor: Color(0xFF0A1219),
-              selectedItemColor: Color(0xFF00E5FF),
-              unselectedItemColor: Color(0xFF64748B),
-              type: BottomNavigationBarType.fixed,
-            ),
-            elevatedButtonTheme: ElevatedButtonThemeData(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00B4D8),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-            filledButtonTheme: FilledButtonThemeData(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF00B4D8),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-            outlinedButtonTheme: OutlinedButtonThemeData(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF00E5FF),
-                side: const BorderSide(color: Color(0xFF00B4D8)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-            inputDecorationTheme: InputDecorationTheme(
-              filled: true,
-              fillColor: const Color(0xFF0F1B24),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
-              ),
-            ),
-            textSelectionTheme: TextSelectionThemeData(
-              cursorColor: const Color(0xFF00E5FF),
-              selectionColor: const Color(0xFF00B4D8).withValues(alpha: 0.35),
-              selectionHandleColor: const Color(0xFF00E5FF),
-            ),
-            progressIndicatorTheme: const ProgressIndicatorThemeData(
-              color: Color(0xFF00E5FF),
-            ),
-          ),
-          builder: (context, child) {
-            if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty) {
-              return AppLockScreen(
-                onUnlock: _authenticateBiometric,
-              );
-            }
-            return child ?? const SizedBox();
-          },
-          onUnknownRoute: (settings) {
-            return MaterialPageRoute(
-              builder: (context) => myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
+        return ValueListenableBuilder<AppThemeMode>(
+          valueListenable: appThemeNotifier,
+          builder: (context, currentTheme, _) {
+            return MaterialApp(
+              navigatorKey: navigatorKey,
+              title: 'Adlos',
+              debugShowCheckedModeBanner: false,
+              theme: buildAppTheme(currentTheme),
+              builder: (context, child) {
+                if (_isAppLockEnabled && _isAppLocked && myUsername.isNotEmpty) {
+                  return AppLockScreen(
+                    onUnlock: _authenticateBiometric,
+                  );
+                }
+                return child ?? const SizedBox();
+              },
+              onUnknownRoute: (settings) {
+                return MaterialPageRoute(
+                  builder: (context) => myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
+                );
+              },
+              home: myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
             );
           },
-          home: myUsername.isEmpty ? const UsernameScreen() : const AdaptiveMainScreen(),
         );
       },
     );

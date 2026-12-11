@@ -12,6 +12,7 @@ import '../../core/session/user_session.dart';
 import '../../core/events/app_events.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/crypto/encryption_helper.dart';
+import '../../core/services/audio_autoplay_service.dart';
 import '../datasources/local/database_helper.dart';
 
 class HomeAssistantService {
@@ -591,6 +592,19 @@ class HomeAssistantService {
       }
     }
 
+    AdlosAudioMeta audioMeta = const AdlosAudioMeta(
+      hasMeta: false,
+      autoplay: false,
+      urgent: false,
+      displayText: '',
+    );
+    if (type == 'audio') {
+      audioMeta = AdlosAudioMeta.parse(cleanText);
+      if (audioMeta.hasMeta) {
+        cleanText = audioMeta.displayText;
+      }
+    }
+
     String cleanFilePath = '';
     if (localFilePath.isNotEmpty && File(localFilePath).existsSync()) {
       cleanFilePath = localFilePath;
@@ -598,18 +612,26 @@ class HomeAssistantService {
       cleanFilePath = rawMedia;
     }
 
-    // Deduplication check: If a recent message (<30s) with the same text OR same media already exists, skip duplicate backlog/SSE message
+    // Deduplication check: Only deduplicate recent messages (<30s) of the SAME type and same media/text
+    final effectiveType = cleanFilePath.isNotEmpty ? type : (type == 'image' ? 'text' : type);
     final recent = await ChatDatabaseHelper.instance.getMessagesForRoom('homeassistant_bot', limit: 10);
     final thisTs = ts != null ? DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true) : DateTime.now().toUtc();
     for (final m in recent) {
+      if (m.type != effectiveType) continue;
       final mTs = DateTime.tryParse(m.created.replaceAll(' ', 'T'));
       final isWithinWindow = mTs != null && thisTs.difference(mTs).inSeconds.abs() <= 30;
       if (isWithinWindow) {
-        final sameText = cleanText.isNotEmpty && m.text.trim() == cleanText;
         final sameMedia = (cleanFilePath.isNotEmpty && m.fileLocalPath == cleanFilePath) ||
-                          (rawMedia.isNotEmpty && m.fileLocalPath.isNotEmpty && m.fileLocalPath.endsWith(rawMedia.split('/').last));
-        if (sameText || sameMedia) {
-          debugPrint("HA: Deduplicating duplicate message '${m.id}' (same text=$sameText, same media=$sameMedia within 30s)");
+            (rawMedia.isNotEmpty &&
+                m.fileLocalPath.isNotEmpty &&
+                m.fileLocalPath.split('/').last == rawMedia.split('/').last);
+        if (sameMedia) {
+          debugPrint("HA: Deduplicating duplicate media message '${m.id}' within 30s");
+          return m;
+        }
+        final sameText = cleanText.isNotEmpty && m.text.trim() == cleanText;
+        if (sameText && cleanFilePath.isEmpty && m.fileLocalPath.isEmpty) {
+          debugPrint("HA: Deduplicating duplicate text message '${m.id}' within 30s");
           return m;
         }
       }
@@ -654,6 +676,21 @@ class HomeAssistantService {
     globalMessageStream.add(localMsg.toRecordModel());
     globalRoomStream.add(localMsg.toRecordModel());
 
+    if (localMsg.type == 'audio') {
+      unawaited(
+        AudioAutoplayService.handleIncomingAudioAutoplay(
+          messageId: localMsg.id,
+          roomId: effectiveRoomId,
+          contactId: effectiveRoomId,
+          meta: audioMeta,
+          localFilePath: cleanFilePath,
+          remoteFileUrl: rawMedia.startsWith('http') ? rawMedia : null,
+          myContactId: myId,
+          waitForCompletion: false,
+        ),
+      );
+    }
+
     // Show notification if received while not viewing the room
     if (!markAsRead && !kIsWeb && Platform.isAndroid) {
       String displayTitle = effectiveSender;
@@ -664,9 +701,14 @@ class HomeAssistantService {
           displayTitle = matched.name;
         } catch (_) {}
       }
-      String notifContent = text.isNotEmpty ? text : 'Neue Nachricht';
+      String notifContent = cleanText.isNotEmpty ? cleanText : 'Neue Nachricht';
       if (type == 'image') notifContent = '📷 Foto';
       if (type == 'video') notifContent = '🎥 Video';
+      if (type == 'audio') {
+        notifContent = cleanText.isNotEmpty
+            ? (audioMeta.urgent ? '🚨 $cleanText' : '🎤 $cleanText')
+            : '🎤 Sprachnachricht';
+      }
       showAppNotification(effectiveRoomId, displayTitle, notifContent);
     }
 

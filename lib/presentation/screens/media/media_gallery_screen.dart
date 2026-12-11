@@ -970,7 +970,7 @@ Future<void> _processSharePhoto(
           );
 
           try {
-            await targetPb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+            await targetPb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
           } catch (_) {}
           sentToThisContact = true;
         } catch (err) {
@@ -1041,7 +1041,7 @@ Future<void> _processSharePhoto(
               created: localMsg.created,
             );
             try {
-              await targetPb.collection('messages').update(textRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+              await targetPb.collection('messages').update(textRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
             } catch (_) {}
             sentToThisContact = true;
           } catch (err) {

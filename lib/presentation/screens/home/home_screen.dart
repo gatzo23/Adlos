@@ -25,11 +25,13 @@ import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
 import '../../../core/theme/color_utils.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/navigation/navigation_service.dart';
 import '../../../core/services/background_message_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
+import '../../../core/services/audio_autoplay_service.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
@@ -1499,7 +1501,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                  (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) || // PNG
                                  (bytes.length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) || // GIF
                                  (bytes.length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46); // WEBP
-            if (!isPlainImage) {
+            if (!isPlainImage && !(msgType == 'audio' && isKnownPlainAudioBytes(bytes))) {
               final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
               bytes = EncryptionHelper.decryptBytes(
                 bytes,
@@ -1509,13 +1511,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               );
             }
             if (kIsWeb) {
-              final isVideo = fileField.toLowerCase().endsWith('.mp4') || fileField.toLowerCase().endsWith('.mov');
-              final isPng = fileField.toLowerCase().endsWith('.png');
-              final mime = isVideo ? 'video/mp4' : (isPng ? 'image/png' : 'image/jpeg');
+              String mime;
+              if (msgType == 'audio') {
+                final audioExt = detectAudioExtension(bytes, fileNameOrUrl: fileField);
+                mime = switch (audioExt) {
+                  '.mp3' => 'audio/mpeg',
+                  '.ogg' => 'audio/ogg',
+                  '.m4a' => 'audio/mp4',
+                  '.flac' => 'audio/flac',
+                  _ => 'audio/wav',
+                };
+              } else {
+                final isVideo = fileField.toLowerCase().endsWith('.mp4') || fileField.toLowerCase().endsWith('.mov');
+                final isPng = fileField.toLowerCase().endsWith('.png');
+                mime = isVideo ? 'video/mp4' : (isPng ? 'image/png' : 'image/jpeg');
+              }
               localFilePath = 'data:$mime;base64,${base64Encode(bytes)}';
             } else {
               final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
-              final targetFile = File('$mediaDir/${recordId}_$fileField');
+              String targetFileName = '${recordId}_$fileField';
+              if (msgType == 'audio') {
+                final detectedExt = detectAudioExtension(bytes, fileNameOrUrl: fileField);
+                if (targetFileName.toLowerCase().endsWith('.enc')) {
+                  targetFileName = targetFileName.substring(0, targetFileName.length - 4);
+                }
+                if (!targetFileName.toLowerCase().endsWith(detectedExt)) {
+                  targetFileName = '$targetFileName$detectedExt';
+                }
+              }
+              final targetFile = File('$mediaDir/$targetFileName');
               await targetFile.writeAsBytes(bytes);
               localFilePath = targetFile.path;
             }
@@ -1546,8 +1570,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
+    // Parse Adlos audio metadata JSON (e.g. from Home Assistant adloshacs v3.0.1+)
+    AdlosAudioMeta audioMeta = const AdlosAudioMeta(
+      hasMeta: false,
+      autoplay: false,
+      urgent: false,
+      displayText: '',
+    );
+    if (msgType == 'audio') {
+      audioMeta = AdlosAudioMeta.parse(decryptedText);
+      if (audioMeta.hasMeta) {
+        decryptedText = audioMeta.displayText;
+      }
+    }
+
     // If text was empty or caption-only, check if rawMedia wasn't already assigned
-    if (isHaBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot') {
+    if (!audioMeta.hasMeta && (isHaBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot')) {
       try {
         dynamic parsed;
         final trimmedText = decryptedText.trim();
@@ -1687,6 +1725,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     globalMessageStream.add(localMsg.toRecordModel());
 
+    // Automatic audio playback (foreground) for autoplay / urgent / per-contact setting
+    if (!isMe && effectiveType == 'audio') {
+      final remoteAudioUrl = (fileField.isNotEmpty &&
+              !fileField.startsWith('http') &&
+              !fileField.startsWith('/') &&
+              !fileField.startsWith('data:'))
+          ? client.files.getUrl(record, fileField).toString()
+          : (rawMedia.startsWith('http') ? rawMedia : null);
+      unawaited(
+        AudioAutoplayService.handleIncomingAudioAutoplay(
+          messageId: recordId,
+          roomId: canonicalRoomId,
+          contactId: matchedContact.id,
+          meta: audioMeta,
+          localFilePath: localFilePath,
+          remoteFileUrl: remoteAudioUrl,
+          roomKey: key,
+          myContactId: curContactId,
+          waitForCompletion: false,
+        ),
+      );
+    }
+
     // Notifications
     if (!isMe && !kIsWeb && Platform.isAndroid) {
       if (isAppInForeground && currentlyOpenChatRoomId == canonicalRoomId) {
@@ -1705,7 +1766,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       String notifContent = decryptedText.isNotEmpty ? decryptedText : tr('Neue Nachricht', 'New message');
       if (msgType == 'image') notifContent = tr('📷 Foto', '📷 Photo');
       if (msgType == 'video') notifContent = '🎥 Video';
-      if (msgType == 'audio') notifContent = tr('🎤 Sprachnachricht', '🎤 Voice message');
+      if (msgType == 'audio') {
+        notifContent = decryptedText.isNotEmpty
+            ? (audioMeta.urgent ? '🚨 $decryptedText' : '🎤 $decryptedText')
+            : tr('🎤 Sprachnachricht', '🎤 Voice message');
+      }
       if (msgType == 'task') {
         String taskTitle = tr('Aufgabe / Termin', 'Task / Event');
         try {
@@ -2669,6 +2734,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final activeContacts = _contacts.where((c) => _activeChatContactIds.contains(c.id)).toList();
     final itemCount = activeContacts.length;
 
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final ac = context.adlosColors;
+
     if (itemCount == 0) {
       return Center(
         child: Text(
@@ -2677,7 +2746,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'No active chats.\nTap "Add contact" or "Add group" below to get started!',
           ),
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white30, fontSize: 16),
+          style: TextStyle(color: ac.textFaint, fontSize: 16),
         ),
       );
     }
@@ -2694,11 +2763,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final isSelected = widget.selectedRoomId == derivedRoomId;
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
-          color: isSelected ? const Color(0xFF162D42) : null,
+          color: isSelected ? ac.selectedTile : null,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
             side: BorderSide(
-              color: isSelected ? const Color(0xFF00E5FF) : const Color(0xFF00B4D8).withValues(alpha: 0.12),
+              color: isSelected ? cs.primary : ac.borderSubtle,
               width: isSelected ? 1.5 : 1.0,
             ),
           ),
@@ -2706,31 +2775,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
               backgroundColor: isHomeAssistantContact(contact)
-                  ? const Color(0xFF00B4D8).withValues(alpha: 0.2)
-                  : (contact.isSelf 
-                      ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
-                      : (contact.isGroup 
-                          ? const Color(0xFF10B981).withValues(alpha: 0.2) 
-                          : const Color(0xFF38BDF8).withValues(alpha: 0.15))),
+                  ? cs.primary.withValues(alpha: 0.2)
+                  : (contact.isSelf
+                      ? ac.accent.withValues(alpha: 0.2)
+                      : (contact.isGroup
+                          ? ac.success.withValues(alpha: 0.2)
+                          : ac.accentSoft.withValues(alpha: 0.15))),
               backgroundImage: getAvatarProvider(contact),
-              child: getAvatarProvider(contact) != null 
-                  ? null 
+              child: getAvatarProvider(contact) != null
+                  ? null
                   : Icon(
                       isHomeAssistantContact(contact)
                           ? Icons.home_outlined
-                          : (contact.isSelf 
-                              ? Icons.bookmark_rounded 
-                              : (contact.isGroup ? Icons.group : Icons.person)), 
+                          : (contact.isSelf
+                              ? Icons.bookmark_rounded
+                              : (contact.isGroup ? Icons.group : Icons.person)),
                       color: isHomeAssistantContact(contact)
-                          ? const Color(0xFF00E5FF)
-                          : (contact.isSelf 
-                              ? const Color(0xFF00E5FF) 
-                              : (contact.isGroup ? const Color(0xFF34D399) : const Color(0xFF38BDF8))),
+                          ? ac.accent
+                          : (contact.isSelf
+                              ? ac.accent
+                              : (contact.isGroup ? ac.success : ac.accentSoft)),
                     ),
             ),
             title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            subtitle: contact.isSelf 
-                ? Text(tr('Notizen & Nachrichten an dich selbst', 'Notes & messages to yourself'), style: const TextStyle(color: Colors.white54, fontSize: 12))
+            subtitle: contact.isSelf
+                ? Text(tr('Notizen & Nachrichten an dich selbst', 'Notes & messages to yourself'), style: TextStyle(color: ac.textMuted, fontSize: 12))
                 : null,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2740,8 +2809,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     margin: const EdgeInsets.only(right: 8),
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF00B4D8), Color(0xFF10B981)],
+                      gradient: LinearGradient(
+                        colors: [ac.badgeGradientStart, ac.badgeGradientEnd],
                       ),
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -2750,7 +2819,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
                     ),
                   ),
-                const Icon(Icons.arrow_forward_ios, size: 16, color: Color(0xFF64748B)),
+                Icon(Icons.arrow_forward_ios, size: 16, color: ac.textMuted),
               ],
             ),
             onTap: () => _openRoom(derivedRoomId, contact.name, contact.serverUrl, isGroup: contact.isGroup, isSelf: contact.isSelf),
@@ -2763,9 +2832,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _showContactOptions(Contact contact) {
     if (contact.isSelf) return;
+    final theme = Theme.of(context);
+    final ac = context.adlosColors;
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: theme.cardColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
@@ -2774,9 +2845,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.edit, color: Colors.blueAccent),
+              leading: Icon(Icons.edit, color: ac.accentSoft),
               title: Text(tr('Kontakt umbenennen', 'Rename Contact')),
-              subtitle: Text(contact.name, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+              subtitle: Text(contact.name, style: TextStyle(fontSize: 12, color: ac.textMuted)),
               onTap: () {
                 Navigator.pop(ctx);
                 _showRenameContactDialog(contact);
@@ -2902,12 +2973,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
 
               final prefs = await SharedPreferences.getInstance();
-              final deleted = prefs.getStringList('deleted_contact_ids') ?? [];
-              if (!deleted.contains(contact.id)) {
-                deleted.add(contact.id);
+              final activeIds = List<String>.from(prefs.getStringList('active_chats') ?? const <String>[]);
+              final removedIds = <String>{contact.id, derivedRoomId};
+              if (isHa) {
+                removedIds.add('homeassistant_bot');
+                for (final id in activeIds) {
+                  if (id == 'homeassistant_bot' || id.startsWith('ha_') || isHomeAssistantRoomId(id)) {
+                    removedIds.add(id);
+                  }
+                }
               }
-              if (isHa && !deleted.contains('homeassistant_bot')) {
-                deleted.add('homeassistant_bot');
+              activeIds.removeWhere(removedIds.contains);
+              await prefs.setStringList('active_chats', activeIds);
+
+              final deleted = List<String>.from(prefs.getStringList('deleted_contact_ids') ?? const <String>[]);
+              for (final id in removedIds) {
+                if (id.isNotEmpty && !deleted.contains(id)) {
+                  deleted.add(id);
+                }
               }
               await prefs.setStringList('deleted_contact_ids', deleted);
 
@@ -2918,24 +3001,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 await prefs.remove('ha_webhook_id');
                 await prefs.remove('ha_chat_enabled');
                 await prefs.remove('ha_contact_id');
+                await prefs.remove('ha_chat_messages_homeassistant_bot');
               }
-              final activeIds = prefs.getStringList('active_chats') ?? [];
-              activeIds.remove(contact.id);
-              activeIds.remove(derivedRoomId);
-              if (isHa) {
-                activeIds.remove('homeassistant_bot');
-              }
-              await prefs.setStringList('active_chats', activeIds);
 
               final contacts = await getContacts();
-              contacts.removeWhere((c) => c.id == contact.id || (isHa && isHomeAssistantContact(c, prefs)));
+              contacts.removeWhere((c) => removedIds.contains(c.id) || (isHa && isHomeAssistantContact(c, prefs)));
               await saveContacts(contacts);
 
               syncCloudVault();
 
-              await ChatDatabaseHelper.instance.deleteMessagesForRoom(derivedRoomId);
-              if (isHa) {
-                await ChatDatabaseHelper.instance.deleteMessagesForRoom('homeassistant_bot');
+              for (final id in removedIds) {
+                if (id.isNotEmpty) {
+                  await ChatDatabaseHelper.instance.deleteMessagesForRoom(id);
+                }
               }
               _loadContactsAndChats();
             },
@@ -2948,6 +3026,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ac = context.adlosColors;
     return Scaffold(
       appBar: AppBar(
         title: const AdlosLogo(fontSize: 32),
@@ -2956,7 +3036,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         elevation: 0,
         actions: [
           IconButton(
-            icon: const Icon(Icons.sync, color: Colors.white70),
+            icon: Icon(Icons.sync, color: ac.textSecondary),
             tooltip: tr('Synchronisieren', 'Synchronize'),
             onPressed: () {
               _requestCatchUpSync();
@@ -2970,7 +3050,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             },
           ),
           IconButton(
-            icon: const Icon(Icons.settings, color: Colors.white70),
+            icon: Icon(Icons.settings, color: ac.textSecondary),
             onPressed: _showSettingsDialog,
           ),
         ],
@@ -2999,7 +3079,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.group_add),
                   label: Text(tr('Gruppe hinzufügen', 'Add group'), style: const TextStyle(fontWeight: FontWeight.bold)),
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF00B4D8),
+                    backgroundColor: cs.primary,
+                    foregroundColor: cs.onPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),

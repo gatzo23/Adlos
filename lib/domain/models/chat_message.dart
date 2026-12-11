@@ -1,4 +1,5 @@
 import 'package:pocketbase/pocketbase.dart';
+import '../../core/utils/message_timestamp_utils.dart';
 
 class ChatMessage {
   final String id;
@@ -28,8 +29,8 @@ class ChatMessage {
   });
 
   Map<String, dynamic> toMap() {
-    final normCreated = created.replaceAll(' ', 'T');
-    final normUpdated = updated.replaceAll(' ', 'T');
+    final normCreated = normalizeUtcTimestamp(created);
+    final normUpdated = normalizeUtcTimestamp(updated);
     return {
       'id': id,
       'room_id': roomId,
@@ -46,8 +47,8 @@ class ChatMessage {
   }
 
   factory ChatMessage.fromMap(Map<String, dynamic> map) {
-    final rawCreated = (map['created']?.toString() ?? '').replaceAll(' ', 'T');
-    final rawUpdated = (map['updated']?.toString() ?? '').replaceAll(' ', 'T');
+    final rawCreated = normalizeUtcTimestamp(map['created']?.toString());
+    final rawUpdated = normalizeUtcTimestamp(map['updated']?.toString());
     return ChatMessage(
       id: map['id']?.toString() ?? '',
       roomId: map['room_id']?.toString() ?? '',
@@ -92,8 +93,8 @@ class ChatMessage {
   }
 
   RecordModel toRecordModel() {
-    final normCreated = created.replaceAll(' ', 'T');
-    final normUpdated = updated.replaceAll(' ', 'T');
+    final normCreated = normalizeUtcTimestamp(created);
+    final normUpdated = normalizeUtcTimestamp(updated);
     return RecordModel.fromJson({
       'id': id,
       'created': normCreated,

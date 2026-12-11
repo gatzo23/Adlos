@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/config/relay_config.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
+import '../../core/theme/app_theme.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../domain/models/contact.dart';
 import '../screens/auth/app_lock_screen.dart';
@@ -53,7 +54,7 @@ void showSetOrChangePinDialog(
                           'Gib deinen alten PIN ein, um einen neuen Kopplungs-PIN festzulegen.',
                           'Enter your old PIN to set a new Pairing PIN.',
                         ),
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: TextStyle(fontSize: 13, color: innerCtx.adlosColors.textSecondary),
                 ),
                 const SizedBox(height: 16),
                 if (!isInitialSetup) ...[
@@ -105,7 +106,6 @@ void showSetOrChangePinDialog(
               child: Text(tr('Abbrechen', 'Cancel')),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
               onPressed: () async {
                 final newPin = newPinController.text.trim();
                 final confirmPin = confirmPinController.text.trim();
@@ -193,7 +193,14 @@ void showAppSettingsDialog({
     context: context,
     builder: (dialogContext) => ValueListenableBuilder<String>(
       valueListenable: appLanguageNotifier,
-      builder: (context, currentLang, _) => AlertDialog(
+      builder: (context, currentLang, _) => ValueListenableBuilder<AppThemeMode>(
+        valueListenable: appThemeNotifier,
+        builder: (context, currentThemeMode, _) {
+          final theme = Theme.of(context);
+          final cs = theme.colorScheme;
+          final ac = context.adlosColors;
+
+          return AlertDialog(
         title: Text(tr('App Einstellungen', 'App Settings')),
         content: SingleChildScrollView(
           child: Column(
@@ -217,18 +224,18 @@ void showAppSettingsDialog({
                           children: [
                             CircleAvatar(
                               radius: 40,
-                              backgroundColor: const Color(0xFF00B4D8).withValues(alpha: 0.2),
+                              backgroundColor: cs.primary.withValues(alpha: 0.2),
                               backgroundImage: avatarProvider,
                               child: avatarProvider == null
-                                  ? const Icon(Icons.person, size: 44, color: Color(0xFF00E5FF))
+                                  ? Icon(Icons.person, size: 44, color: ac.accent)
                                   : null,
                             ),
                             CircleAvatar(
                               radius: 14,
-                              backgroundColor: const Color(0xFF00B4D8),
+                              backgroundColor: cs.primary,
                               child: IconButton(
                                 padding: EdgeInsets.zero,
-                                icon: const Icon(Icons.camera_alt, size: 14, color: Colors.white),
+                                icon: Icon(Icons.camera_alt, size: 14, color: cs.onPrimary),
                                 onPressed: () async {
                                   final base64 = await ContactRepository.pickAvatarAsBase64();
                                   if (base64 != null) {
@@ -255,10 +262,10 @@ void showAppSettingsDialog({
                         ),
                         const SizedBox(height: 8),
                         TextButton.icon(
-                          icon: const Icon(Icons.photo_library, size: 16),
+                          icon: Icon(Icons.photo_library, size: 16, color: ac.accentSoft),
                           label: Text(
                             tr('Profilbild ändern', 'Change profile picture'),
-                            style: const TextStyle(fontSize: 13, color: Color(0xFF38BDF8)),
+                            style: TextStyle(fontSize: 13, color: ac.accentSoft),
                           ),
                           onPressed: () async {
                             final base64 = await ContactRepository.pickAvatarAsBase64();
@@ -289,7 +296,7 @@ void showAppSettingsDialog({
               const SizedBox(height: 16),
               Row(
                 children: [
-                  const Icon(Icons.language_rounded, size: 18, color: Color(0xFF00E5FF)),
+                  Icon(Icons.language_rounded, size: 18, color: ac.accent),
                   const SizedBox(width: 8),
                   Text(
                     tr('App-Sprache', 'App Language'),
@@ -301,16 +308,16 @@ void showAppSettingsDialog({
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0F1B24),
+                  color: ac.surfaceAlt,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.25)),
+                  border: Border.all(color: ac.borderSubtle),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     value: AppLanguage.supportedLanguages.any((l) => l.code == currentLang) ? currentLang : 'de',
                     isExpanded: true,
-                    dropdownColor: const Color(0xFF162736),
-                    icon: const Icon(Icons.arrow_drop_down, color: Color(0xFF00E5FF)),
+                    dropdownColor: theme.cardColor,
+                    icon: Icon(Icons.arrow_drop_down, color: ac.accent),
                     items: AppLanguage.supportedLanguages.map((lang) {
                       return DropdownMenuItem<String>(
                         value: lang.code,
@@ -320,7 +327,7 @@ void showAppSettingsDialog({
                             const SizedBox(width: 10),
                             Text(
                               lang.label,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                              style: TextStyle(color: cs.onSurface, fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
@@ -336,6 +343,94 @@ void showAppSettingsDialog({
                 ),
               ),
               const SizedBox(height: 16),
+              Row(
+                children: [
+                  Icon(Icons.palette_rounded, size: 18, color: ac.accent),
+                  const SizedBox(width: 8),
+                  Text(
+                    tr('Farbschema', 'Color Scheme'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Column(
+                children: AppThemeMode.values.map((mode) {
+                  final isSelected = currentThemeMode == mode;
+                  final swatches = mode.previewColors;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        await setAppTheme(mode);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: isSelected ? cs.primary.withValues(alpha: 0.14) : ac.surfaceAlt,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isSelected ? cs.primary : ac.borderSubtle,
+                            width: isSelected ? 1.8 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: swatches.map((color) {
+                                return Container(
+                                  width: 16,
+                                  height: 16,
+                                  margin: const EdgeInsets.only(right: 4),
+                                  decoration: BoxDecoration(
+                                    color: color,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: cs.onSurface.withValues(alpha: 0.28),
+                                      width: 1,
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    mode.label,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: cs.onSurface,
+                                    ),
+                                  ),
+                                  Text(
+                                    mode.subtitle,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: ac.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (isSelected)
+                              Icon(Icons.check_circle_rounded, color: cs.primary, size: 20)
+                            else
+                              Icon(mode.icon, color: ac.textMuted, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
               Text(
                 tr('PocketBase Server', 'PocketBase Server'),
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
@@ -354,15 +449,15 @@ void showAppSettingsDialog({
               const SizedBox(height: 12),
               Container(
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0F1B24),
+                  color: ac.surfaceAlt,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                  border: Border.all(color: ac.borderSubtle),
                 ),
                 child: Theme(
                   data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
                     initiallyExpanded: customTurnUrl.isNotEmpty,
-                    leading: const Icon(Icons.cell_tower, color: Color(0xFF00E5FF)),
+                    leading: Icon(Icons.cell_tower, color: ac.accent),
                     title: Text(
                       tr('Eigener TURN-Server (optional)', 'Custom TURN Server (optional)'),
                       style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
@@ -372,7 +467,7 @@ void showAppSettingsDialog({
                         'Für WebRTC Video- & Sprachanrufe über restriktive Netze (5G/Firewalls)',
                         'For WebRTC video & voice calls across restrictive networks (5G/Firewalls)',
                       ),
-                      style: const TextStyle(fontSize: 11, color: Colors.white70),
+                      style: TextStyle(fontSize: 11, color: ac.textSecondary),
                     ),
                     childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
                     children: [
@@ -381,7 +476,7 @@ void showAppSettingsDialog({
                           'Standardmäßig nutzt Adlos den integrierten Relay-Server. Falls du einen eigenen Coturn/TURN-Server betreibst, kannst du die Zugangsdaten hier hinterlegen.',
                           'By default, Adlos uses the built-in relay server. If you run your own Coturn/TURN server, you can enter its credentials here.',
                         ),
-                        style: const TextStyle(fontSize: 12, color: Colors.white60),
+                        style: TextStyle(fontSize: 12, color: ac.textMuted),
                       ),
                       const SizedBox(height: 12),
                       TextField(
@@ -440,7 +535,8 @@ void showAppSettingsDialog({
                   icon: const Icon(Icons.qr_code),
                   label: Text(tr('Mein QR-Code (Kontakt-Code)', 'My QR Code (Contact Code)')),
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF00B4D8),
+                    backgroundColor: cs.primary,
+                    foregroundColor: cs.onPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
@@ -463,13 +559,13 @@ void showAppSettingsDialog({
                       final isLockOn = snap.data ?? appLockStateNotifier.value;
                       return Container(
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0F1B24),
+                          color: ac.surfaceAlt,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                          border: Border.all(color: ac.borderSubtle),
                         ),
                         child: SwitchListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          secondary: const Icon(Icons.fingerprint, color: Color(0xFF00E5FF), size: 28),
+                          secondary: Icon(Icons.fingerprint, color: ac.accent, size: 28),
                           title: Text(
                             tr('App-Sperre (Biometrie)', 'App Lock (Biometrics)'),
                             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
@@ -479,10 +575,10 @@ void showAppSettingsDialog({
                               'Sichert Adlos beim Start und im Hintergrund mit Fingerabdruck / Gesichtserkennung ab.',
                               'Secures Adlos on startup and in the background with fingerprint / face unlock.',
                             ),
-                            style: const TextStyle(fontSize: 11, color: Colors.white70),
+                            style: TextStyle(fontSize: 11, color: ac.textSecondary),
                           ),
                           value: isLockOn,
-                          activeThumbColor: const Color(0xFF00E5FF),
+                          activeThumbColor: ac.accent,
                           onChanged: (bool enable) async {
                             if (enable) {
                               final canAuth = await BiometricLockHelper.isBiometricAvailable();
@@ -551,10 +647,10 @@ void showAppSettingsDialog({
                       return Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0F1B24),
+                          color: ac.surfaceAlt,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                            color: hasPin ? const Color(0xFF10B981).withValues(alpha: 0.3) : const Color(0xFF00B4D8).withValues(alpha: 0.2),
+                            color: hasPin ? ac.success.withValues(alpha: 0.35) : ac.borderSubtle,
                           ),
                         ),
                         child: Column(
@@ -564,7 +660,7 @@ void showAppSettingsDialog({
                               children: [
                                 Icon(
                                   hasPin ? Icons.lock_outline : Icons.lock_open,
-                                  color: hasPin ? const Color(0xFF10B981) : Colors.amber,
+                                  color: hasPin ? ac.success : Colors.amber,
                                   size: 24,
                                 ),
                                 const SizedBox(width: 10),
@@ -579,7 +675,7 @@ void showAppSettingsDialog({
                                         style: TextStyle(
                                           fontSize: 14,
                                           fontWeight: FontWeight.bold,
-                                          color: hasPin ? const Color(0xFF10B981) : Colors.white,
+                                          color: hasPin ? ac.success : cs.onSurface,
                                         ),
                                       ),
                                       const SizedBox(height: 2),
@@ -593,7 +689,7 @@ void showAppSettingsDialog({
                                                 'Kopplung gesperrt, bis hier ein PIN festgelegt wird.',
                                                 'Pairing locked until a PIN is set here.',
                                               ),
-                                        style: const TextStyle(fontSize: 11, color: Colors.white70),
+                                        style: TextStyle(fontSize: 11, color: ac.textSecondary),
                                       ),
                                     ],
                                   ),
@@ -611,8 +707,8 @@ void showAppSettingsDialog({
                                       : tr('Kopplungs-PIN einrichten', 'Set up Pairing PIN'),
                                 ),
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: const Color(0xFF00E5FF),
-                                  side: const BorderSide(color: Color(0xFF00B4D8)),
+                                  foregroundColor: ac.accent,
+                                  side: BorderSide(color: cs.primary),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
                                 onPressed: () {
@@ -645,13 +741,13 @@ void showAppSettingsDialog({
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    icon: const Icon(Icons.qr_code_scanner, color: Colors.white),
+                    icon: Icon(Icons.qr_code_scanner, color: cs.onPrimary),
                     label: Text(
                       tr('Web-Gerät verknüpfen (QR scannen)', 'Link Web Device (Scan QR)'),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: cs.onPrimary, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF00B4D8),
+                      backgroundColor: cs.primary,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
@@ -666,10 +762,10 @@ void showAppSettingsDialog({
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  icon: const Icon(Icons.sync_alt, color: Color(0xFF00E5FF)),
+                  icon: Icon(Icons.sync_alt, color: ac.accent),
                   label: Text(
                     tr('Konto exportieren (Sync QR)', 'Export Account (Sync QR)'),
-                    style: const TextStyle(color: Color(0xFF00E5FF)),
+                    style: TextStyle(color: ac.accent),
                   ),
                   onPressed: () {
                     Navigator.pop(dialogContext);
@@ -747,10 +843,10 @@ void showAppSettingsDialog({
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  icon: const Icon(Icons.privacy_tip_outlined, color: Color(0xFF38BDF8)),
+                  icon: Icon(Icons.privacy_tip_outlined, color: ac.accentSoft),
                   label: Text(
                     tr('Datenschutzerklärung & Kontolöschung', 'Privacy Policy & Account Deletion'),
-                    style: const TextStyle(color: Color(0xFF38BDF8)),
+                    style: TextStyle(color: ac.accentSoft),
                   ),
                   onPressed: () {
                     const privacyUrl = 'https://github.com/gatzo23/Adlos/blob/master/PRIVACY_POLICY.md';
@@ -759,7 +855,7 @@ void showAppSettingsDialog({
                       builder: (privacyCtx) => AlertDialog(
                         title: Row(
                           children: [
-                            const Icon(Icons.shield_outlined, color: Color(0xFF00E5FF)),
+                            Icon(Icons.shield_outlined, color: privacyCtx.adlosColors.accent),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -791,7 +887,7 @@ void showAppSettingsDialog({
                                   '3. Account & Data Deletion\n'
                                   'Via "Settings ➔ Log out / Unlink device", you can immediately and permanently delete your local profile, all E2EE keys, and all messages on this device or across all synced devices at any time.',
                                 ),
-                                style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.45),
+                                style: TextStyle(fontSize: 13, color: privacyCtx.adlosColors.textSecondary, height: 1.45),
                               ),
                             ],
                           ),
@@ -858,6 +954,8 @@ void showAppSettingsDialog({
             child: Text(tr('Speichern', 'Save')),
           ),
         ],
+      );
+        },
       ),
     ),
   );

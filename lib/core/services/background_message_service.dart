@@ -19,6 +19,7 @@ import '../../data/repositories/contact_repository.dart';
 import '../../data/services/home_assistant_service.dart';
 import '../config/relay_config.dart';
 import '../crypto/encryption_helper.dart';
+import 'audio_autoplay_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> handleIncomingPushRecord({
@@ -26,6 +27,7 @@ Future<void> handleIncomingPushRecord({
   required PocketBase client,
   required String sourceUrl,
   FlutterLocalNotificationsPlugin? notificationsPlugin,
+  bool waitForAudioCompletion = false,
 }) async {
   final msgId = record.id;
   if (!await shouldNotifyAndMarkMessage(msgId)) {
@@ -223,6 +225,7 @@ Future<void> handleIncomingPushRecord({
           'adlos_calls_channel_v2',
           'Adlos Anrufe',
           channelDescription: 'Eingehende Sprach- und Videoanrufe',
+          icon: '@drawable/ic_stat_adlos',
           importance: Importance.max,
           priority: Priority.max,
           fullScreenIntent: true,
@@ -254,13 +257,30 @@ Future<void> handleIncomingPushRecord({
     String decryptedText = rawText;
     if (rawText.isNotEmpty) {
       try {
-        decryptedText = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+        decryptedText = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId, contactId: currentBgContactId);
       } catch (_) {
         decryptedText = rawText;
       }
     }
 
-    if (isHaBot) {
+    AdlosAudioMeta audioMeta = const AdlosAudioMeta(
+      hasMeta: false,
+      autoplay: false,
+      urgent: false,
+      displayText: '',
+    );
+    if (typeVal == 'audio') {
+      audioMeta = AdlosAudioMeta.parse(decryptedText);
+      if (audioMeta.hasMeta) {
+        decryptedText = audioMeta.displayText;
+      }
+    }
+
+    if (typeVal == 'audio') {
+      content = decryptedText.isNotEmpty
+          ? (audioMeta.urgent ? '🚨 $decryptedText' : '🎤 $decryptedText')
+          : '🎤 Sprachnachricht';
+    } else if (isHaBot) {
       if (typeVal == 'image' || record.getStringValue('file').isNotEmpty) {
         content = decryptedText.isNotEmpty ? '📷 $decryptedText' : '📷 Foto';
       } else {
@@ -405,7 +425,7 @@ Future<void> handleIncomingPushRecord({
         channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten und Termine mit Ton und Vibration',
         importance: Importance.max,
         priority: Priority.max,
-        icon: '@mipmap/launcher_icon',
+        icon: '@drawable/ic_stat_adlos',
         showWhen: true,
         playSound: true,
         enableVibration: true,
@@ -429,6 +449,31 @@ Future<void> handleIncomingPushRecord({
     } catch (e, stack) {
       debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");
       debugPrint("DEBUG_NOTIF STACK: $stack");
+    }
+
+    // Trigger background audio autoplay via FCM if autoplay/urgent flag or per-contact setting is active
+    if (typeVal == 'audio') {
+      final fileField = record.getStringValue('file');
+      final remoteAudioUrl = fileField.isNotEmpty
+          ? client.files.getUrl(record, fileField).toString()
+          : null;
+      if (remoteAudioUrl != null && remoteAudioUrl.isNotEmpty) {
+        final playFuture = AudioAutoplayService.handleIncomingAudioAutoplay(
+          messageId: msgId,
+          roomId: roomId,
+          contactId: contactId,
+          meta: audioMeta,
+          remoteFileUrl: remoteAudioUrl,
+          roomKey: roomKey,
+          myContactId: currentBgContactId,
+          waitForCompletion: waitForAudioCompletion,
+        );
+        if (waitForAudioCompletion) {
+          await playFuture;
+        } else {
+          unawaited(playFuture);
+        }
+      }
     }
 
   } catch (err) {
@@ -525,7 +570,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     if (record != null && matchedClient != null) {
       final FlutterLocalNotificationsPlugin bgNotifications = FlutterLocalNotificationsPlugin();
       const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('@mipmap/launcher_icon');
+          AndroidInitializationSettings('@drawable/ic_stat_adlos');
       const InitializationSettings initializationSettings =
           InitializationSettings(android: initializationSettingsAndroid);
       await bgNotifications.initialize(initializationSettings);
@@ -563,6 +608,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         client: matchedClient,
         sourceUrl: matchedServerUrl,
         notificationsPlugin: bgNotifications,
+        waitForAudioCompletion: true,
       );
     }
   } catch (e) {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../widgets/adlos_logo.dart';
 import '../chat/chat_room_screen.dart';
 import 'home_screen.dart';
@@ -90,8 +91,11 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
         // Dynamische Sidebar-Breite: 360px bis maximal 420px oder 35% der Fensterbreite
         final sidebarWidth = (constraints.maxWidth * 0.35).clamp(360.0, 420.0);
 
+        final theme = Theme.of(context);
+        final ac = context.adlosColors;
+
         return Scaffold(
-          backgroundColor: const Color(0xFF0B131B),
+          backgroundColor: theme.scaffoldBackgroundColor,
           body: Row(
             children: [
               // Linke Spalte (Master): Chat- & Kontaktliste
@@ -106,10 +110,10 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
               ),
 
               // Vertikaler Trenner
-              const VerticalDivider(
+              VerticalDivider(
                 width: 1,
                 thickness: 1,
-                color: Color(0xFF1E293B),
+                color: ac.dividerStrong,
               ),
 
               // Rechte Spalte (Detail): Konversationsansicht
@@ -126,7 +130,7 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                             isSelf: _selectedRoom!.isSelf,
                             showBackButton: false,
                           ))
-                    : _buildPlaceholderView(),
+                    : _buildPlaceholderView(context),
               ),
             ],
           ),
@@ -135,9 +139,13 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
     );
   }
 
-  Widget _buildPlaceholderView() {
+  Widget _buildPlaceholderView(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final ac = context.adlosColors;
+
     return Container(
-      color: const Color(0xFF0D1822),
+      color: ac.detailBackground,
       child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
@@ -147,15 +155,15 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
               Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF162736),
+                  color: theme.cardColor,
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: const Color(0xFF00B4D8).withValues(alpha: 0.3),
+                    color: cs.primary.withValues(alpha: 0.3),
                     width: 2,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
+                      color: cs.primary.withValues(alpha: 0.15),
                       blurRadius: 30,
                       spreadRadius: 5,
                     ),
@@ -164,12 +172,12 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                 child: const AdlosLogo(fontSize: 48),
               ),
               const SizedBox(height: 24),
-              const Text(
+              Text(
                 'Adlos Desktop & Web',
                 style: TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.bold,
-                  color: Colors.white,
+                  color: cs.onSurface,
                   letterSpacing: 0.5,
                 ),
               ),
@@ -180,9 +188,9 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                   'Select a conversation from the left sidebar\nto read and send messages.',
                 ),
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 14,
-                  color: Colors.white60,
+                  color: ac.textSecondary,
                   height: 1.5,
                 ),
               ),
@@ -193,19 +201,22 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
                 alignment: WrapAlignment.center,
                 children: [
                   _buildFeatureBadge(
+                    context,
                     icon: Icons.lock_outline,
                     label: tr('Ende-zu-Ende verschlüsselt', 'End-to-end encrypted'),
-                    color: const Color(0xFF10B981),
+                    color: ac.success,
                   ),
                   _buildFeatureBadge(
+                    context,
                     icon: Icons.shield_outlined,
                     label: tr('Kein Cloud-Zwang', 'No cloud lock-in'),
-                    color: const Color(0xFF00E5FF),
+                    color: ac.accent,
                   ),
                   _buildFeatureBadge(
+                    context,
                     icon: Icons.sync_outlined,
                     label: tr('Echtzeit-Synchronisation', 'Real-time synchronization'),
-                    color: const Color(0xFF38BDF8),
+                    color: ac.accentSoft,
                   ),
                 ],
               ),
@@ -216,15 +227,18 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
     );
   }
 
-  Widget _buildFeatureBadge({
+  Widget _buildFeatureBadge(
+    BuildContext context, {
     required IconData icon,
     required String label,
     required Color color,
   }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF12202C),
+        color: cs.surface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: color.withValues(alpha: 0.25),
@@ -239,7 +253,7 @@ class _AdaptiveMainScreenState extends State<AdaptiveMainScreen> {
             label,
             style: TextStyle(
               fontSize: 12,
-              color: Colors.white.withValues(alpha: 0.85),
+              color: cs.onSurface.withValues(alpha: 0.85),
               fontWeight: FontWeight.w500,
             ),
           ),

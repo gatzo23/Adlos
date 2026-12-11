@@ -114,8 +114,11 @@
             android:name="flutterEmbedding"
             android:value="2" />
         <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_adlos" />
+        <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="adlos_chat_notifications_v4" />
+            android:value="adlos_chat_notifications_v5" />
         <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" android:exported="false" />
         <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver" android:exported="false">
             <intent-filter>

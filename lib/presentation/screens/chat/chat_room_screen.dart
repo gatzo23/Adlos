@@ -32,11 +32,13 @@ import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
 import '../../../core/theme/color_utils.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/media_save_service.dart';
+import '../../../core/utils/message_timestamp_utils.dart';
 import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
@@ -138,6 +140,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         } else {
           messages.insert(0, localMsg.toRecordModel());
         }
+        sortRecordModelsDesc(messages);
       });
       _saveHomeAssistantMessages();
       _playInAppFeedback(localMsg.text.isNotEmpty ? localMsg.text : (localMsg.type == 'image' ? '📷 Foto' : 'Neue Nachricht'));
@@ -603,12 +606,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   DateTime _parseCreatedDate(String dateStr) {
-    try {
-      final clean = dateStr.trim().replaceFirst(' ', 'T');
-      return DateTime.parse(clean).toUtc();
-    } catch (_) {
-      return DateTime.fromMillisecondsSinceEpoch(0);
-    }
+    return parseMessageTimestampUtc(dateStr);
   }
 
   List<RecordModel> _deduplicateMessages(List<RecordModel> input) {
@@ -618,22 +616,34 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (seenIds.contains(msg.id)) continue;
 
       if (_isHomeAssistantRoom) {
+        final msgType = msg.getStringValue('type').trim();
         final isDup = result.any((existing) {
+          final existingType = existing.getStringValue('type').trim();
+          // Never drop a message of a different type (e.g. image + audio with the same caption/TTS text)
+          if (existingType != msgType) return false;
+
           final t1 = _parseCreatedDate(existing.created);
           final t2 = _parseCreatedDate(msg.created);
           final timeDiffSec = t1.difference(t2).inSeconds.abs();
           if (timeDiffSec <= 30) {
             final text1 = existing.getStringValue('text').trim();
             final text2 = msg.getStringValue('text').trim();
-            final file1 = existing.getStringValue('file_local_path').isNotEmpty 
-                ? existing.getStringValue('file_local_path').trim() 
+            final file1 = existing.getStringValue('file_local_path').isNotEmpty
+                ? existing.getStringValue('file_local_path').trim()
                 : existing.getStringValue('file').trim();
-            final file2 = msg.getStringValue('file_local_path').isNotEmpty 
-                ? msg.getStringValue('file_local_path').trim() 
+            final file2 = msg.getStringValue('file_local_path').isNotEmpty
+                ? msg.getStringValue('file_local_path').trim()
                 : msg.getStringValue('file').trim();
+            final sameMedia = file1.isNotEmpty &&
+                file2.isNotEmpty &&
+                (file1 == file2 || file1.split('/').last == file2.split('/').last);
+            if (sameMedia) return true;
+
+            final hasDistinctMedia = file1.isNotEmpty && file2.isNotEmpty && !sameMedia;
+            if (hasDistinctMedia) return false;
+
             final sameText = text1.isNotEmpty && text2.isNotEmpty && text1 == text2;
-            final sameMedia = file1.isNotEmpty && file2.isNotEmpty && (file1 == file2 || file1.endsWith(file2.split('/').last));
-            if (sameText || sameMedia) return true;
+            if (sameText && file1.isEmpty && file2.isEmpty) return true;
           }
           return false;
         });
@@ -643,7 +653,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       seenIds.add(msg.id);
       result.add(msg);
     }
-    result.sort((a, b) => _parseCreatedDate(b.created).compareTo(_parseCreatedDate(a.created)));
+    sortRecordModelsDesc(result);
     return result;
   }
 
@@ -1202,7 +1212,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           created: localMsg.created,
         );
         try {
-          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
         } catch (_) {}
       } catch (e) {
         debugPrint("Fehler beim Senden der Nachricht an PB: $e");
@@ -1481,7 +1491,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         );
 
         try {
-          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
         } catch (_) {}
 
         await Future.delayed(const Duration(milliseconds: 600));
@@ -1823,7 +1833,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           fileName: fileName,
         );
         try {
-          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+          await _pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
           debugPrint("DEBUG_MEDIA: Broadcast touch erfolgreich gesendet.");
         } catch (e) {
           debugPrint("DEBUG_MEDIA: Broadcast touch warning: $e");
@@ -1858,10 +1868,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (context) => Container(
-        decoration: const BoxDecoration(
-          color: Color(0xFF12202C),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      builder: (context) {
+        final cs = Theme.of(context).colorScheme;
+        final ac = context.adlosColors;
+        return Container(
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: SafeArea(
@@ -1873,18 +1886,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
-                  color: Colors.white24,
+                  color: cs.onSurface.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
               Row(
                 children: [
-                  const Icon(Icons.attach_file_rounded, color: Color(0xFF00E5FF), size: 22),
+                  Icon(Icons.attach_file_rounded, color: ac.accent, size: 22),
                   const SizedBox(width: 10),
                   Text(
                     tr('Anhang hinzufügen', 'Add attachment'),
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: cs.onSurface,
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
                     ),
@@ -1983,7 +1996,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             ],
           ),
         ),
-      ),
+      );
+      },
     );
   }
 
@@ -1993,6 +2007,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     required String label,
     required VoidCallback onTap,
   }) {
+    final ac = context.adlosColors;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
@@ -2024,8 +2039,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             const SizedBox(height: 8),
             Text(
               label,
-              style: const TextStyle(
-                color: Colors.white70,
+              style: TextStyle(
+                color: ac.textSecondary,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -2086,10 +2101,46 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         _loadRoomKey();
         _loadMessages();
       },
-      onChatCleared: () {
-        setState(() {
-          messages.clear();
-        });
+      onChatCleared: () async {
+        if (_isBotRoom) {
+          final botRooms = {
+            widget.roomId,
+            if (_localContact != null && _localContact!.id.isNotEmpty) _localContact!.id,
+            if (_localContact != null && _localContact!.id.isNotEmpty && myContactId.isNotEmpty) ...[
+              EncryptionHelper.deriveRoomId(myContactId, _localContact!.id),
+              EncryptionHelper.deriveRoomIdAlt(myContactId, _localContact!.id),
+            ],
+            if (_isHomeAssistantRoom) ...[
+              'homeassistant_bot',
+              'home_assistant_local',
+              '322590c86f38827',
+              '2bca4626a423e82',
+              'aa4abf373424cbc',
+              'fa50f8b099bddfa',
+              'e5912437fc4707e',
+              '240f26a4c7ea1de',
+              if (gHaContactId != null && gHaContactId!.isNotEmpty) gHaContactId!,
+            ],
+          }.where((r) => r.isNotEmpty).toList();
+
+          final botSenders = {
+            if (_localContact != null && _localContact!.name.isNotEmpty) _localContact!.name,
+            widget.roomName,
+            'Home Assistant',
+          }.where((s) => s.isNotEmpty).toList();
+
+          await ChatDatabaseHelper.instance.clearMessagesForRoomsAndSenders(
+            botRooms,
+            senders: botSenders,
+          );
+        } else {
+          await ChatDatabaseHelper.instance.clearAllMessagesForRoom(widget.roomId);
+        }
+        if (mounted) {
+          setState(() {
+            messages.clear();
+          });
+        }
       },
       onExitChat: () {
         if (mounted) {
@@ -2102,8 +2153,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
 
   Widget _buildLockScreen() {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final ac = context.adlosColors;
     return Scaffold(
-      backgroundColor: const Color(0xFF0B131B),
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('PIN'),
         centerTitle: true,
@@ -2126,15 +2180,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
+                  color: cs.primary.withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.lock_outline, size: 48, color: Color(0xFF00E5FF)),
+                child: Icon(Icons.lock_outline, size: 48, color: ac.accent),
               ),
               const SizedBox(height: 24),
               Text(
                 tr('PIN eingeben', 'Enter PIN'),
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: cs.onSurface),
               ),
               const SizedBox(height: 24),
               SizedBox(
@@ -2145,7 +2199,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   keyboardType: TextInputType.number,
                   maxLength: 4,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 24, letterSpacing: 16, color: Colors.white),
+                  style: TextStyle(fontSize: 24, letterSpacing: 16, color: cs.onSurface),
                   decoration: const InputDecoration(
                     border: OutlineInputBorder(),
                     counterText: '',
@@ -2251,6 +2305,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     if (!_isUnlocked) {
       return _buildLockScreen();
     }
+    final cs = Theme.of(context).colorScheme;
+    final ac = context.adlosColors;
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: widget.showBackButton,
@@ -2288,16 +2344,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   CircleAvatar(
                     radius: 16,
                     backgroundColor: _isSelfRoom
-                        ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
-                        : (widget.isGroup ? const Color(0xFF10B981).withValues(alpha: 0.2) : const Color(0xFF38BDF8).withValues(alpha: 0.15)),
+                        ? ac.accent.withValues(alpha: 0.2)
+                        : (widget.isGroup ? ac.success.withValues(alpha: 0.2) : ac.accentSoft.withValues(alpha: 0.15)),
                     child: Icon(
                       _isSelfRoom
                           ? Icons.bookmark_rounded
                           : (widget.isGroup ? Icons.group_outlined : Icons.person_outline),
                       size: 18,
                       color: _isSelfRoom
-                          ? const Color(0xFF00E5FF)
-                          : (widget.isGroup ? const Color(0xFF34D399) : const Color(0xFF38BDF8)),
+                          ? ac.accent
+                          : (widget.isGroup ? ac.success : ac.accentSoft),
                     ),
                   ),
                 const SizedBox(width: 12),
@@ -2305,9 +2361,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(widget.roomName, style: const TextStyle(fontSize: 18, color: Colors.white70)),
+                    Text(widget.roomName, style: TextStyle(fontSize: 18, color: cs.onSurface)),
                     if (_isSelfRoom)
-                      Text(tr('Notizen an mich', 'Notes to self'), style: const TextStyle(fontSize: 11, color: Colors.white38)),
+                      Text(tr('Notizen an mich', 'Notes to self'), style: TextStyle(fontSize: 11, color: ac.textFaint)),
                   ],
                 ),
               ],
@@ -2317,12 +2373,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         actions: [
           if (!widget.isGroup && !_isSelfRoom && !_isHomeAssistantRoom) ...[
             IconButton(
-              icon: const Icon(Icons.phone_rounded, color: Color(0xFF00E5FF)),
+              icon: Icon(Icons.phone_rounded, color: ac.accent),
               tooltip: tr('Sprachanruf', 'Voice call'),
               onPressed: () => _startCall(isVideo: false),
             ),
             IconButton(
-              icon: const Icon(Icons.videocam_rounded, color: Color(0xFF00E5FF)),
+              icon: Icon(Icons.videocam_rounded, color: ac.accent),
               tooltip: tr('Videoanruf', 'Video call'),
               onPressed: () => _startCall(isVideo: true),
             ),
@@ -2349,7 +2405,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               itemBuilder: (context, index) {
                 final message = messages[index];
                 final type = message.getStringValue('type');
-                
+
                 if (type == 'handshake') {
                   return Center(
                     child: Padding(
@@ -2357,11 +2413,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.lock, size: 14, color: Colors.white30),
+                          Icon(Icons.lock, size: 14, color: ac.textFaint),
                           const SizedBox(width: 6),
                           Text(
                             tr('Sicherer Chat gestartet', 'Secure chat started'),
-                            style: const TextStyle(color: Colors.white30, fontSize: 13, fontStyle: FontStyle.italic),
+                            style: TextStyle(color: ac.textFaint, fontSize: 13, fontStyle: FontStyle.italic),
                           ),
                         ],
                       ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/theme/app_theme.dart';
 
 class ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
@@ -33,27 +34,31 @@ class ChatInputBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final ac = context.adlosColors;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (isEditing)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: const Color(0xFF00B4D8).withValues(alpha: 0.15),
+            color: cs.primary.withValues(alpha: 0.15),
             child: Row(
               children: [
-                const Icon(Icons.edit, size: 16, color: Color(0xFF00E5FF)),
+                Icon(Icons.edit, size: 16, color: ac.accent),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     tr('Nachricht bearbeiten', 'Edit message'),
-                    style: const TextStyle(color: Color(0xFF00E5FF), fontSize: 13, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: ac.accent, fontSize: 13, fontWeight: FontWeight.bold),
                   ),
                 ),
                 if (onCancelEdit != null)
                   GestureDetector(
                     onTap: onCancelEdit,
-                    child: const Icon(Icons.close, size: 20, color: Colors.grey),
+                    child: Icon(Icons.close, size: 20, color: ac.textMuted),
                   ),
               ],
             ),
@@ -63,12 +68,12 @@ class ChatInputBar extends StatelessWidget {
             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: const Color(0xFF162736),
+              color: theme.cardColor,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.4)),
+              border: Border.all(color: cs.primary.withValues(alpha: 0.4)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.3),
+                  color: Colors.black.withValues(alpha: 0.18),
                   blurRadius: 6,
                   offset: const Offset(0, 2),
                 ),
@@ -79,16 +84,16 @@ class ChatInputBar extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    const SizedBox(
+                    SizedBox(
                       width: 14,
                       height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00E5FF)),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: ac.accent),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         uploadStatusText.isNotEmpty ? uploadStatusText : tr('Lade hoch...', 'Uploading...'),
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: cs.onSurface, fontSize: 12, fontWeight: FontWeight.bold),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -96,7 +101,7 @@ class ChatInputBar extends StatelessWidget {
                     if (uploadProgress > 0)
                       Text(
                         '${(uploadProgress * 100).toInt()}%',
-                        style: const TextStyle(color: Color(0xFF00E5FF), fontSize: 12, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: ac.accent, fontSize: 12, fontWeight: FontWeight.bold),
                       ),
                   ],
                 ),
@@ -105,8 +110,8 @@ class ChatInputBar extends StatelessWidget {
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
                     value: uploadProgress > 0 ? uploadProgress : null,
-                    backgroundColor: Colors.white12,
-                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF00E5FF)),
+                    backgroundColor: cs.onSurface.withValues(alpha: 0.12),
+                    valueColor: AlwaysStoppedAnimation<Color>(ac.accent),
                     minHeight: 5,
                   ),
                 ),
@@ -118,7 +123,7 @@ class ChatInputBar extends StatelessWidget {
           child: Row(
             children: [
               IconButton(
-                icon: const Icon(Icons.attach_file, color: Color(0xFF00E5FF)),
+                icon: Icon(Icons.attach_file, color: ac.accent),
                 onPressed: onAttach,
               ),
               const SizedBox(width: 8),
@@ -130,20 +135,20 @@ class ChatInputBar extends StatelessWidget {
                   textInputAction: TextInputAction.send,
                   decoration: InputDecoration(
                     hintText: tr('Nachricht oder Link...', 'Message or link...'),
-                    hintStyle: const TextStyle(color: Colors.white38),
+                    hintStyle: TextStyle(color: ac.textFaint),
                     filled: true,
-                    fillColor: const Color(0xFF12202C),
+                    fillColor: cs.surface,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                      borderSide: BorderSide(color: ac.borderSubtle),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
+                      borderSide: BorderSide(color: ac.borderSubtle),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(color: Color(0xFF00E5FF), width: 1.5),
+                      borderSide: BorderSide(color: cs.primary, width: 1.5),
                     ),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                   ),
@@ -157,16 +162,16 @@ class ChatInputBar extends StatelessWidget {
                           onPressed: onToggleRecord,
                           icon: Icon(isRecording ? Icons.stop : Icons.mic),
                           style: IconButton.styleFrom(
-                            backgroundColor: isRecording ? Colors.red : const Color(0xFF00B4D8),
-                            foregroundColor: Colors.white,
+                            backgroundColor: isRecording ? Colors.red : cs.primary,
+                            foregroundColor: cs.onPrimary,
                           ),
                         ))
                   : IconButton.filled(
                       onPressed: onSend,
                       icon: Icon(isEditing ? Icons.check : Icons.send),
                       style: IconButton.styleFrom(
-                        backgroundColor: const Color(0xFF00B4D8),
-                        foregroundColor: Colors.white,
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
                       ),
                     ),
             ],

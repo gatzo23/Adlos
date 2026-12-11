@@ -331,7 +331,7 @@ class _TaskAssignmentDialogState extends State<TaskAssignmentDialog> {
         fileName: _selectedPhotoBytes != null ? 'task_photo.jpg' : null,
       );
       try {
-        await widget.pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+        await widget.pb.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
       } catch (_) {}
 
       if (mounted) {
@@ -1057,7 +1057,7 @@ class _IncomingTaskDialogState extends State<IncomingTaskDialog> {
         fileName: photoBytes != null ? 'task_photo.jpg' : null,
       );
       try {
-        await pbClient.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toIso8601String()});
+        await pbClient.collection('messages').update(newRecord.id, body: {'updated': DateTime.now().toUtc().toIso8601String()});
       } catch (_) {}
 
       if (mounted) {

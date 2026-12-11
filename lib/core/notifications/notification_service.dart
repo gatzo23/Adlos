@@ -68,7 +68,7 @@ class AppNotificationService {
         channelDescription: 'Pop-up Benachrichtigungen für neue Chat-Nachrichten und Termine mit Ton und Vibration',
         importance: Importance.max,
         priority: Priority.max,
-        icon: '@mipmap/launcher_icon',
+        icon: '@drawable/ic_stat_adlos',
         showWhen: true,
         playSound: true,
         enableVibration: true,

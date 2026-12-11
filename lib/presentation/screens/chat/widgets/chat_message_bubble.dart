@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/crypto/encryption_helper.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/services/audio_autoplay_service.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../data/services/home_assistant_service.dart';
 import '../../../widgets/audio_bubble.dart';
 import '../../../widgets/encrypted_image.dart';
@@ -53,6 +55,10 @@ class ChatMessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final ac = context.adlosColors;
+
     if (type == 'missed_call' || type == 'call_event') {
       final isMissed = type == 'missed_call';
       final isVideo = text.contains('Video') || message.getStringValue('extra_json').contains('"isVideo":true');
@@ -61,14 +67,14 @@ class ChatMessageBubble extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
           decoration: BoxDecoration(
-            color: isMissed 
+            color: isMissed
                 ? Colors.redAccent.withValues(alpha: 0.12)
-                : const Color(0xFF10B981).withValues(alpha: 0.12),
+                : ac.success.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isMissed 
+              color: isMissed
                   ? Colors.redAccent.withValues(alpha: 0.35)
-                  : const Color(0xFF10B981).withValues(alpha: 0.35),
+                  : ac.success.withValues(alpha: 0.35),
               width: 1.2,
             ),
           ),
@@ -76,11 +82,11 @@ class ChatMessageBubble extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                isMissed 
+                isMissed
                     ? (isVideo ? Icons.videocam_off_rounded : Icons.phone_missed_rounded)
                     : (isVideo ? Icons.videocam_rounded : Icons.phone_callback_rounded),
                 size: 22,
-                color: isMissed ? Colors.redAccent : const Color(0xFF10B981),
+                color: isMissed ? Colors.redAccent : ac.success,
               ),
               const SizedBox(width: 12),
               Flexible(
@@ -93,7 +99,7 @@ class ChatMessageBubble extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.bold,
-                        color: isMissed ? Colors.redAccent : Colors.white,
+                        color: isMissed ? Colors.redAccent : cs.onSurface,
                       ),
                     ),
                     if (timeText.isNotEmpty)
@@ -101,7 +107,7 @@ class ChatMessageBubble extends StatelessWidget {
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
                           timeText.replaceFirst(' • ', ''),
-                          style: const TextStyle(fontSize: 11, color: Colors.white38),
+                          style: TextStyle(fontSize: 11, color: ac.textFaint),
                         ),
                       ),
                   ],
@@ -113,7 +119,7 @@ class ChatMessageBubble extends StatelessWidget {
                   icon: Icon(
                     isVideo ? Icons.videocam_rounded : Icons.phone_rounded,
                     size: 20,
-                    color: const Color(0xFF00E5FF),
+                    color: ac.accent,
                   ),
                   tooltip: tr('Zurückrufen', 'Call back'),
                   visualDensity: VisualDensity.compact,
@@ -293,7 +299,22 @@ class ChatMessageBubble extends StatelessWidget {
         child: Text(text, style: const TextStyle(color: Colors.lightBlue, decoration: TextDecoration.underline, fontSize: 16)),
       );
     } else if (type == 'audio') {
-      messageWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl, roomKey: roomKey);
+      final audioMeta = AdlosAudioMeta.parse(text);
+      final captionText = audioMeta.displayText;
+      final audioWidget = AudioBubble(key: ValueKey(message.id), fileUrl: fileUrl, roomKey: roomKey);
+      if (captionText.isNotEmpty && !isRedundantMediaText) {
+        messageWidget = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            audioWidget,
+            const SizedBox(height: 6),
+            _buildLinkifiedText(captionText),
+          ],
+        );
+      } else {
+        messageWidget = audioWidget;
+      }
     } else if (type == 'task') {
       messageWidget = TaskCardWidget(
         textPayload: text,
@@ -334,9 +355,16 @@ class ChatMessageBubble extends StatelessWidget {
       messageWidget = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.group, size: 18, color: Colors.blueAccent),
+          Icon(Icons.group, size: 18, color: ac.accentSoft),
           const SizedBox(width: 6),
-          Text(tr('$sender hat das Gruppenbild geändert', '$sender changed the group picture'), style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.white70)),
+          Text(
+            tr('$sender hat das Gruppenbild geändert', '$sender changed the group picture'),
+            style: TextStyle(
+              fontSize: 13,
+              fontStyle: FontStyle.italic,
+              color: isMe ? ac.bubbleMeText.withValues(alpha: 0.85) : ac.textSecondary,
+            ),
+          ),
         ],
       );
     } else if (EncryptionHelper.looksEncrypted(text)) {
@@ -360,7 +388,7 @@ class ChatMessageBubble extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             tr('Der Schlüssel stimmt nicht mehr mit dem Absender überein.', 'The encryption key no longer matches the sender.'),
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
+            style: TextStyle(color: isMe ? ac.bubbleMeText.withValues(alpha: 0.85) : ac.textSecondary, fontSize: 12),
           ),
           if (onResetEncryptionKey != null) ...[
             const SizedBox(height: 8),
@@ -372,8 +400,8 @@ class ChatMessageBubble extends StatelessWidget {
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00B4D8),
-                foregroundColor: Colors.white,
+                backgroundColor: cs.primary,
+                foregroundColor: cs.onPrimary,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -384,8 +412,14 @@ class ChatMessageBubble extends StatelessWidget {
         ],
       );
     } else {
-      messageWidget = _buildLinkifiedText(text);
+      messageWidget = _buildLinkifiedText(
+        text,
+        textColor: isMe ? ac.bubbleMeText : ac.bubbleOtherText,
+        linkColor: isMe ? Colors.white : cs.primary,
+      );
     }
+
+    final bubbleTextColor = isMe ? ac.bubbleMeText : ac.bubbleOtherText;
 
     return Align(
       key: ValueKey(message.id),
@@ -397,7 +431,7 @@ class ChatMessageBubble extends StatelessWidget {
             padding: EdgeInsets.only(left: isMe ? 0 : 8, right: isMe ? 8 : 0, bottom: 2),
             child: Text(
               "${sender.isEmpty ? tr('Unbekannt', 'Unknown') : sender}$timeText",
-              style: const TextStyle(fontSize: 12, color: Colors.grey),
+              style: TextStyle(fontSize: 12, color: ac.textMuted),
             ),
           ),
           GestureDetector(
@@ -406,24 +440,24 @@ class ChatMessageBubble extends StatelessWidget {
               margin: const EdgeInsets.only(bottom: 12),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                gradient: isMe 
-                    ? const LinearGradient(
-                        colors: [Color(0xFF0284C7), Color(0xFF0D9488)],
+                gradient: isMe
+                    ? LinearGradient(
+                        colors: [ac.bubbleMe, ac.badgeGradientEnd],
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                       )
                     : null,
-                color: isMe 
-                    ? null 
-                    : (isHomeAssistantRoom 
-                        ? const Color(0xFF0C2738) 
-                        : const Color(0xFF162736)),
+                color: isMe
+                    ? null
+                    : (isHomeAssistantRoom
+                        ? ac.surfaceAlt
+                        : ac.bubbleOther),
                 border: (isHomeAssistantRoom && !isMe)
-                    ? Border.all(color: const Color(0xFF00E5FF).withValues(alpha: 0.4), width: 1)
-                    : (!isMe ? Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.15), width: 1) : null),
+                    ? Border.all(color: ac.accent.withValues(alpha: 0.4), width: 1)
+                    : (!isMe ? Border.all(color: ac.borderSubtle, width: 1) : null),
                 boxShadow: [
                   BoxShadow(
-                    color: isMe ? const Color(0xFF00B4D8).withValues(alpha: 0.25) : Colors.black.withValues(alpha: 0.2),
+                    color: isMe ? cs.primary.withValues(alpha: 0.25) : Colors.black.withValues(alpha: 0.12),
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   ),
@@ -435,7 +469,10 @@ class ChatMessageBubble extends StatelessWidget {
                   bottomRight: Radius.circular(isMe ? 0 : 16),
                 ),
               ),
-              child: messageWidget,
+              child: DefaultTextStyle.merge(
+                style: TextStyle(color: bubbleTextColor),
+                child: messageWidget,
+              ),
             ),
           ),
         ],
@@ -443,7 +480,11 @@ class ChatMessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _buildLinkifiedText(String text) {
+  Widget _buildLinkifiedText(
+    String text, {
+    Color? textColor,
+    Color? linkColor,
+  }) {
     final RegExp urlRegex = RegExp(
       r'(https?:\/\/[^\s]+)',
       caseSensitive: false,
@@ -451,7 +492,7 @@ class ChatMessageBubble extends StatelessWidget {
 
     final matches = urlRegex.allMatches(text);
     if (matches.isEmpty) {
-      return Text(text, style: const TextStyle(fontSize: 16));
+      return Text(text, style: TextStyle(fontSize: 16, color: textColor));
     }
 
     final List<InlineSpan> spans = [];
@@ -467,8 +508,8 @@ class ChatMessageBubble extends StatelessWidget {
       final url = match.group(0)!;
       spans.add(TextSpan(
         text: url,
-        style: const TextStyle(
-          color: Colors.lightBlue,
+        style: TextStyle(
+          color: linkColor ?? (isMe ? Colors.white : Colors.lightBlue),
           decoration: TextDecoration.underline,
         ),
         recognizer: TapGestureRecognizer()
@@ -492,7 +533,7 @@ class ChatMessageBubble extends StatelessWidget {
 
     return Text.rich(
       TextSpan(children: spans),
-      style: const TextStyle(fontSize: 16),
+      style: TextStyle(fontSize: 16, color: textColor),
     );
   }
 }

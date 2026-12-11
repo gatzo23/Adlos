@@ -9,9 +9,11 @@ import 'package:http/http.dart' as http;
 
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../../core/services/audio_autoplay_service.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../data/repositories/contact_repository.dart';
+import '../../data/services/home_assistant_service.dart';
 import '../../data/services/sync_service.dart';
 import '../../data/datasources/local/database_helper.dart';
 import '../../domain/models/contact.dart';
@@ -481,6 +483,10 @@ void showChatSettingsModal({
                   }
                 },
               ),
+              _AutoplayAudioSwitchTile(
+                roomId: roomId,
+                contactId: localContact?.id,
+              ),
               ListTile(
                 leading: const Icon(Icons.cleaning_services, color: Colors.orangeAccent),
                 title: Text(tr('Chatverlauf leeren', 'Clear chat history')),
@@ -502,6 +508,31 @@ void showChatSettingsModal({
                 onTap: () async {
                   Navigator.pop(modalContext);
                   final prefs = await SharedPreferences.getInstance();
+
+                  // 1. Remove ALL Home Assistant entries from active_chats FIRST
+                  // (so getContacts() does not see a second HA id and reset ha_bot_deleted!)
+                  final activeIds = List<String>.from(prefs.getStringList('active_chats') ?? const <String>[]);
+                  final removedHaIds = <String>{
+                    'homeassistant_bot',
+                    roomId,
+                    if (localContact != null && localContact.id.isNotEmpty) localContact.id,
+                  };
+                  for (final id in activeIds) {
+                    if (id == 'homeassistant_bot' || id.startsWith('ha_') || isHomeAssistantRoomId(id)) {
+                      removedHaIds.add(id);
+                    }
+                  }
+                  activeIds.removeWhere(removedHaIds.contains);
+                  await prefs.setStringList('active_chats', activeIds);
+
+                  // 2. Mark all removed HA IDs as deleted and clear HA preferences
+                  final deleted = List<String>.from(prefs.getStringList('deleted_contact_ids') ?? const <String>[]);
+                  for (final id in removedHaIds) {
+                    if (id.isNotEmpty && !deleted.contains(id)) {
+                      deleted.add(id);
+                    }
+                  }
+                  await prefs.setStringList('deleted_contact_ids', deleted);
                   await prefs.setBool('ha_bot_deleted', true);
                   await prefs.remove('ha_url');
                   await prefs.remove('ha_token');
@@ -509,17 +540,18 @@ void showChatSettingsModal({
                   await prefs.remove('ha_chat_enabled');
                   await prefs.remove('ha_contact_id');
                   await prefs.remove('ha_chat_messages_homeassistant_bot');
-                  await ChatDatabaseHelper.instance.deleteMessagesForRoom('homeassistant_bot');
-                  await ChatDatabaseHelper.instance.deleteMessagesForRoom(roomId);
-                  await removeContact('homeassistant_bot');
-                  if (localContact != null) {
-                    await removeContact(localContact.id);
+
+                  // 3. Remove all HA contacts from contacts_list and local messages
+                  final contacts = await getContacts();
+                  contacts.removeWhere((c) =>
+                      removedHaIds.contains(c.id) || isHomeAssistantContact(c, prefs));
+                  await saveContacts(contacts);
+
+                  for (final id in removedHaIds) {
+                    if (id.isNotEmpty) {
+                      await ChatDatabaseHelper.instance.deleteMessagesForRoom(id);
+                    }
                   }
-                  final activeIds = prefs.getStringList('active_chats') ?? [];
-                  activeIds.remove('homeassistant_bot');
-                  activeIds.remove(roomId);
-                  if (localContact != null) activeIds.remove(localContact.id);
-                  await prefs.setStringList('active_chats', activeIds);
                   broadcastSyncData(includeHistory: false);
                   onExitChat();
                 },
@@ -704,6 +736,11 @@ void showChatSettingsModal({
                   },
                 ),
 
+              if (!isSelfRoom)
+                _AutoplayAudioSwitchTile(
+                  roomId: roomId,
+                  contactId: localContact?.id,
+                ),
               ListTile(
                 leading: const Icon(Icons.lock_outline, color: Colors.blue),
                 title: Text(tr('PIN-Schutz einrichten', 'Configure PIN protection')),
@@ -826,11 +863,21 @@ void showChatSettingsModal({
                         }
                       }
 
-                      contacts.removeWhere((c) => (isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId));
+                      contacts.removeWhere((c) =>
+                          c.id == roomId ||
+                          (localContact != null && c.id == localContact.id) ||
+                          (!isGroup &&
+                              (EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId ||
+                                  EncryptionHelper.deriveRoomIdAlt(myContactId, c.id) == roomId)));
                       await saveContacts(contacts);
 
                       final activeChats = prefs.getStringList('active_chats') ?? [];
-                      activeChats.removeWhere((id) => (isGroup ? id == roomId : EncryptionHelper.deriveRoomId(myContactId, id) == roomId));
+                      activeChats.removeWhere((id) =>
+                          id == roomId ||
+                          (localContact != null && id == localContact.id) ||
+                          (!isGroup &&
+                              (EncryptionHelper.deriveRoomId(myContactId, id) == roomId ||
+                                  EncryptionHelper.deriveRoomIdAlt(myContactId, id) == roomId)));
                       await prefs.setStringList('active_chats', activeChats);
                       syncCloudVault();
 
@@ -846,5 +893,68 @@ void showChatSettingsModal({
       ),
     ),
   );
+}
+
+class _AutoplayAudioSwitchTile extends StatefulWidget {
+  final String roomId;
+  final String? contactId;
+
+  const _AutoplayAudioSwitchTile({
+    required this.roomId,
+    this.contactId,
+  });
+
+  @override
+  State<_AutoplayAudioSwitchTile> createState() => _AutoplayAudioSwitchTileState();
+}
+
+class _AutoplayAudioSwitchTileState extends State<_AutoplayAudioSwitchTile> {
+  bool _enabled = false;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final enabled = await AudioAutoplayService.isAutoplayEnabledForContact(
+      roomId: widget.roomId,
+      contactId: widget.contactId,
+    );
+    if (mounted) {
+      setState(() {
+        _enabled = enabled;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      secondary: const Icon(Icons.volume_up_rounded, color: Color(0xFF00E5FF)),
+      title: Text(tr('Audios automatisch abspielen', 'Autoplay audio messages')),
+      subtitle: Text(
+        tr(
+          'Eingehende Sprach- & Audio-Nachrichten dieses Kontakts sofort abspielen',
+          'Immediately play incoming voice & audio messages from this contact',
+        ),
+        style: const TextStyle(fontSize: 12, color: Colors.white54),
+      ),
+      value: _enabled,
+      onChanged: _loading
+          ? null
+          : (val) async {
+              setState(() => _enabled = val);
+              await AudioAutoplayService.setAutoplayEnabledForContact(
+                roomId: widget.roomId,
+                contactId: widget.contactId,
+                enabled: val,
+              );
+            },
+    );
+  }
 }
 
