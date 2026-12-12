@@ -7,6 +7,7 @@ class Contact {
   final bool isSelf;
   final String creatorId;
   final bool isBot;
+  final bool isGroupOnly;
   final String? botUrl;
   final String? botToken;
   final String? botKey;
@@ -20,6 +21,7 @@ class Contact {
     this.isSelf = false,
     this.creatorId = '',
     this.isBot = false,
+    this.isGroupOnly = false,
     this.botUrl,
     this.botToken,
     this.botKey,
@@ -34,6 +36,7 @@ class Contact {
     bool? isSelf,
     String? creatorId,
     bool? isBot,
+    bool? isGroupOnly,
     String? botUrl,
     String? botToken,
     String? botKey,
@@ -47,6 +50,7 @@ class Contact {
       isSelf: isSelf ?? this.isSelf,
       creatorId: creatorId ?? this.creatorId,
       isBot: isBot ?? this.isBot,
+      isGroupOnly: isGroupOnly ?? this.isGroupOnly,
       botUrl: botUrl ?? this.botUrl,
       botToken: botToken ?? this.botToken,
       botKey: botKey ?? this.botKey,
@@ -63,6 +67,7 @@ class Contact {
       isSelf: json['is_self'] ?? false,
       creatorId: json['creator_id'] ?? '',
       isBot: json['is_bot'] == true || json['is_service'] == true,
+      isGroupOnly: json['group_only'] == true || json['is_group_only'] == true,
       botUrl: json['bot_url'] ?? json['webhook_url'] ?? json['service_url'],
       botToken: json['bot_token'] ?? json['token'],
       botKey: json['bot_key'] ?? json['encryption_key'],
@@ -78,6 +83,7 @@ class Contact {
     'is_self': isSelf,
     if (creatorId.isNotEmpty) 'creator_id': creatorId,
     'is_bot': isBot,
+    if (isGroupOnly) 'group_only': true,
     if (botUrl != null && botUrl!.isNotEmpty) 'bot_url': botUrl,
     if (botToken != null && botToken!.isNotEmpty) 'bot_token': botToken,
     if (botKey != null && botKey!.isNotEmpty) 'bot_key': botKey,

@@ -32,6 +32,7 @@ class ChatMessageBubble extends StatelessWidget {
   final VoidCallback? onLongPress;
   final Function(bool isVideo)? onStartCall;
   final Function(String fileUrl)? onPlayVideo;
+  final Function(String fileUrl, String fileName)? onOpenFile;
   final VoidCallback? onResetEncryptionKey;
 
   const ChatMessageBubble({
@@ -50,6 +51,7 @@ class ChatMessageBubble extends StatelessWidget {
     this.onLongPress,
     this.onStartCall,
     this.onPlayVideo,
+    this.onOpenFile,
     this.onResetEncryptionKey,
   });
 
@@ -173,14 +175,83 @@ class ChatMessageBubble extends StatelessWidget {
 
     Widget messageWidget;
 
-    final hasImage = (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio' && type != 'task'));
+    final isFileAttachment = type == 'file' || type == 'document';
+    final hasImage = !isFileAttachment &&
+        (type == 'image' || (fileUrl.isNotEmpty && type != 'video' && type != 'audio' && type != 'task'));
 
     final isRedundantMediaText = text.trim() == fileUrl.trim() ||
         text.trim() == fileLocalPath.trim() ||
         text.trim() == fileField.trim() ||
         isMediaOrCrypticString(text);
 
-    if (hasImage && fileUrl.isNotEmpty) {
+    if (isFileAttachment && fileUrl.isNotEmpty) {
+      final displayName = (text.trim().isNotEmpty && !isRedundantMediaText)
+          ? text.trim()
+          : (fileField.isNotEmpty ? fileField : tr('Dokument', 'Document'));
+      final lowerName = displayName.toLowerCase();
+      final isPdf = lowerName.endsWith('.pdf') || fileField.toLowerCase().endsWith('.pdf');
+      final isSheet = lowerName.endsWith('.xls') || lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv');
+      final iconData = isPdf
+          ? Icons.picture_as_pdf_rounded
+          : (isSheet ? Icons.table_chart_rounded : Icons.description_rounded);
+      final iconColor = isPdf ? Colors.redAccent : (isSheet ? Colors.greenAccent : ac.accent);
+
+      messageWidget = InkWell(
+        onTap: () {
+          if (onOpenFile != null) {
+            onOpenFile!(fileUrl, displayName);
+          }
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: cs.onSurface.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: ac.borderSubtle),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(iconData, color: iconColor, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      displayName,
+                      style: TextStyle(
+                        color: cs.onSurface,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      tr('Tippen zum Öffnen', 'Tap to open'),
+                      style: TextStyle(color: ac.textMuted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(Icons.download_rounded, color: ac.accent, size: 18),
+            ],
+          ),
+        ),
+      );
+    } else if (hasImage && fileUrl.isNotEmpty) {
       final imageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: EncryptedImage(

@@ -24,6 +24,7 @@ abstract class IContactRepository {
     String? avatarBase64,
     String creatorId = '',
     bool isBot = false,
+    bool isGroupOnly = false,
     String? botUrl,
     String? botToken,
     String? botKey,
@@ -39,7 +40,7 @@ abstract class IContactRepository {
 
   Future<void> markHandshakeProcessed(String messageId);
 
-  Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer);
+  Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer, {String? overrideKey});
 
   Future<bool> updateContactServerUrl(String contactId, String newServerUrl);
 

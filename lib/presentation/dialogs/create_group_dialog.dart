@@ -92,12 +92,17 @@ void showCreateGroupDialog({
                               secondary: CircleAvatar(
                                 radius: 14,
                                 backgroundColor: color.withValues(alpha: 0.2),
-                                child: Text(
-                                  contact.name.isNotEmpty ? contact.name[0].toUpperCase() : '?',
-                                  style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12),
-                                ),
+                                child: (contact.isBot || contact.isGroupOnly)
+                                    ? Icon(Icons.extension_rounded, size: 15, color: color)
+                                    : Text(
+                                        contact.name.isNotEmpty ? contact.name[0].toUpperCase() : '?',
+                                        style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12),
+                                      ),
                               ),
                               title: Text(contact.name, style: const TextStyle(fontSize: 14)),
+                              subtitle: (contact.isBot || contact.isGroupOnly)
+                                  ? Text(tr('Connector / Bot', 'Connector / Bot'), style: const TextStyle(fontSize: 11, color: Colors.grey))
+                                  : null,
                               onChanged: (bool? value) {
                                 setDialogState(() {
                                   if (value == true) {
@@ -151,8 +156,9 @@ void showCreateGroupDialog({
 
                 for (final contact in selectedContacts) {
                   final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
-                  final directKey = (await EncryptionHelper.getRoomKey(directRoomId)) ?? 
-                                    EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+                  final directKey = (contact.botKey != null && contact.botKey!.trim().isNotEmpty)
+                      ? contact.botKey!.trim()
+                      : (await EncryptionHelper.getRoomKey(directRoomId));
 
                   final invitePayload = {
                     'action': 'adlos_group',

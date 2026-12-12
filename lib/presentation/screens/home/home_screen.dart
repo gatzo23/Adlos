@@ -133,13 +133,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
     
-    // Purge non-existent contact IDs (e.g. phantom bot IDs from past sessions)
+    // Purge non-existent contact IDs (e.g. phantom bot IDs from past sessions) and group-only connectors
     final initialLength = activeIds.length;
     final contactIds = list.map((c) => c.id).toSet();
-    activeIds.removeWhere((id) => !contactIds.contains(id) && !list.any((c) => c.isGroup && c.id == id));
+    final groupOnlyIds = list.where((c) => c.isGroupOnly).map((c) => c.id).toSet();
+    activeIds.removeWhere((id) =>
+        groupOnlyIds.contains(id) ||
+        (!contactIds.contains(id) && !list.any((c) => c.isGroup && c.id == id)));
 
     bool activeChanged = activeIds.length != initialLength;
     for (final c in list) {
+      if (c.isGroupOnly) continue;
       if (!activeIds.contains(c.id)) {
         activeIds.add(c.id);
         activeChanged = true;
@@ -1103,7 +1107,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   if (localDeleted.contains(inc.id)) continue;
                   if (isLocalHaDeleted && isHomeAssistantContact(inc, prefs)) continue;
 
-                  if (!currentActive.contains(inc.id)) {
+                  if (inc.isGroupOnly) {
+                    if (currentActive.remove(inc.id)) {
+                      activeChanged = true;
+                    }
+                  } else if (!currentActive.contains(inc.id)) {
                     currentActive.add(inc.id);
                     activeChanged = true;
                   }
@@ -1116,12 +1124,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     if (existing.name != inc.name ||
                         existing.serverUrl != inc.serverUrl ||
                         existing.isGroup != inc.isGroup ||
+                        existing.isBot != inc.isBot ||
+                        existing.isGroupOnly != inc.isGroupOnly ||
+                        (inc.botKey != null && inc.botKey!.isNotEmpty && existing.botKey != inc.botKey) ||
                         (inc.avatarBase64 != null && inc.avatarBase64!.isNotEmpty && existing.avatarBase64 != inc.avatarBase64)) {
-                      currentContacts[idx] = Contact(
-                        id: existing.id,
+                      currentContacts[idx] = existing.copyWith(
                         name: inc.name.isNotEmpty ? inc.name : existing.name,
                         serverUrl: inc.serverUrl.isNotEmpty ? inc.serverUrl : existing.serverUrl,
                         isGroup: inc.isGroup,
+                        isBot: inc.isBot || existing.isBot,
+                        isGroupOnly: inc.isGroupOnly,
+                        botUrl: (inc.botUrl != null && inc.botUrl!.isNotEmpty) ? inc.botUrl : existing.botUrl,
+                        botToken: (inc.botToken != null && inc.botToken!.isNotEmpty) ? inc.botToken : existing.botToken,
+                        botKey: (inc.botKey != null && inc.botKey!.isNotEmpty) ? inc.botKey : existing.botKey,
                         avatarBase64: (inc.avatarBase64 != null && inc.avatarBase64!.isNotEmpty) ? inc.avatarBase64 : existing.avatarBase64,
                         creatorId: inc.creatorId.isNotEmpty ? inc.creatorId : existing.creatorId,
                       );
@@ -1141,15 +1156,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (decoded.containsKey('active_chats') && decoded['active_chats'] is List) {
                 final incomingActive = (decoded['active_chats'] as List).map((e) => e.toString()).toList();
                 final currentActive = prefs.getStringList('active_chats') ?? [];
+                final allNowContacts = await getContacts();
+                final groupOnlyIds = allNowContacts.where((c) => c.isGroupOnly).map((c) => c.id).toSet();
                 bool changed = false;
                 final origActiveCount = currentActive.length;
                 currentActive.removeWhere((id) =>
+                    groupOnlyIds.contains(id) ||
                     localDeleted.contains(id) ||
                     (isLocalHaDeleted && (id == 'homeassistant_bot' || id.startsWith('ha_'))));
                 if (currentActive.length != origActiveCount) {
                   changed = true;
                 }
                 for (final a in incomingActive) {
+                  if (groupOnlyIds.contains(a)) continue;
                   if (localDeleted.contains(a)) continue;
                   if (isLocalHaDeleted && (a == 'homeassistant_bot' || a.startsWith('ha_'))) continue;
                   if (!currentActive.contains(a)) {
@@ -1449,7 +1468,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     final activeIds = prefs.getStringList('active_chats') ?? [];
-    if (!activeIds.contains(canonicalRoomId)) {
+    if (!matchedContact.isGroupOnly && !activeIds.contains(canonicalRoomId)) {
       activeIds.add(canonicalRoomId);
       await prefs.setStringList('active_chats', activeIds);
     }
@@ -1782,6 +1801,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         notifContent = tr('📌 Termin: $taskTitle', '📌 Event: $taskTitle');
       }
       if (msgType == 'location') notifContent = tr('📍 Standort', '📍 Location');
+      if (msgType == 'file' || msgType == 'document') {
+        notifContent = decryptedText.trim().isNotEmpty
+            ? '📄 ${decryptedText.trim()}'
+            : tr('📄 Dokument', '📄 Document');
+      }
       if (msgType == 'group_invite') notifContent = tr('👥 Gruppeneinladung', '👥 Group invitation');
 
       showAppNotification(canonicalRoomId, displayTitle, notifContent);
@@ -2348,7 +2372,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? botResult.homeServer!
         : (botResult.url.isNotEmpty ? botResult.url : serverUrl);
 
-    final isPocketBase = (botResult.homeServer != null && botResult.homeServer!.isNotEmpty) ||
+    final isPocketBase = botResult.groupOnly ||
+        (botResult.homeServer != null && botResult.homeServer!.isNotEmpty) ||
         botResult.url.contains('pocket') ||
         botResult.url.endsWith(':8090') ||
         botResult.url == serverUrl;
@@ -2372,10 +2397,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         botResult.name,
         effectiveServer,
         isBot: true,
+        isGroupOnly: botResult.groupOnly,
         botToken: botResult.token,
         botKey: botResult.encryptionKey,
       );
-      if (mounted) {
+      if (mounted && !botResult.groupOnly) {
         _openRoom(botResult.id, botResult.name, effectiveServer);
       }
       return;
@@ -2386,7 +2412,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       botResult,
       onComplete: (botUrl) {
         _loadContactsAndChats();
-        if (mounted) {
+        if (mounted && !botResult.groupOnly) {
           _openRoom(botResult.id, botResult.name, botUrl);
         }
       },
@@ -2398,6 +2424,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String targetName,
     String targetHomeServer, {
     bool isBot = false,
+    bool isGroupOnly = false,
     String? botUrl,
     String? botToken,
     String? botKey,
@@ -2407,15 +2434,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       targetName,
       targetHomeServer,
       isBot: isBot,
+      isGroupOnly: isGroupOnly,
       botUrl: botUrl,
       botToken: botToken,
       botKey: botKey,
     );
-    final handshakeSuccess = await sendContactHandshake(targetId, targetHomeServer);
+    final handshakeSuccess = await sendContactHandshake(
+      targetId,
+      targetHomeServer,
+      overrideKey: botKey,
+    );
     
     final prefs = await SharedPreferences.getInstance();
     final activeIds = prefs.getStringList('active_chats') ?? [];
-    if (!activeIds.contains(targetId)) {
+    if (isGroupOnly) {
+      if (activeIds.remove(targetId)) {
+        await prefs.setStringList('active_chats', activeIds);
+      }
+    } else if (!activeIds.contains(targetId)) {
       activeIds.add(targetId);
       await prefs.setStringList('active_chats', activeIds);
     }
@@ -2427,9 +2463,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (handshakeSuccess) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(added 
-              ? tr('$targetName zu den Chats hinzugefügt!', '$targetName added to chats!') 
-              : tr('Verbindung mit $targetName aktualisiert!', 'Connection with $targetName updated!')),
+            content: Text(
+              isGroupOnly
+                  ? tr(
+                      '$targetName verbunden – wähle ihn beim Erstellen einer Gruppe aus!',
+                      '$targetName connected – select it when creating a group!',
+                    )
+                  : (added
+                      ? tr('$targetName zu den Chats hinzugefügt!', '$targetName added to chats!')
+                      : tr('Verbindung mit $targetName aktualisiert!', 'Connection with $targetName updated!')),
+            ),
           ),
         );
       } else {
@@ -2522,8 +2565,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               final targetId = parsed['id']?.toString() ?? '';
                               final targetName = parsed['name']?.toString() ?? '';
                               final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                              final rawGroupOnly = parsed['group_only'] ?? parsed['groupOnly'];
+                              final isGroupOnly = rawGroupOnly == true ||
+                                  rawGroupOnly?.toString().toLowerCase() == 'true' ||
+                                  rawGroupOnly?.toString() == '1';
+                              final isBotContact = parsed['is_bot'] == true || isGroupOnly;
+                              final contactBotKey = parsed['encryption_key']?.toString() ??
+                                  parsed['bot_key']?.toString() ??
+                                  parsed['key']?.toString();
                               if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                                await _handleContactScanSuccess(targetId, targetName, targetHomeServer);
+                                await _handleContactScanSuccess(
+                                  targetId,
+                                  targetName,
+                                  targetHomeServer,
+                                  isBot: isBotContact,
+                                  isGroupOnly: isGroupOnly,
+                                  botKey: (contactBotKey != null && contactBotKey.trim().isNotEmpty) ? contactBotKey.trim() : null,
+                                );
                               }
                             }
                           } catch (e) {
@@ -2678,8 +2736,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final targetId = parsed['id']?.toString() ?? '';
                 final targetName = parsed['name']?.toString() ?? '';
                 final targetHomeServer = parsed['home_server']?.toString() ?? serverUrl;
+                final rawGroupOnly = parsed['group_only'] ?? parsed['groupOnly'];
+                final isGroupOnly = rawGroupOnly == true ||
+                    rawGroupOnly?.toString().toLowerCase() == 'true' ||
+                    rawGroupOnly?.toString() == '1';
+                final isBotContact = parsed['is_bot'] == true || isGroupOnly;
+                final contactBotKey = parsed['encryption_key']?.toString() ??
+                    parsed['bot_key']?.toString() ??
+                    parsed['key']?.toString();
                 if (targetId.isNotEmpty && targetName.isNotEmpty) {
-                  await _handleContactScanSuccess(targetId, targetName, targetHomeServer);
+                  await _handleContactScanSuccess(
+                    targetId,
+                    targetName,
+                    targetHomeServer,
+                    isBot: isBotContact,
+                    isGroupOnly: isGroupOnly,
+                    botKey: (contactBotKey != null && contactBotKey.trim().isNotEmpty) ? contactBotKey.trim() : null,
+                  );
                 }
               } else if (parsed['action'] == 'adlos_group' || parsed['action'] == 'chad_group') {
                 final groupId = parsed['id']?.toString() ?? '';
@@ -2731,7 +2804,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildChatsTab() {
-    final activeContacts = _contacts.where((c) => _activeChatContactIds.contains(c.id)).toList();
+    final activeContacts = _contacts.where((c) => !c.isGroupOnly && _activeChatContactIds.contains(c.id)).toList();
     final itemCount = activeContacts.length;
 
     final theme = Theme.of(context);

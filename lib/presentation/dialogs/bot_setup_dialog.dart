@@ -321,23 +321,33 @@ Future<void> _showBotSetupModal(
                 cleanUrl,
                 isGroup: false,
                 isBot: true,
+                isGroupOnly: currentScanResult.groupOnly,
                 botUrl: cleanUrl,
                 botToken: finalToken.isNotEmpty ? finalToken : null,
                 botKey: finalKey.isNotEmpty ? finalKey : null,
               );
 
               final activeIds = prefs.getStringList('active_chats') ?? [];
-              if (!activeIds.contains(botId)) {
+              if (currentScanResult.groupOnly) {
+                if (activeIds.remove(botId)) {
+                  await prefs.setStringList('active_chats', activeIds);
+                }
+              } else if (!activeIds.contains(botId)) {
                 activeIds.add(botId);
                 await prefs.setStringList('active_chats', activeIds);
               }
 
-              final isPocketBase = (currentScanResult.homeServer != null && currentScanResult.homeServer!.isNotEmpty) ||
+              final isPocketBase = currentScanResult.groupOnly ||
+                  (currentScanResult.homeServer != null && currentScanResult.homeServer!.isNotEmpty) ||
                   cleanUrl.contains('pocket') ||
                   cleanUrl.endsWith(':8090') ||
                   cleanUrl == serverUrl;
               if (isPocketBase) {
-                await sendContactHandshake(botId, cleanUrl);
+                await sendContactHandshake(
+                  botId,
+                  cleanUrl,
+                  overrideKey: finalKey.isNotEmpty ? finalKey : null,
+                );
               }
 
               Navigator.pop(dialogContext);

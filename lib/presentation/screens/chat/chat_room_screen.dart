@@ -1033,6 +1033,70 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Future<void> _openEncryptedFile(String url, String fileName) async {
+    try {
+      String cleanPath = url.startsWith('file://') ? url.replaceFirst('file://', '') : url;
+      if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
+        final result = await OpenFilex.open(cleanPath);
+        if (result.type != ResultType.done) {
+          try {
+            await launchUrl(Uri.file(cleanPath), mode: LaunchMode.externalApplication);
+          } catch (_) {}
+        }
+        return;
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr('Dokument wird geladen...', 'Loading document...')),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+
+      final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final urlHash = sha256.convert(utf8.encode(url)).toString().substring(0, 12);
+      final tempDir = await getTemporaryDirectory();
+      final localFile = File('${tempDir.path}/${urlHash}_${safeName.isNotEmpty ? safeName : 'document.pdf'}');
+
+      if (!await localFile.exists()) {
+        final response = await http.get(Uri.parse(url));
+        if (response.statusCode == 200) {
+          final key = _roomKey ?? (await EncryptionHelper.getRoomKey(widget.roomId));
+          final rawBytes = response.bodyBytes;
+          // Keep plaintext PDFs intact if not encrypted, otherwise decrypt with room key
+          final isPlainPdf = rawBytes.length >= 4 &&
+              rawBytes[0] == 0x25 &&
+              rawBytes[1] == 0x50 &&
+              rawBytes[2] == 0x44 &&
+              rawBytes[3] == 0x46;
+          final outputBytes = (!isPlainPdf && key.isNotEmpty)
+              ? EncryptionHelper.decryptBytes(rawBytes, key, roomId: widget.roomId)
+              : rawBytes;
+          await localFile.writeAsBytes(outputBytes);
+        } else {
+          throw Exception('Download failed (Status: ${response.statusCode})');
+        }
+      }
+
+      final result = await OpenFilex.open(localFile.path);
+      if (result.type != ResultType.done) {
+        debugPrint("OpenFilex document result: ${result.message}");
+        try {
+          await launchUrl(Uri.file(localFile.path), mode: LaunchMode.externalApplication);
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Öffnen des Dokuments: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('Dokument konnte nicht geöffnet werden: $e', 'Document could not be opened: $e'))),
+        );
+      }
+    }
+  }
+
   void _sendTextMessage() {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
@@ -2509,6 +2573,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   onLongPress: () => _showMessageOptions(message, text, type: type, fileUrl: fileUrl),
                   onStartCall: (isVideo) => _startCall(isVideo: isVideo),
                   onPlayVideo: (fileUrl) => _playEncryptedVideo(fileUrl),
+                  onOpenFile: (fileUrl, fileName) => _openEncryptedFile(fileUrl, fileName),
                   onResetEncryptionKey: _resetKeysAndRescanQr,
                 );
               },

@@ -186,6 +186,7 @@ class ContactRepository implements IContactRepository {
     String? avatarBase64,
     String creatorId = '',
     bool isBot = false,
+    bool isGroupOnly = false,
     String? botUrl,
     String? botToken,
     String? botKey,
@@ -198,7 +199,7 @@ class ContactRepository implements IContactRepository {
       deletedChanged = true;
     }
     final isHa = id == 'homeassistant_bot' || isHomeAssistantContact(Contact(id: id, name: name, serverUrl: sUrl));
-    if (isHa || isBot) {
+    if (isHa || (isBot && !isGroupOnly)) {
       await prefs.setBool('ha_bot_deleted', false);
       await prefs.setBool('ha_chat_enabled', true);
       if (deleted.remove('homeassistant_bot')) deletedChanged = true;
@@ -210,7 +211,11 @@ class ContactRepository implements IContactRepository {
       await prefs.setStringList('deleted_contact_ids', deleted);
     }
     final activeIds = prefs.getStringList('active_chats') ?? [];
-    if (!activeIds.contains(id)) {
+    if (isGroupOnly) {
+      if (activeIds.remove(id)) {
+        await prefs.setStringList('active_chats', activeIds);
+      }
+    } else if (!activeIds.contains(id)) {
       activeIds.add(id);
       await prefs.setStringList('active_chats', activeIds);
     }
@@ -222,6 +227,7 @@ class ContactRepository implements IContactRepository {
           existing.serverUrl != sUrl ||
           existing.isGroup != isGroup ||
           existing.isBot != isBot ||
+          existing.isGroupOnly != isGroupOnly ||
           (botUrl != null && existing.botUrl != botUrl) ||
           (botToken != null && existing.botToken != botToken) ||
           (botKey != null && existing.botKey != botKey) ||
@@ -237,6 +243,7 @@ class ContactRepository implements IContactRepository {
           avatarBase64: avatarBase64 ?? existing.avatarBase64,
           creatorId: creatorId.isNotEmpty ? creatorId : existing.creatorId,
           isBot: isBot || existing.isBot,
+          isGroupOnly: isGroupOnly,
           botUrl: botUrl ?? existing.botUrl,
           botToken: botToken ?? existing.botToken,
           botKey: botKey ?? existing.botKey,
@@ -256,6 +263,7 @@ class ContactRepository implements IContactRepository {
       avatarBase64: avatarBase64,
       creatorId: creatorId,
       isBot: isBot,
+      isGroupOnly: isGroupOnly,
       botUrl: botUrl,
       botToken: botToken,
       botKey: botKey,
@@ -550,12 +558,14 @@ class ContactRepository implements IContactRepository {
       );
 
   @override
-  Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer) async {
+  Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer, {String? overrideKey}) async {
     final roomId = EncryptionHelper.deriveRoomId(myContactId, targetContactId);
     final roomIdAlt = EncryptionHelper.deriveRoomIdAlt(myContactId, targetContactId);
 
-    // Generate random key for E2EE
-    final generatedKey = EncryptionHelper.generateRandomKey();
+    // Reuse provided key (e.g. from bot QR code) or generate random key for E2EE
+    final generatedKey = (overrideKey != null && overrideKey.trim().isNotEmpty)
+        ? overrideKey.trim()
+        : EncryptionHelper.generateRandomKey();
     await EncryptionHelper.saveRoomKey(roomId, generatedKey);
     await EncryptionHelper.saveRoomKey(roomIdAlt, generatedKey);
     await EncryptionHelper.saveRoomKey(targetContactId, generatedKey);
@@ -691,6 +701,7 @@ Future<bool> addContact(
   String? avatarBase64,
   String creatorId = '',
   bool isBot = false,
+  bool isGroupOnly = false,
   String? botUrl,
   String? botToken,
   String? botKey,
@@ -703,6 +714,7 @@ Future<bool> addContact(
       avatarBase64: avatarBase64,
       creatorId: creatorId,
       isBot: isBot,
+      isGroupOnly: isGroupOnly,
       botUrl: botUrl,
       botToken: botToken,
       botKey: botKey,
@@ -739,8 +751,8 @@ Future<void> saveIncomingTaskForCalendar(
       roomId: roomId,
       photoBase64: photoBase64,
     );
-Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer) =>
-    ContactRepository.instance.sendContactHandshake(targetContactId, targetHomeServer);
+Future<bool> sendContactHandshake(String targetContactId, String targetHomeServer, {String? overrideKey}) =>
+    ContactRepository.instance.sendContactHandshake(targetContactId, targetHomeServer, overrideKey: overrideKey);
 Future<bool> updateContactServerUrl(String contactId, String newServerUrl) =>
     ContactRepository.instance.updateContactServerUrl(contactId, newServerUrl);
 Future<int> notifyContactsOfServerMigration(String newServerUrl, {String? oldServerUrl}) =>

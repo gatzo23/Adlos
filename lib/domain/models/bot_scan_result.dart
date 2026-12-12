@@ -9,6 +9,7 @@ class BotScanResult {
   final String? token;
   final String? webhookId;
   final String? encryptionKey;
+  final bool groupOnly;
 
   BotScanResult({
     required this.id,
@@ -18,6 +19,7 @@ class BotScanResult {
     this.token,
     this.webhookId,
     this.encryptionKey,
+    this.groupOnly = false,
   });
 }
 
@@ -87,6 +89,10 @@ BotScanResult? parseBotPayload(String scannedData) {
           parsed['key']?.toString() ??
           parsed['bot_key']?.toString() ??
           parsed['crypto_key']?.toString();
+      final rawGroupOnly = parsed['group_only'] ?? parsed['groupOnly'];
+      final groupOnly = rawGroupOnly == true ||
+          rawGroupOnly?.toString().toLowerCase() == 'true' ||
+          rawGroupOnly?.toString() == '1';
 
       // Standard Adlos Bot payload
       if (action == 'adlos_bot' || action == 'adlos_service' || type == 'bot' || type == 'service' || type == 'adlos_bot') {
@@ -98,6 +104,7 @@ BotScanResult? parseBotPayload(String scannedData) {
           token: (token != null && token.isNotEmpty) ? token : null,
           webhookId: (webhookId != null && webhookId.isNotEmpty) ? webhookId : null,
           encryptionKey: (encryptionKey != null && encryptionKey.trim().isNotEmpty) ? encryptionKey.trim() : null,
+          groupOnly: groupOnly,
         );
       }
 
@@ -132,6 +139,8 @@ BotScanResult? parseBotPayload(String scannedData) {
       final token = uri.queryParameters['token'] ?? uri.queryParameters['bot_token'];
       final webhookId = uri.queryParameters['webhook_id'];
       final key = uri.queryParameters['key'] ?? uri.queryParameters['encryption_key'];
+      final rawGroupOnly = uri.queryParameters['group_only'] ?? uri.queryParameters['groupOnly'];
+      final groupOnly = rawGroupOnly?.toLowerCase() == 'true' || rawGroupOnly == '1';
 
       return BotScanResult(
         id: id,
@@ -141,6 +150,7 @@ BotScanResult? parseBotPayload(String scannedData) {
         token: token,
         webhookId: webhookId,
         encryptionKey: key,
+        groupOnly: groupOnly,
       );
     } catch (_) {}
   }

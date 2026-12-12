@@ -88,13 +88,17 @@ class HomeViewModel extends ChangeNotifier {
         }
       }
 
-      // Veraltete Kontakt-IDs bereinigen
+      // Veraltete Kontakt-IDs und group-only Connectoren bereinigen
       final initialLength = activeIds.length;
       final contactIds = list.map((c) => c.id).toSet();
-      activeIds.removeWhere((id) => !contactIds.contains(id) && !list.any((c) => c.isGroup && c.id == id));
+      final groupOnlyIds = list.where((c) => c.isGroupOnly).map((c) => c.id).toSet();
+      activeIds.removeWhere((id) =>
+          groupOnlyIds.contains(id) ||
+          (!contactIds.contains(id) && !list.any((c) => c.isGroup && c.id == id)));
 
       bool activeChanged = activeIds.length != initialLength;
       for (final c in list) {
+        if (c.isGroupOnly) continue;
         if (!activeIds.contains(c.id)) {
           activeIds.add(c.id);
           activeChanged = true;
