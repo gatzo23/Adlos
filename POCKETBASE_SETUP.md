@@ -2,7 +2,7 @@
 
 Adlos ist standardmäßig sofort startklar mit `https://your-pocketbase.example.com`. Wenn du deinen **eigenen Relay-Server** (z. B. auf einem Raspberry Pi, Heimserver oder VPS) betreiben möchtest, bist du in **5 Minuten** fertig!
 
-> 💡 **Gut zu wissen:** Der PocketBase-Server speichert keine Klartext-Daten. Alle Nachrichten und Dateien sind auf den Endgeräten mit **AES-256-CBC** Ende-zu-Ende-verschlüsselt und werden nach der Zustellung automatisch wieder vom Server gelöscht (*Burn-after-Reading*).
+> 💡 **Gut zu wissen:** Der PocketBase-Server speichert keine Klartext-Daten. Alle Nachrichten und Dateien sind auf den Endgeräten mit **AES-256-GCM (AEAD)** Ende-zu-Ende-verschlüsselt und werden nach der Zustellung sowie serverseitig per TTL automatisch wieder vom Server gelöscht (*Burn-after-Reading*).
 
 ---
 
@@ -31,12 +31,18 @@ Adlos benötigt nur **eine einzige Tabelle (Collection)** namens `messages`:
 
 ---
 
-## 3. Zugriffsregeln (API Rules) freigeben
+## 3. Zugriffsregeln (API Rules) & Relay-Härtung (WICHTIG!)
 Damit die Adlos-Apps verschlüsselte Pakete ablegen, abrufen und nach dem Lesen sofort wieder löschen können:
 
 * Wechsle in der Collection `messages` oben auf den Reiter **API Rules**.
-* Klicke bei **allen 5 Regeln** (*List/Search*, *View*, *Create*, *Update*, *Delete*) jeweils auf **Set empty (Unlock)**, sodass dort überall **ein leeres Feld** (bzw. kein Schloss-Symbol mehr) steht.
-* Klicke unten rechts auf **Save changes**.
+* Schalte **List/Search**, **View**, **Create** und **Delete** frei (**Set empty / Unlock**), lasse **Update** gesperrt (`Locked` – verschlüsselte Nachrichten werden nie nachträglich bearbeitet).
+* **Zwingend für öffentliche Relays – `pb_hooks/security.pb.js` aktivieren:**
+  Kopiere [`pb_hooks/security.pb.js`](./pb_hooks/security.pb.js) in das `pb_hooks/`-Verzeichnis deiner PocketBase-Instanz. Dieser Hook erzwingt serverseitig:
+  * **Rate-Limiting** pro IP (`60/min`, konfigurierbar via `ADLOS_RATE_LIMIT_PER_MIN`) und pro Raum (`120/min`)
+  * **Anti-Scraping-Schutz:** Blockiert ungefilterte Listenabfragen ohne expliziten `room`-Filter
+  * **Feld- & Größenvalidierung:** Erlaubt nur gültige Raum-IDs, bekannte Nachrichtentypen und begrenzt Payload-Größen
+  * **Automatische TTL-Bereinigung (Zero-Storage):** Löscht Signaling-/Sync-Pakete nach **1 Stunde** und alle übrigen Nachrichten automatisch nach **24 Stunden** (`ADLOS_MESSAGE_TTL_HOURS`)
+  * *(Optional)* Privater Relay-Token über Umgebungsvariable `ADLOS_RELAY_SECRET` (`X-Adlos-Relay-Token`)
 
 ---
 
@@ -50,7 +56,7 @@ Damit die Adlos-Apps verschlüsselte Pakete ablegen, abrufen und nach dem Lesen 
 ---
 
 ## 5. Optional: per Docker starten (`docker-compose.yml`)
-Falls du lieber Docker nutzt, reicht diese minimale `docker-compose.yml`:
+Falls du lieber Docker nutzt, reicht diese `docker-compose.yml` (inkl. gemountetem `pb_hooks`-Ordner für Rate-Limiting & TTL-Cleanup):
 
 ```yaml
 services:
@@ -60,7 +66,11 @@ services:
     restart: unless-stopped
     ports:
       - "8090:8090"
+    environment:
+      - ADLOS_RATE_LIMIT_PER_MIN=60
+      - ADLOS_MESSAGE_TTL_HOURS=24
     volumes:
       - ./pb_data:/pb_data
+      - ./pb_hooks:/pb_hooks:ro
 ```
 Starten mit `docker compose up -d` und anschließend wie oben in **Schritt 2 & 3** einmalig die `messages`-Collection anlegen.

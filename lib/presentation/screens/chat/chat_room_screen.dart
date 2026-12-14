@@ -2297,7 +2297,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                         // 4. Remove room keys & pins
                         await prefs.remove('room_pin_${widget.roomId}');
                         await prefs.remove('room_delete_pin_${widget.roomId}');
-                        await prefs.remove('room_key_${widget.roomId}');
+                        await EncryptionHelper.clearRoomKeys([widget.roomId]);
 
                         // 5. If home assistant room, remove HA messages
                         if (widget.roomId == 'homeassistant_bot') {
@@ -2498,7 +2498,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                              sender.toLowerCase().contains('bot');
 
                 if (text.isNotEmpty && type != 'missed_call' && type != 'call_event') {
-                  final keyToUse = _roomKey ?? (isHa ? null : EncryptionHelper.deriveDeterministicRoomKey(widget.roomId));
+                  final keyToUse = _roomKey;
                   text = EncryptionHelper.decryptText(
                     text,
                     keyToUse,

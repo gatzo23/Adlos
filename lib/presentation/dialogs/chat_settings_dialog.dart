@@ -476,7 +476,11 @@ void showChatSettingsModal({
                   final prefs = await SharedPreferences.getInstance();
                   final curUrl = localContact?.botUrl ?? prefs.getString('ha_url') ?? serverUrl;
                   final curToken = localContact?.botToken ?? prefs.getString('ha_token') ?? '';
-                  final curKey = localContact?.botKey ?? prefs.getString('room_key_$roomId') ?? prefs.getString('room_key_homeassistant_bot') ?? '';
+                  final storedRoomKey = await EncryptionHelper.getRoomKey(roomId);
+                  final storedHaKey = storedRoomKey.isEmpty ? await EncryptionHelper.getRoomKey('homeassistant_bot') : '';
+                  final curKey = (localContact?.botKey != null && localContact!.botKey!.isNotEmpty)
+                      ? localContact.botKey!
+                      : (storedRoomKey.isNotEmpty ? storedRoomKey : storedHaKey);
                   final curName = localContact?.name ?? roomName;
                   final curId = localContact?.id ?? roomId;
                   if (context.mounted) {

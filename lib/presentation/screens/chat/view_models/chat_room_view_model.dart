@@ -115,9 +115,6 @@ class ChatRoomViewModel extends ChangeNotifier {
   Future<void> _loadRoomKey() async {
     if (isSelf) return;
     _roomKey = await EncryptionHelper.getRoomKey(roomId);
-    if (_roomKey == null || _roomKey!.isEmpty) {
-      _roomKey = EncryptionHelper.deriveDeterministicRoomKey(roomId);
-    }
   }
 
   Future<void> _loadContact() async {

@@ -22,9 +22,10 @@ Future<void> _showBotSetupModal(
   Function(String url)? onComplete,
 }) async {
   final prefs = await SharedPreferences.getInstance();
-  final existingKey = prefs.getString('room_key_${scanResult.id}') ??
-      prefs.getString('room_key_homeassistant_bot') ??
-      '';
+  final directKey = await EncryptionHelper.getRoomKey(scanResult.id);
+  final existingKey = directKey.isNotEmpty
+      ? directKey
+      : await EncryptionHelper.getRoomKey('homeassistant_bot');
   final TextEditingController nameController = TextEditingController(
     text: scanResult.name,
   );

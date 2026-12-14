@@ -879,9 +879,10 @@ class WebRTCCallManager {
   }) async {
     try {
       final roomKey = await EncryptionHelper.getRoomKey(roomId);
-      final keyToUse = roomKey.isNotEmpty ? roomKey : EncryptionHelper.deriveDeterministicRoomKey(roomId);
       final jsonPayload = jsonEncode(payload);
-      final encryptedText = EncryptionHelper.encryptText(jsonPayload, keyToUse);
+      final encryptedText = roomKey.isNotEmpty
+          ? EncryptionHelper.encryptText(jsonPayload, roomKey)
+          : jsonPayload;
       final targetUrl = targetServerUrl.isNotEmpty ? targetServerUrl : serverUrl;
       final client = PocketBaseManager.getClient(targetUrl);
 

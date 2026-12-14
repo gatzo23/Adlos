@@ -84,7 +84,7 @@ Future<void> handleIncomingPushRecord({
             }
             await prefs.setString('contacts_list', jsonEncode(decoded));
 
-            await prefs.setString('room_key_$roomId', roomKey);
+            await EncryptionHelper.saveRoomKey(roomId, roomKey);
 
             final activeIds = prefs.getStringList('active_chats') ?? [];
             if (!activeIds.contains(senderId)) {
@@ -106,7 +106,7 @@ Future<void> handleIncomingPushRecord({
 
     if (type == 'server_migration') {
       try {
-        final key = prefs.getString('room_key_$roomId') ?? '';
+        final key = await EncryptionHelper.getRoomKey(roomId);
         final encryptedText = record.getStringValue('text');
         final decrypted = (key.isNotEmpty) ? EncryptionHelper.decryptText(encryptedText, key, roomId: roomId) : encryptedText;
         final payload = jsonDecode(decrypted);

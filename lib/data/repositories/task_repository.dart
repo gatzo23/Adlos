@@ -148,7 +148,7 @@ class TaskRepository implements ITaskRepository {
             final raw = await File(cleanPath).readAsBytes();
             final key = (effectiveRoomKey != null && effectiveRoomKey.isNotEmpty)
                 ? effectiveRoomKey
-                : (effectiveRoomId != null ? EncryptionHelper.deriveDeterministicRoomKey(effectiveRoomId) : '');
+                : (effectiveRoomId != null ? await EncryptionHelper.getRoomKey(effectiveRoomId) : '');
             final decrypted = (key.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, key) : raw;
             effectivePhotoBase64 = base64Encode(decrypted);
           }

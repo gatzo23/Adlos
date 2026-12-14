@@ -43,19 +43,10 @@ class _EncryptedImageState extends State<EncryptedImage> {
     if (widget.roomKey.trim().isNotEmpty) {
       keys.add(widget.roomKey.trim());
     }
-    for (final k in prefs.getKeys()) {
-      if (k.startsWith('room_key_')) {
-        final v = prefs.getString(k)?.trim() ?? '';
-        if (v.isNotEmpty) keys.add(v);
-      }
-    }
-    final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
-    for (final haRoom in ['homeassistant_bot', 'home_assistant_local', 'homeassistant', '2bca4626a423e82', '322590c86f38827']) {
-      keys.add(EncryptionHelper.deriveDeterministicRoomKey(haRoom));
-      if (savedMyId.isNotEmpty) {
-        keys.add(EncryptionHelper.deriveDeterministicRoomKey(EncryptionHelper.deriveRoomId(haRoom, savedMyId)));
-        keys.add(EncryptionHelper.deriveDeterministicRoomKey(EncryptionHelper.deriveRoomIdAlt(haRoom, savedMyId)));
-      }
+    final storedKeys = await EncryptionHelper.getAllRoomKeys();
+    for (final v in storedKeys.values) {
+      final clean = v.trim();
+      if (clean.isNotEmpty) keys.add(clean);
     }
     return keys.toSet().toList();
   }

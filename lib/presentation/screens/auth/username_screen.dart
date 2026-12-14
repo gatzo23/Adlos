@@ -391,7 +391,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
       }
       
       for (final entry in roomKeys.entries) {
-        await prefs.setString('room_key_${entry.key}', entry.value.toString());
+        await EncryptionHelper.saveRoomKey(entry.key, entry.value.toString());
       }
 
       final myAvatar = data['my_avatar_base64']?.toString() ?? '';

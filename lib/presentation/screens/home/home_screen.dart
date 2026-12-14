@@ -2222,27 +2222,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
                     final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
 
-                    final Map<String, String> roomKeys = {};
+                    final Map<String, String> roomKeys = await EncryptionHelper.getAllRoomKeys();
                     final Map<String, List<Map<String, dynamic>>> chatHistory = {};
 
-                    final allPrefKeys = prefs.getKeys();
-                    for (final k in allPrefKeys) {
-                      if (k.startsWith('room_key_')) {
-                        final rId = k.replaceFirst('room_key_', '');
-                        final val = prefs.getString(k)?.trim() ?? '';
-                        if (val.isNotEmpty) {
-                          roomKeys[rId] = val;
-                        }
+                    final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
+                    if (effectiveContactId.isNotEmpty) {
+                      final syncKey = await EncryptionHelper.getRoomKey('sync_$effectiveContactId');
+                      if (syncKey.isNotEmpty) {
+                        roomKeys['sync_$effectiveContactId'] = syncKey;
                       }
                     }
-
-                    final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
                     for (final c in contacts) {
                       final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
                           ? c.id
                           : (c.isSelf ? 'self_$effectiveContactId' : EncryptionHelper.deriveRoomId(effectiveContactId, c.id));
-                      final key = prefs.getString('room_key_$roomId');
-                      if (key != null && key.isNotEmpty) {
+                      final key = await EncryptionHelper.getRoomKey(roomId);
+                      if (key.isNotEmpty) {
                         roomKeys[roomId] = key;
                       }
                       try {

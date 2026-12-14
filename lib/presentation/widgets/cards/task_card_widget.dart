@@ -120,10 +120,7 @@ class TaskCardWidget extends StatelessWidget {
     final List assignedTo = taskData['assignedTo'] is List ? taskData['assignedTo'] : [];
     final taskRoomKey = (taskData['room_key']?.toString().isNotEmpty == true ? taskData['room_key']?.toString() : null) ??
         (taskData['roomKey']?.toString().isNotEmpty == true ? taskData['roomKey']?.toString() : null);
-    final effectiveRoomKey = taskRoomKey ??
-        ((roomKey != null && roomKey!.isNotEmpty)
-            ? roomKey!
-            : (roomId != null ? EncryptionHelper.deriveDeterministicRoomKey(roomId!) : ''));
+    final effectiveRoomKey = taskRoomKey ?? ((roomKey != null && roomKey!.isNotEmpty) ? roomKey! : '');
 
     final pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
     final taskFileUrl = taskData['fileUrl']?.toString() ?? taskData['file_url']?.toString() ?? '';

@@ -331,10 +331,7 @@ class ContactRepository implements IContactRepository {
 
     for (final contact in nonGroupContacts) {
       final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
-      final savedKey = await EncryptionHelper.getRoomKey(directRoomId);
-      final directKey = savedKey.isNotEmpty
-          ? savedKey
-          : EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+      final directKey = await EncryptionHelper.getRoomKey(directRoomId);
 
       final payload = {
         'action': 'avatar_update',
@@ -645,10 +642,7 @@ class ContactRepository implements IContactRepository {
 
     for (final contact in targetContacts) {
       final directRoomId = contact.isGroup ? contact.id : EncryptionHelper.deriveRoomId(myId, contact.id);
-      final savedKey = await EncryptionHelper.getRoomKey(directRoomId);
-      final directKey = savedKey.isNotEmpty
-          ? savedKey
-          : EncryptionHelper.deriveDeterministicRoomKey(directRoomId);
+      final directKey = await EncryptionHelper.getRoomKey(directRoomId);
 
       final payload = jsonEncode({
         'action': 'server_migration',

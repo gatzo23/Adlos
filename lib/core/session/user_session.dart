@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../crypto/encryption_helper.dart';
 
 class UserSession extends ChangeNotifier {
   static final UserSession instance = UserSession();
@@ -69,6 +70,7 @@ class UserSession extends ChangeNotifier {
     final p = prefs ?? await SharedPreferences.getInstance();
     await p.remove('username');
     await p.remove('my_contact_id');
+    await EncryptionHelper.clearAllRoomKeys();
     _myUsername = "";
     _myContactId = "";
     _myUsernameHistory.clear();

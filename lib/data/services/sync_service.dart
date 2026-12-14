@@ -133,19 +133,13 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
     final activeChats = prefs.getStringList('active_chats') ?? [];
     final avatarBase64 = prefs.getString('my_avatar_base64') ?? '';
 
-    final Map<String, String> roomKeys = {};
+    final Map<String, String> roomKeys = await EncryptionHelper.getAllRoomKeys();
     final Map<String, List<Map<String, dynamic>>> recentHistory = {};
     final List<_MediaSyncCandidate> mediaCandidates = [];
 
-    final allPrefKeys = prefs.getKeys();
-    for (final k in allPrefKeys) {
-      if (k.startsWith('room_key_')) {
-        final rId = k.replaceFirst('room_key_', '');
-        final val = prefs.getString(k)?.trim() ?? '';
-        if (val.isNotEmpty) {
-          roomKeys[rId] = val;
-        }
-      }
+    final syncKeyForExport = await EncryptionHelper.getRoomKey('sync_$cId');
+    if (syncKeyForExport.isNotEmpty) {
+      roomKeys['sync_$cId'] = syncKeyForExport;
     }
 
     for (final c in contacts) {
@@ -155,8 +149,8 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
       final roomId = (isHaContact || c.isGroup || c.isBot)
           ? c.id
           : (c.isSelf ? 'self_$cId' : EncryptionHelper.deriveRoomId(cId, c.id));
-      final key = prefs.getString('room_key_$roomId');
-      if (key != null && key.isNotEmpty) {
+      final key = await EncryptionHelper.getRoomKey(roomId);
+      if (key.isNotEmpty) {
         roomKeys[roomId] = key;
       }
       if (includeHistory) {
