@@ -156,16 +156,14 @@ class ChatInputBar extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               controller.text.trim().isEmpty && !isEditing
-                  ? (isBotRoom
-                      ? const SizedBox.shrink()
-                      : IconButton.filled(
-                          onPressed: onToggleRecord,
-                          icon: Icon(isRecording ? Icons.stop : Icons.mic),
-                          style: IconButton.styleFrom(
-                            backgroundColor: isRecording ? Colors.red : cs.primary,
-                            foregroundColor: cs.onPrimary,
-                          ),
-                        ))
+                  ? IconButton.filled(
+                      onPressed: onToggleRecord,
+                      icon: Icon(isRecording ? Icons.stop : Icons.mic),
+                      style: IconButton.styleFrom(
+                        backgroundColor: isRecording ? Colors.red : cs.primary,
+                        foregroundColor: cs.onPrimary,
+                      ),
+                    )
                   : IconButton.filled(
                       onPressed: onSend,
                       icon: Icon(isEditing ? Icons.check : Icons.send),
