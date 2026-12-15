@@ -38,6 +38,7 @@ import '../../../core/notifications/notification_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/media_save_service.dart';
+import '../../../core/services/document_scanner_service.dart';
 import '../../../core/utils/message_timestamp_utils.dart';
 import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -2057,12 +2058,224 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              if (DocumentScannerService.isSupported) ...[
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    Expanded(
+                      child: _buildAttachmentGridItem(
+                        icon: Icons.document_scanner_rounded,
+                        gradient: const [Color(0xFF6366F1), Color(0xFF4F46E5)],
+                        label: tr('Dokument (PDF)', 'Scan PDF'),
+                        onTap: () {
+                          Navigator.pop(context);
+                          _scanAndSendDocument();
+                        },
+                      ),
+                    ),
+                    const Expanded(child: SizedBox.shrink()),
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
             ],
           ),
         ),
       );
       },
     );
+  }
+
+  Future<void> _scanAndSendDocument() async {
+    try {
+      final scanned = await DocumentScannerService.scanToPdf(
+        pageLimit: 20,
+        allowGallery: true,
+      );
+      if (scanned == null || !mounted) return;
+
+      final pdfFile = File(scanned.path);
+      if (!await pdfFile.exists()) return;
+      final pdfBytes = await pdfFile.readAsBytes();
+      if (pdfBytes.isEmpty) return;
+
+      final now = DateTime.now();
+      final ts =
+          '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+      final displayFilename = 'Scan_$ts.pdf';
+
+      if (_isSelfRoom) {
+        if (mounted) {
+          setState(() {
+            _isUploading = true;
+            _uploadProgress = 0.5;
+            _uploadStatusText = tr('PDF wird lokal gespeichert...', 'Saving PDF locally...');
+          });
+        }
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final savedPdf = File('$mediaDir/$displayFilename');
+        await savedPdf.writeAsBytes(pdfBytes);
+
+        final localMsg = LocalChatMessage(
+          id: 'self_${DateTime.now().millisecondsSinceEpoch}',
+          roomId: widget.roomId,
+          sender: myUsername.isNotEmpty ? myUsername : 'Du',
+          type: 'file',
+          text: displayFilename,
+          fileLocalPath: savedPdf.path,
+          created: DateTime.now().toUtc().toIso8601String(),
+          updated: DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+        if (mounted) {
+          setState(() {
+            _isUploading = false;
+          });
+        }
+        mirrorOutgoingMessageToSyncRoom(
+          targetRoomId: widget.roomId,
+          originalMessageId: localMsg.id,
+          type: 'file',
+          text: displayFilename,
+          sender: myUsername.isNotEmpty ? myUsername : 'Du',
+          created: localMsg.created,
+          mediaBytes: pdfBytes,
+          fileName: displayFilename,
+        );
+        try {
+          await pdfFile.delete();
+        } catch (_) {}
+        return;
+      }
+
+      if (mounted) {
+        setState(() {
+          _isUploading = true;
+          _uploadProgress = 0.2;
+          _uploadStatusText = tr('PDF wird verschlüsselt...', 'Encrypting PDF...');
+        });
+      }
+
+      File? tempEncFile;
+      http.MultipartFile multipartFile;
+      String textField = displayFilename;
+
+      if (_roomKey != null && _roomKey!.isNotEmpty) {
+        final encryptedBytes = EncryptionHelper.encryptBytes(pdfBytes, _roomKey!);
+        final tempDir = await getTemporaryDirectory();
+        tempEncFile = File('${tempDir.path}/enc_$displayFilename');
+        await tempEncFile.writeAsBytes(encryptedBytes);
+        multipartFile = await http.MultipartFile.fromPath(
+          'file',
+          tempEncFile.path,
+          filename: displayFilename,
+          contentType: MediaType('application', 'pdf'),
+        );
+        textField = EncryptionHelper.encryptText(displayFilename, _roomKey!);
+      } else {
+        multipartFile = await http.MultipartFile.fromPath(
+          'file',
+          pdfFile.path,
+          filename: displayFilename,
+          contentType: MediaType('application', 'pdf'),
+        );
+      }
+
+      try {
+        final newRecord = await _uploadMessageRecord(
+          serverUrl: widget.serverUrl,
+          fields: {
+            'room': widget.roomId,
+            'type': 'file',
+            'sender': myUsername,
+            'text': textField,
+          },
+          file: multipartFile,
+          onProgress: (prog, sent, total) {
+            if (mounted) {
+              setState(() {
+                _uploadProgress = 0.2 + (prog * 0.75);
+                final percent = (prog * 100).toInt();
+                _uploadStatusText = tr(
+                  'PDF wird hochgeladen... $percent%',
+                  'Uploading PDF... $percent%',
+                );
+              });
+            }
+          },
+        );
+
+        final mediaDir = await ChatDatabaseHelper.getLocalMediaDirectory();
+        final localSavedFile = File('$mediaDir/${newRecord.id}_$displayFilename');
+        await localSavedFile.writeAsBytes(pdfBytes);
+
+        final createdVal = newRecord.getStringValue('created');
+        final updatedVal = newRecord.getStringValue('updated');
+        final localMsg = LocalChatMessage(
+          id: newRecord.id,
+          roomId: widget.roomId,
+          sender: myUsername,
+          type: 'file',
+          text: displayFilename,
+          fileLocalPath: localSavedFile.path,
+          created: createdVal.isNotEmpty
+              ? createdVal
+              : DateTime.now().toUtc().toIso8601String(),
+          updated: updatedVal.isNotEmpty
+              ? updatedVal
+              : DateTime.now().toUtc().toIso8601String(),
+          isMe: 1,
+          isRead: 1,
+        );
+        await ChatDatabaseHelper.instance.insertOrUpdateMessage(localMsg);
+        _loadMessages();
+        globalMessageStream.add(newRecord);
+
+        mirrorOutgoingMessageToSyncRoom(
+          targetRoomId: widget.roomId,
+          originalMessageId: newRecord.id,
+          type: 'file',
+          text: displayFilename,
+          sender: myUsername,
+          created: localMsg.created,
+          mediaBytes: pdfBytes,
+          fileName: displayFilename,
+        );
+      } finally {
+        if (tempEncFile != null) {
+          try {
+            await tempEncFile.delete();
+          } catch (_) {}
+        }
+        try {
+          await pdfFile.delete();
+        } catch (_) {}
+        if (mounted) {
+          setState(() {
+            _isUploading = false;
+            _uploadProgress = 0.0;
+            _uploadStatusText = '';
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Fehler beim Dokumentenscan: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tr('Dokumentenscan fehlgeschlagen: $e', 'Document scan failed: $e'),
+            ),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildAttachmentGridItem({

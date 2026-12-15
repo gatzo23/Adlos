@@ -1,5 +1,6 @@
 package com.kaitech.adlos
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
@@ -7,6 +8,12 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,6 +24,8 @@ class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.kaitech.adlos/interlocking"
     private var methodChannel: MethodChannel? = null
     private var pendingSharedMedia: List<Map<String, Any?>>? = null
+    private var pendingScanResult: MethodChannel.Result? = null
+    private lateinit var documentScannerLauncher: ActivityResultLauncher<IntentSenderRequest>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,6 +34,45 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+        documentScannerLauncher = registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { activityResult ->
+            val callback = pendingScanResult
+            pendingScanResult = null
+            if (callback == null) return@registerForActivityResult
+
+            if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
+                callback.success(null)
+                return@registerForActivityResult
+            }
+
+            try {
+                val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(activityResult.data)
+                val pdf = scanResult?.pdf
+                if (pdf == null) {
+                    callback.error("NO_PDF", "Kein PDF vom Dokumentenscanner erhalten.", null)
+                    return@registerForActivityResult
+                }
+                val outFile = File(cacheDir, "scan_${System.currentTimeMillis()}.pdf")
+                contentResolver.openInputStream(pdf.uri)?.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (outFile.exists() && outFile.length() > 0) {
+                    callback.success(
+                        mapOf(
+                            "path" to outFile.absolutePath,
+                            "pageCount" to pdf.pageCount
+                        )
+                    )
+                } else {
+                    callback.error("EMPTY_PDF", "Gescanntes PDF konnte nicht gespeichert werden.", null)
+                }
+            } catch (e: Exception) {
+                callback.error("SCAN_ERROR", e.message ?: "Unbekannter Scan-Fehler", null)
+            }
+        }
         handleShareIntent(intent)
     }
 
@@ -157,6 +205,45 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = channel
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "scanDocumentPdf" -> {
+                    if (pendingScanResult != null) {
+                        result.error("SCAN_IN_PROGRESS", "Dokumentenscan läuft bereits.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val pageLimit = (call.argument<Number>("pageLimit")?.toInt() ?: 20).coerceIn(1, 50)
+                        val allowGallery = call.argument<Boolean>("allowGallery") ?: true
+                        val options = GmsDocumentScannerOptions.Builder()
+                            .setGalleryImportAllowed(allowGallery)
+                            .setPageLimit(pageLimit)
+                            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+                            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                            .build()
+
+                        val scanner = GmsDocumentScanning.getClient(options)
+                        pendingScanResult = result
+                        scanner.getStartScanIntent(this)
+                            .addOnSuccessListener { intentSender ->
+                                try {
+                                    documentScannerLauncher.launch(
+                                        IntentSenderRequest.Builder(intentSender).build()
+                                    )
+                                } catch (e: Exception) {
+                                    val cb = pendingScanResult
+                                    pendingScanResult = null
+                                    cb?.error("LAUNCH_FAILED", e.message, null)
+                                }
+                            }
+                            .addOnFailureListener { e ->
+                                val cb = pendingScanResult
+                                pendingScanResult = null
+                                cb?.error("SCANNER_UNAVAILABLE", e.message, null)
+                            }
+                    } catch (e: Exception) {
+                        pendingScanResult = null
+                        result.error("SCANNER_INIT_ERROR", e.message, null)
+                    }
+                }
                 "consumeSharedMedia" -> {
                     val media = pendingSharedMedia
                     pendingSharedMedia = null
