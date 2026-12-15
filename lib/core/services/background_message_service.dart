@@ -21,6 +21,40 @@ import '../config/relay_config.dart';
 import '../crypto/encryption_helper.dart';
 import 'audio_autoplay_service.dart';
 
+/// Resolves the room encryption key in a background isolate by checking the exact
+/// roomId, both derived room IDs ('_' and '__'), the contactId itself, and warming
+/// the in-memory room key cache from SecureKeyStore as a last resort.
+Future<String> _resolveBackgroundRoomKey(
+  String roomId,
+  String? contactId,
+  String myContactId,
+) async {
+  final candidates = <String>[roomId];
+  final cId = (contactId ?? '').trim();
+  final myId = myContactId.trim();
+  if (cId.isNotEmpty) {
+    if (myId.isNotEmpty) {
+      candidates.add(EncryptionHelper.deriveRoomId(myId, cId));
+      candidates.add(EncryptionHelper.deriveRoomIdAlt(myId, cId));
+    }
+    candidates.add(cId);
+  }
+
+  for (final cand in candidates.toSet()) {
+    if (cand.isEmpty) continue;
+    final key = await EncryptionHelper.getRoomKey(cand);
+    if (key.isNotEmpty) {
+      EncryptionHelper.cacheRoomKey(roomId, key);
+      return key;
+    }
+  }
+
+  // Warm the background isolate's room key cache so EncryptionHelper.decryptText
+  // can try all stored keys if the room uses an alias/legacy ID.
+  await EncryptionHelper.getAllRoomKeys();
+  return '';
+}
+
 @pragma('vm:entry-point')
 Future<void> handleIncomingPushRecord({
   required RecordModel record,
@@ -206,12 +240,12 @@ Future<void> handleIncomingPushRecord({
     }
     if (typeVal == 'call_offer') {
       final rawText = record.getStringValue('text');
-      final roomKey = await EncryptionHelper.getRoomKey(roomId);
+      final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
       String callerName = roomName;
       bool isVideo = false;
-      if (rawText.isNotEmpty && roomKey.isNotEmpty) {
+      if (rawText.isNotEmpty) {
         try {
-          final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+          final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId, contactId: contactId ?? currentBgContactId);
           final payload = jsonDecode(decrypted);
           if (payload is Map<String, dynamic>) {
             callerName = payload['callerName']?.toString() ?? roomName;
@@ -253,13 +287,22 @@ Future<void> handleIncomingPushRecord({
 
     String content = 'Neue Nachricht';
     final rawText = record.getStringValue('text');
-    final roomKey = await EncryptionHelper.getRoomKey(roomId);
+    final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
     String decryptedText = rawText;
     if (rawText.isNotEmpty) {
       try {
-        decryptedText = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId, contactId: currentBgContactId);
+        decryptedText = EncryptionHelper.decryptText(
+          rawText,
+          roomKey,
+          roomId: roomId,
+          contactId: (contactId != null && contactId.isNotEmpty) ? contactId : currentBgContactId,
+        );
       } catch (_) {
         decryptedText = rawText;
+      }
+      // Never display raw ciphertext (v2:... or base64:base64) in the notification popup
+      if (EncryptionHelper.looksEncrypted(decryptedText)) {
+        decryptedText = '';
       }
     }
 
