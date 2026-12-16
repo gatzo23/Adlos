@@ -39,6 +39,7 @@ import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/media_save_service.dart';
 import '../../../core/services/document_scanner_service.dart';
+import '../../../core/services/time_tracking_service.dart';
 import '../../../core/utils/message_timestamp_utils.dart';
 import '../../../core/utils/video_thumbnail_helper.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -48,6 +49,7 @@ import '../../widgets/audio_bubble.dart';
 import '../../widgets/encrypted_image.dart';
 import '../../widgets/cards/task_card_widget.dart';
 import '../../widgets/cards/group_invite_card_widget.dart';
+import '../../widgets/time_tracking_bar.dart';
 import '../../dialogs/task_dialogs.dart';
 import '../../dialogs/bot_setup_dialog.dart';
 import '../../dialogs/chat_settings_dialog.dart';
@@ -125,6 +127,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   Contact? _localContact;
+  bool _hasDropBot = false;
+  bool _timeTrackingEnabled = true;
   StreamSubscription? _haStreamSubscription;
   http.Client? _haHttpClient;
   Timer? _haReconnectTimer;
@@ -303,6 +307,37 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Future<void> _refreshTimeTrackingVisibility() async {
+    if (!widget.isGroup) return;
+    final enabled = await TimeTrackingService.isEnabled();
+    var hasDrop = await TimeTrackingService.isDropBotRoom(widget.roomId);
+
+    if (!hasDrop && messages.isNotEmpty) {
+      final contacts = await getContacts();
+      final dropBotNames = contacts
+          .where((c) => c.isGroupOnly || (c.isBot && c.name.toLowerCase().contains('drop')))
+          .map((c) => c.name.toLowerCase())
+          .toSet();
+      for (final m in messages) {
+        final sender = m.getStringValue('sender').toLowerCase();
+        if (dropBotNames.contains(sender) || sender.contains('adlos-drop') || sender.contains('drop')) {
+          hasDrop = true;
+          break;
+        }
+      }
+      if (hasDrop) {
+        await TimeTrackingService.registerDropBotRoom(widget.roomId);
+      }
+    }
+
+    if (mounted && (_hasDropBot != hasDrop || _timeTrackingEnabled != enabled)) {
+      setState(() {
+        _hasDropBot = hasDrop;
+        _timeTrackingEnabled = enabled;
+      });
+    }
+  }
+
   void _checkPinProtection() async {
     final prefs = await SharedPreferences.getInstance();
     final savedPin = prefs.getString('room_pin_${widget.roomId}') ?? '';
@@ -343,6 +378,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     super.initState();
     currentlyOpenChatRoomId = widget.roomId;
     _loadLocalContact();
+    _refreshTimeTrackingVisibility();
+    TimeTrackingService.revision.addListener(_refreshTimeTrackingVisibility);
     _checkPinProtection();
     _loadRoomKey();
     _loadMessages();
@@ -397,6 +434,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
     _messageController.dispose();
     _pinInputController.dispose();
+    TimeTrackingService.revision.removeListener(_refreshTimeTrackingVisibility);
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
     _pollingTimer?.cancel();
@@ -796,6 +834,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         setState(() {
           messages = _deduplicateMessages(localMsgs.map((m) => m.toRecordModel()).toList());
         });
+        if (widget.isGroup && !_hasDropBot && messages.isNotEmpty) {
+          _refreshTimeTrackingVisibility();
+        }
       }
       await ChatDatabaseHelper.instance.markRoomAsRead(widget.roomId);
       if (_isBotRoom) {
@@ -2674,6 +2715,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       ),
       body: Column(
         children: [
+          if (widget.isGroup && _hasDropBot && _timeTrackingEnabled)
+            TimeTrackingBar(
+              roomId: widget.roomId,
+              roomName: widget.roomName,
+              employeeName: myUsername.isNotEmpty ? myUsername : 'Mitarbeiter',
+              onSendCommand: (cmd) => _sendMessagePayload(cmd),
+            ),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.all(16),

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
+import '../../core/services/time_tracking_service.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -151,6 +152,12 @@ void showCreateGroupDialog({
 
                 // Invite selected contacts
                 final selectedContacts = candidateContacts.where((c) => selectedContactIds.contains(c.id)).toList();
+                final hasDropBot = selectedContacts.any((c) =>
+                    c.isGroupOnly ||
+                    (c.isBot && c.name.toLowerCase().contains('drop')));
+                if (hasDropBot) {
+                  await TimeTrackingService.registerDropBotRoom(groupId);
+                }
                 final mySenderName = getSavedUsername(prefs);
                 final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : tr('Gruppen-Ersteller', 'Group Creator'));
 
@@ -167,6 +174,7 @@ void showCreateGroupDialog({
                     'group_key': groupKey,
                     'home_server': serverUrl,
                     'invited_by': effectiveSender,
+                    if (hasDropBot) 'has_drop_bot': true,
                   };
 
                   final jsonPayload = jsonEncode(invitePayload);

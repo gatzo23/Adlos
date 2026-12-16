@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/services/time_tracking_service.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/sync_service.dart';
 
@@ -34,10 +35,14 @@ class GroupInviteCardWidget extends StatelessWidget {
     final groupKey = data['group_key']?.toString() ?? '';
     final homeServer = data['home_server']?.toString() ?? '';
     final invitedBy = data['invited_by']?.toString() ?? '';
+    final hasDropBot = data['has_drop_bot'] == true;
 
     if (groupId.isNotEmpty && groupKey.isNotEmpty) {
       EncryptionHelper.saveRoomKey(groupId, groupKey);
       addContact(groupId, groupName, homeServer, isGroup: true);
+      if (hasDropBot) {
+        TimeTrackingService.registerDropBotRoom(groupId);
+      }
     }
 
     return Container(

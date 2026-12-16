@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/services/audio_autoplay_service.dart';
+import '../../core/services/time_tracking_service.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -331,6 +332,14 @@ Future<void> showAddContactsToGroupDialog({
                         final mySenderName = getSavedUsername(prefs);
                         final effectiveSender = mySenderName.isNotEmpty ? mySenderName : (myUsername.isNotEmpty ? myUsername : tr('Gruppenmitglied', 'Group member'));
 
+                        final invitedDropBot = selectedContacts.any((c) =>
+                            c.isGroupOnly ||
+                            (c.isBot && c.name.toLowerCase().contains('drop')));
+                        if (invitedDropBot) {
+                          await TimeTrackingService.registerDropBotRoom(roomId);
+                        }
+                        final roomHasDropBot = invitedDropBot || await TimeTrackingService.isDropBotRoom(roomId);
+
                         for (final contact in selectedContacts) {
                           final directRoomId = EncryptionHelper.deriveRoomId(myContactId, contact.id);
                           final directKey = (contact.botKey != null && contact.botKey!.trim().isNotEmpty)
@@ -344,6 +353,7 @@ Future<void> showAddContactsToGroupDialog({
                             'group_key': effectiveGroupKey,
                             'home_server': serverUrl,
                             'invited_by': effectiveSender,
+                            if (roomHasDropBot) 'has_drop_bot': true,
                           };
 
                           final jsonPayload = jsonEncode(invitePayload);

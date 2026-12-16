@@ -7,10 +7,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/config/relay_config.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
+import '../../core/services/time_tracking_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../domain/models/contact.dart';
 import '../screens/auth/app_lock_screen.dart';
+import '../widgets/time_tracking_bar.dart';
 
 /// Dialog zum Einrichten oder Ändern des Kopplungs-PINs (für Web & Desktop)
 void showSetOrChangePinDialog(
@@ -624,6 +626,72 @@ void showAppSettingsDialog({
                             appLockStateNotifier.value = enable;
                             setDialogState(() {});
                           },
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              Text(
+                tr('Arbeitszeiterfassung (Adlos Work)', 'Work Time Tracking (Adlos Work)'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              const SizedBox(height: 8),
+              StatefulBuilder(
+                builder: (ttCtx, setTtState) {
+                  return FutureBuilder<bool>(
+                    future: TimeTrackingService.isEnabled(),
+                    builder: (ctx, snap) {
+                      final isTtOn = snap.data ?? true;
+                      return Container(
+                        decoration: BoxDecoration(
+                          color: ac.surfaceAlt,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: ac.borderSubtle),
+                        ),
+                        child: Column(
+                          children: [
+                            SwitchListTile(
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              secondary: Icon(Icons.timer_outlined, color: ac.accent, size: 26),
+                              title: Text(
+                                tr('Zeiterfassungs-Leiste in Drop-Räumen', 'Time tracking bar in Drop rooms'),
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text(
+                                tr(
+                                  'Zeigt Start, Pause und Feierabend automatisch oben in Baustellen-/Projekt-Räumen mit adlos-drop an.',
+                                  'Automatically displays Start, Break, and Clock-out buttons in project rooms with adlos-drop.',
+                                ),
+                                style: TextStyle(fontSize: 11, color: ac.textSecondary),
+                              ),
+                              value: isTtOn,
+                              activeThumbColor: ac.accent,
+                              onChanged: (bool val) async {
+                                await TimeTrackingService.setEnabled(val);
+                                setTtState(() {});
+                              },
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.assignment_outlined, size: 18),
+                                  label: Text(tr('Mein Monatsnachweis (Stundenzettel)', 'My Monthly Timesheet')),
+                                  onPressed: () {
+                                    showMonthlyTimesheetDialog(
+                                      context,
+                                      employeeName: myUsername.isNotEmpty ? myUsername : 'Mitarbeiter',
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       );
                     },
