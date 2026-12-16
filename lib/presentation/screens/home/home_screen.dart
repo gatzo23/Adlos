@@ -1473,31 +1473,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList('active_chats', activeIds);
     }
 
-    var key = await EncryptionHelper.getRoomKey(incomingRoomId);
-    if (key == null && matchedContact != null) {
-      key = await EncryptionHelper.getRoomKey(matchedContact.id);
-      if (key == null && canonicalRoomId != incomingRoomId) {
-        key = await EncryptionHelper.getRoomKey(canonicalRoomId);
-      }
-      if (key == null) {
-        key = await EncryptionHelper.getRoomKey(EncryptionHelper.deriveRoomId(curContactId, matchedContact.id));
-      }
-      if (key == null) {
-        key = await EncryptionHelper.getRoomKey(EncryptionHelper.deriveRoomIdAlt(curContactId, matchedContact.id));
-      }
-      if (key == null && myUsername.isNotEmpty) {
-        key = await EncryptionHelper.getRoomKey(EncryptionHelper.deriveRoomId(myUsername, matchedContact.id));
-      }
-      if (key == null && myUsername.isNotEmpty) {
-        key = await EncryptionHelper.getRoomKey(EncryptionHelper.deriveRoomIdAlt(myUsername, matchedContact.id));
-      }
-      if (key == null && isHomeAssistantContact(matchedContact, prefs)) {
-        key = await EncryptionHelper.getRoomKey('homeassistant_bot');
-        if (key == null) key = await EncryptionHelper.getRoomKey('ha_b1dcf8d89e4c');
-        if (key == null) key = await EncryptionHelper.getRoomKey('322590c86f38827');
-        if (key == null) key = await EncryptionHelper.getRoomKey('2bca4626a423e82');
+    final candidateKeyIds = <String>[
+      incomingRoomId,
+      matchedContact.id,
+      if (canonicalRoomId != incomingRoomId) canonicalRoomId,
+      EncryptionHelper.deriveRoomId(curContactId, matchedContact.id),
+      EncryptionHelper.deriveRoomIdAlt(curContactId, matchedContact.id),
+      if (myUsername.isNotEmpty) EncryptionHelper.deriveRoomId(myUsername, matchedContact.id),
+      if (myUsername.isNotEmpty) EncryptionHelper.deriveRoomIdAlt(myUsername, matchedContact.id),
+      if (isHomeAssistantContact(matchedContact, prefs)) ...[
+        if ((prefs.getString('ha_contact_id') ?? '').trim().isNotEmpty)
+          prefs.getString('ha_contact_id')!.trim(),
+        'homeassistant_bot',
+        'ha_b1dcf8d89e4c',
+        '322590c86f38827',
+        '2bca4626a423e82',
+      ],
+    ];
+    final candidateKeys = <String>[];
+    for (final id in candidateKeyIds) {
+      if (id.trim().isEmpty) continue;
+      final k = (await EncryptionHelper.getRoomKey(id)).trim();
+      if (k.isNotEmpty && !candidateKeys.contains(k)) {
+        candidateKeys.add(k);
       }
     }
+    var key = candidateKeys.isNotEmpty ? candidateKeys.first : '';
     String decryptedText = '';
     String localFilePath = '';
 
@@ -1577,16 +1578,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
-    // Decrypt text
+    // Decrypt text (try all candidate keys for this room/contact so alias mismatches never fail)
     final encryptedText = record.getStringValue('text');
     if (encryptedText.isNotEmpty) {
       final savedMyId = (prefs.getString('my_contact_id') ?? myContactId).trim();
-      decryptedText = EncryptionHelper.decryptText(
-        encryptedText,
-        key.isNotEmpty ? key : null,
-        roomId: incomingRoomId,
-        contactId: savedMyId,
-      );
+      if (candidateKeys.isEmpty) {
+        decryptedText = EncryptionHelper.decryptText(
+          encryptedText,
+          null,
+          roomId: incomingRoomId,
+          contactId: savedMyId,
+        );
+      } else {
+        decryptedText = encryptedText;
+        for (final candKey in candidateKeys) {
+          final attempt = EncryptionHelper.decryptText(
+            encryptedText,
+            candKey,
+            roomId: incomingRoomId,
+            contactId: savedMyId,
+          );
+          decryptedText = attempt;
+          if (!EncryptionHelper.looksEncrypted(attempt)) {
+            if (candKey != key) {
+              key = candKey;
+              await EncryptionHelper.saveRoomKey(incomingRoomId, candKey);
+            }
+            break;
+          }
+        }
+      }
     }
 
     // Parse Adlos audio metadata JSON (e.g. from Home Assistant adloshacs v3.0.1+)

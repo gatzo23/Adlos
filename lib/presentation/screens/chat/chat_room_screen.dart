@@ -974,14 +974,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 botToken: botToken,
                 botKey: botKey,
               );
-              final ok = await sendContactHandshake(targetId, targetServer);
-              if (botKey != null && botKey.isNotEmpty) {
-                await EncryptionHelper.saveRoomKey(targetId, botKey);
-                if (curContactId.isNotEmpty) {
-                  await EncryptionHelper.saveRoomKey(EncryptionHelper.deriveRoomId(curContactId, targetId), botKey);
-                  await EncryptionHelper.saveRoomKey(EncryptionHelper.deriveRoomIdAlt(curContactId, targetId), botKey);
-                }
-              }
+              final ok = await sendContactHandshake(
+                targetId,
+                targetServer,
+                overrideKey: (botKey != null && botKey.isNotEmpty) ? botKey : null,
+              );
               await broadcastSyncData(includeHistory: false);
               _loadLocalContact();
               _loadRoomKey();

@@ -566,6 +566,11 @@ class ContactRepository implements IContactRepository {
     await EncryptionHelper.saveRoomKey(roomId, generatedKey);
     await EncryptionHelper.saveRoomKey(roomIdAlt, generatedKey);
     await EncryptionHelper.saveRoomKey(targetContactId, generatedKey);
+    if (targetContactId == 'homeassistant_bot' || targetContactId.startsWith('ha_')) {
+      await EncryptionHelper.saveRoomKey('homeassistant_bot', generatedKey);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('ha_contact_id', targetContactId);
+    }
     if (myUsername.isNotEmpty) {
       final userRoomId = EncryptionHelper.deriveRoomId(myUsername, targetContactId);
       final userRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myUsername, targetContactId);

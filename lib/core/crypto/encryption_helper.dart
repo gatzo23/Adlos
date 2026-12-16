@@ -99,11 +99,11 @@ class EncryptionHelper {
       final prefs = await SharedPreferences.getInstance();
       final haContactId = prefs.getString('ha_contact_id');
       final haFallbacks = [
+        if (haContactId != null && haContactId.isNotEmpty) haContactId,
         'homeassistant_bot',
         '322590c86f38827',
         '2bca4626a423e82',
         'aa4abf373424cbc',
-        if (haContactId != null && haContactId.isNotEmpty) haContactId,
       ];
       for (final fb in haFallbacks) {
         if (fb != cleanRoomId) {
