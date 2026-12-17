@@ -73,6 +73,11 @@ Future<void> handleIncomingPushRecord({
   final roomId = record.getStringValue('room');
   final type = record.getStringValue('type');
 
+  // Silent control events (time tracking & web login) must never trigger push notifications.
+  if (type == 'time_event' || type == 'web_login') {
+    return;
+  }
+
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
   final currentBgContactId = (prefs.getString('my_contact_id') ?? "").trim();

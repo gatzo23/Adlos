@@ -427,6 +427,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final isMe = isMeSender(sender, prefs);
 
+    // Silent control events (time tracking & web login) are consumed by adlos-drop directly.
+    if (msgType == 'time_event' || msgType == 'web_login') {
+      return;
+    }
+
     // 1. Handshake
     if (msgType == 'handshake') {
       if (await isHandshakeProcessed(recordId)) {

@@ -307,6 +307,67 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Future<void> _sendSilentTimeEvent(String cmd) async {
+    try {
+      final contacts = await getContacts();
+      Contact? dropBot;
+      for (final c in contacts) {
+        if (c.isGroupOnly || (c.isBot && c.name.toLowerCase().contains('drop'))) {
+          dropBot = c;
+          break;
+        }
+      }
+
+      // 1. Preferred (Option 1): Send E2EE directly to adlos-drop's 1:1 room -> 0 messages in group!
+      if (dropBot != null) {
+        final directRoomId = EncryptionHelper.deriveRoomId(myContactId, dropBot.id);
+        final directRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myContactId, dropBot.id);
+        var directKey = (await EncryptionHelper.getRoomKey(directRoomId)).trim();
+        if (directKey.isEmpty) {
+          directKey = (await EncryptionHelper.getRoomKey(directRoomIdAlt)).trim();
+        }
+        if (directKey.isEmpty) {
+          directKey = (await EncryptionHelper.getRoomKey(dropBot.id)).trim();
+        }
+        if (directKey.isEmpty && dropBot.botKey != null && dropBot.botKey!.trim().isNotEmpty) {
+          directKey = dropBot.botKey!.trim();
+        }
+        if (directKey.isNotEmpty) {
+          final payload = jsonEncode({
+            'cmd': cmd,
+            'room_id': widget.roomId,
+            'room_name': widget.roomName,
+          });
+          final encrypted = EncryptionHelper.encryptText(payload, directKey);
+          final targetServer = dropBot.serverUrl.isNotEmpty ? dropBot.serverUrl : widget.serverUrl;
+          final targetPb = PocketBaseManager.getClient(targetServer);
+          await targetPb.collection('messages').create(body: {
+            'room': directRoomId,
+            'type': 'time_event',
+            'text': encrypted,
+            'sender': myUsername.isNotEmpty ? myUsername : myContactId,
+          });
+          return;
+        }
+      }
+
+      // 2. Fallback (employee only in group without 1:1 Drop pairing): silent time_event in group (no push, no chat clutter).
+      final groupKey = (_roomKey != null && _roomKey!.trim().isNotEmpty)
+          ? _roomKey!.trim()
+          : (await EncryptionHelper.getRoomKey(widget.roomId)).trim();
+      if (groupKey.isEmpty) return;
+      final encrypted = EncryptionHelper.encryptText(cmd, groupKey);
+      await _pb.collection('messages').create(body: {
+        'room': widget.roomId,
+        'type': 'time_event',
+        'text': encrypted,
+        'sender': myUsername.isNotEmpty ? myUsername : myContactId,
+      });
+    } catch (e) {
+      debugPrint('Silent time_event failed: $e');
+    }
+  }
+
   Future<void> _refreshTimeTrackingVisibility() async {
     if (!widget.isGroup) return;
     final enabled = await TimeTrackingService.isEnabled();
@@ -2717,6 +2778,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               roomId: widget.roomId,
               roomName: widget.roomName,
               employeeName: myUsername.isNotEmpty ? myUsername : 'Mitarbeiter',
+              isGroupCreator: _localContact != null &&
+                  _localContact!.creatorId.isNotEmpty &&
+                  _localContact!.creatorId == myContactId,
+              onSendTimeEvent: (cmd) => _sendSilentTimeEvent(cmd),
               onSendCommand: (cmd) => _sendMessagePayload(cmd),
             ),
           Expanded(
@@ -2727,6 +2792,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               itemBuilder: (context, index) {
                 final message = messages[index];
                 final type = message.getStringValue('type');
+
+                if (type == 'time_event' || type == 'web_login') {
+                  return const SizedBox.shrink();
+                }
 
                 if (type == 'handshake') {
                   return Center(

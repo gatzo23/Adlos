@@ -11,6 +11,8 @@ class TimeTrackingBar extends StatefulWidget {
   final String roomId;
   final String roomName;
   final String employeeName;
+  final bool isGroupCreator;
+  final void Function(String commandText) onSendTimeEvent;
   final void Function(String commandText) onSendCommand;
 
   const TimeTrackingBar({
@@ -18,6 +20,8 @@ class TimeTrackingBar extends StatefulWidget {
     required this.roomId,
     required this.roomName,
     required this.employeeName,
+    this.isGroupCreator = false,
+    required this.onSendTimeEvent,
     required this.onSendCommand,
   });
 
@@ -60,7 +64,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
       roomId: widget.roomId,
       roomName: widget.roomName,
     );
-    widget.onSendCommand('/time start');
+    widget.onSendTimeEvent('/time start');
     if (!mounted) return;
     if (res.switchedFrom != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -78,12 +82,12 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
 
   Future<void> _handlePause() async {
     await TimeTrackingService.pauseShift();
-    widget.onSendCommand('/time pause');
+    widget.onSendTimeEvent('/time pause');
   }
 
   Future<void> _handleResume() async {
     await TimeTrackingService.resumeShift();
-    widget.onSendCommand('/time resume');
+    widget.onSendTimeEvent('/time resume');
   }
 
   Future<void> _handleStop() async {
@@ -209,7 +213,17 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
     if (note.isNotEmpty) {
       cmdParts.add(note);
     }
-    widget.onSendCommand(cmdParts.join(' '));
+    widget.onSendTimeEvent(cmdParts.join(' '));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            tr('Feierabend still gebucht & im Stundenzettel gespeichert.', 'Clock-out logged silently & saved to timesheet.'),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   @override
@@ -343,6 +357,13 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
             ),
           ],
           const SizedBox(width: 4),
+          if (widget.isGroupCreator)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.bar_chart_rounded, size: 20, color: ac.accent),
+              tooltip: tr('Heutige Baustellen-Stunden abrufen', 'Fetch today\'s site hours'),
+              onPressed: () => widget.onSendCommand('/time heute'),
+            ),
           IconButton(
             visualDensity: VisualDensity.compact,
             icon: Icon(Icons.assignment_outlined, size: 20, color: ac.textSecondary),
@@ -351,7 +372,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
               context,
               employeeName: widget.employeeName,
               onRequestServerPdf: (month) => widget.onSendCommand('/time report $month'),
-              onRequestSitePdf: (month) => widget.onSendCommand('/time baustelle $month'),
+              onRequestSitePdf: widget.isGroupCreator ? (month) => widget.onSendCommand('/time baustelle $month') : null,
             ),
           ),
         ],
