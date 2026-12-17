@@ -110,12 +110,16 @@ class _MediaSyncCandidate {
   final String localPath;
   final String created;
   final String type;
+  final String roomId;
+  final bool isSelf;
 
   _MediaSyncCandidate({
     required this.msgMap,
     required this.localPath,
     required this.created,
     required this.type,
+    required this.roomId,
+    this.isSelf = false,
   });
 }
 
@@ -191,12 +195,14 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
             for (final m in msgs) {
               final map = m.toMap();
               map['file_local_path'] = '';
-              if (m.fileLocalPath.startsWith('data:image/') && m.fileLocalPath.length <= 120 * 1024) {
+              if (m.fileLocalPath.startsWith('data:image/') && m.fileLocalPath.length <= 180 * 1024) {
                 mediaCandidates.add(_MediaSyncCandidate(
                   msgMap: map,
                   localPath: m.fileLocalPath,
                   created: m.created,
                   type: m.type,
+                  roomId: roomId,
+                  isSelf: c.isSelf,
                 ));
               } else if (!kIsWeb && m.fileLocalPath.isNotEmpty && (m.type == 'image' || m.fileLocalPath.toLowerCase().endsWith('.jpg') || m.fileLocalPath.toLowerCase().endsWith('.jpeg') || m.fileLocalPath.toLowerCase().endsWith('.png') || m.fileLocalPath.toLowerCase().endsWith('.webp'))) {
                 mediaCandidates.add(_MediaSyncCandidate(
@@ -204,6 +210,8 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
                   localPath: m.fileLocalPath,
                   created: m.created,
                   type: m.type,
+                  roomId: roomId,
+                  isSelf: c.isSelf,
                 ));
               }
               exportedMsgs.add(map);
@@ -214,16 +222,52 @@ Future<void> _doBroadcastSyncData({bool includeHistory = false}) async {
       }
     }
 
-    // Prioritize newest photos across all chats and keep total payload safely below Nginx's 1 MB default limit
+    // Reserve guaranteed slots for "Notizen an mich" (self chat) and distribute remaining slots fairly
+    // across all other chats (round-robin newest-first) so high-volume bots/groups never starve self-chat photos!
     if (includeHistory && mediaCandidates.isNotEmpty) {
-      mediaCandidates.sort((a, b) => b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T')));
-      const int maxTotalMediaB64Chars = 520 * 1024; // ~520 KB base64 -> encrypted multipart stays comfortably < 850 KB
-      const int maxEmbeddedPhotos = 15;
+      int cmpNewest(_MediaSyncCandidate a, _MediaSyncCandidate b) =>
+          b.created.replaceAll(' ', 'T').compareTo(a.created.replaceAll(' ', 'T'));
+
+      final selfCandidates = mediaCandidates.where((c) => c.isSelf).toList()..sort(cmpNewest);
+      final otherByRoom = <String, List<_MediaSyncCandidate>>{};
+      for (final c in mediaCandidates.where((c) => !c.isSelf)) {
+        otherByRoom.putIfAbsent(c.roomId, () => []).add(c);
+      }
+      for (final list in otherByRoom.values) {
+        list.sort(cmpNewest);
+      }
+
+      final orderedCandidates = <_MediaSyncCandidate>[];
+      // 1. Guarantee up to 8 newest photos from "Notizen an mich" first.
+      orderedCandidates.addAll(selfCandidates.take(8));
+
+      // 2. Fair round-robin across all other rooms (newest per room first).
+      final roomQueues = otherByRoom.values.toList()
+        ..sort((a, b) => cmpNewest(a.first, b.first));
+      bool addedAny = true;
+      int round = 0;
+      while (addedAny) {
+        addedAny = false;
+        for (final q in roomQueues) {
+          if (round < q.length) {
+            orderedCandidates.add(q[round]);
+            addedAny = true;
+          }
+        }
+        round++;
+      }
+      // 3. Any remaining older self-chat photos if budget allows.
+      if (selfCandidates.length > 8) {
+        orderedCandidates.addAll(selfCandidates.skip(8));
+      }
+
+      const int maxTotalMediaB64Chars = 580 * 1024; // ~580 KB base64 -> encrypted multipart stays safely < 900 KB
+      const int maxEmbeddedPhotos = 20;
       int usedMediaChars = 0;
       int embeddedCount = 0;
 
       final List<Map<String, dynamic>> embeddedPhotoMaps = [];
-      for (final cand in mediaCandidates) {
+      for (final cand in orderedCandidates) {
         if (embeddedCount >= maxEmbeddedPhotos || usedMediaChars >= maxTotalMediaB64Chars) {
           break;
         }
