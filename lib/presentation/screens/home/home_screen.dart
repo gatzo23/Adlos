@@ -33,6 +33,7 @@ import '../../../core/services/background_message_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/services/audio_autoplay_service.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/services/time_tracking_service.dart';
 import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../call/call_screen.dart';
@@ -2408,19 +2409,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final directRoomId = EncryptionHelper.deriveRoomId(myContactId, botId);
     final directRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myContactId, botId);
+    var targetRoomId = directRoomId;
     var roomKey = (await EncryptionHelper.getRoomKey(directRoomId)).trim();
     if (roomKey.isEmpty) {
       roomKey = (await EncryptionHelper.getRoomKey(directRoomIdAlt)).trim();
+      if (roomKey.isNotEmpty) targetRoomId = directRoomIdAlt;
     }
     if (roomKey.isEmpty) {
       roomKey = (await EncryptionHelper.getRoomKey(botId)).trim();
     }
+    final contacts = await getContacts();
     if (roomKey.isEmpty) {
-      final contacts = await getContacts();
       for (final c in contacts) {
         if (c.id == botId && c.botKey != null && c.botKey!.trim().isNotEmpty) {
           roomKey = c.botKey!.trim();
           break;
+        }
+      }
+    }
+
+    // Fallback for employees who were invited to an adlos-drop project group without separate 1:1 bot pairing:
+    // use a shared Drop group room & its E2EE group key to authenticate with adlos-drop!
+    if (roomKey.isEmpty) {
+      final dropRoomIds = await TimeTrackingService.getDropBotRooms();
+      for (final gId in dropRoomIds) {
+        final gKey = (await EncryptionHelper.getRoomKey(gId)).trim();
+        if (gKey.isNotEmpty) {
+          targetRoomId = gId;
+          roomKey = gKey;
+          break;
+        }
+      }
+    }
+    if (roomKey.isEmpty) {
+      for (final c in contacts) {
+        if (c.isGroup && c.id.trim().isNotEmpty) {
+          final gKey = (await EncryptionHelper.getRoomKey(c.id)).trim();
+          if (gKey.isNotEmpty) {
+            targetRoomId = c.id;
+            roomKey = gKey;
+            break;
+          }
         }
       }
     }
@@ -2432,8 +2461,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             backgroundColor: Colors.orangeAccent,
             content: Text(
               tr(
-                'Bitte kopple zuerst "$botName" als Kontakt, bevor du dich per QR-Code anmeldest.',
-                'Please pair "$botName" as a contact first before signing in via QR code.',
+                'Bitte kopple zuerst "$botName" oder tritt einer Projekt-Gruppe bei, bevor du dich per QR-Code anmeldest.',
+                'Please pair "$botName" or join a project group first before signing in via QR code.',
               ),
             ),
           ),
@@ -2480,7 +2509,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final targetServer = homeServer.isNotEmpty ? homeServer : serverUrl;
       final targetPb = PocketBaseManager.getClient(targetServer);
       await targetPb.collection('messages').create(body: {
-        'room': directRoomId,
+        'room': targetRoomId,
         'type': 'web_login',
         'text': encrypted,
         'sender': myUsername.isNotEmpty ? myUsername : myContactId,

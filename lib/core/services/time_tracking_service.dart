@@ -167,6 +167,11 @@ class TimeTrackingService {
     return list.contains(roomId);
   }
 
+  static Future<List<String>> getDropBotRooms() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_prefDropRooms) ?? [];
+  }
+
   static Future<ActiveWorkShift?> getActiveShift() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefActiveShift);
