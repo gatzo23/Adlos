@@ -2383,6 +2383,134 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return null;
   }
 
+  Future<bool> _tryHandleWebLoginQr(String scannedData) async {
+    Map<String, dynamic>? parsed;
+    try {
+      final decoded = jsonDecode(scannedData);
+      if (decoded is Map<String, dynamic> && decoded['action'] == 'adlos_web_login') {
+        parsed = decoded;
+      }
+    } catch (_) {
+      return false;
+    }
+    if (parsed == null) return false;
+
+    final botId = (parsed['bot_id'] ?? parsed['id'])?.toString().trim() ?? '';
+    final botName = (parsed['bot_name'] ?? parsed['name'])?.toString().trim() ?? 'Adlos Drop';
+    final homeServer = (parsed['home_server'] ?? parsed['url'])?.toString().trim() ?? serverUrl;
+    final challenge = parsed['challenge']?.toString().trim() ?? '';
+    if (botId.isEmpty || challenge.isEmpty) return true;
+
+    final directRoomId = EncryptionHelper.deriveRoomId(myContactId, botId);
+    final directRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myContactId, botId);
+    var roomKey = (await EncryptionHelper.getRoomKey(directRoomId)).trim();
+    if (roomKey.isEmpty) {
+      roomKey = (await EncryptionHelper.getRoomKey(directRoomIdAlt)).trim();
+    }
+    if (roomKey.isEmpty) {
+      roomKey = (await EncryptionHelper.getRoomKey(botId)).trim();
+    }
+    if (roomKey.isEmpty) {
+      final contacts = await getContacts();
+      for (final c in contacts) {
+        if (c.id == botId && c.botKey != null && c.botKey!.trim().isNotEmpty) {
+          roomKey = c.botKey!.trim();
+          break;
+        }
+      }
+    }
+
+    if (roomKey.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.orangeAccent,
+            content: Text(
+              tr(
+                'Bitte kopple zuerst "$botName" als Kontakt, bevor du dich per QR-Code anmeldest.',
+                'Please pair "$botName" as a contact first before signing in via QR code.',
+              ),
+            ),
+          ),
+        );
+      }
+      return true;
+    }
+
+    if (!mounted) return true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.qr_code_2_rounded, color: Color(0xFF10B981)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(tr('Browser-Anmeldung', 'Browser Sign-In'))),
+          ],
+        ),
+        content: Text(
+          tr(
+            'Möchtest du dich jetzt bei "$botName" im Browser anmelden?',
+            'Do you want to sign in to "$botName" in the browser now?',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text(tr('Abbrechen', 'Cancel')),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded, size: 18),
+            label: Text(tr('Anmelden', 'Sign in')),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return true;
+
+    try {
+      final encrypted = EncryptionHelper.encryptText('/weblogin $challenge', roomKey);
+      final targetServer = homeServer.isNotEmpty ? homeServer : serverUrl;
+      final targetPb = PocketBaseManager.getClient(targetServer);
+      await targetPb.collection('messages').create(body: {
+        'room': directRoomId,
+        'type': 'web_login',
+        'text': encrypted,
+        'sender': myUsername.isNotEmpty ? myUsername : myContactId,
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF10B981),
+            content: Text(
+              tr(
+                '✅ Browser-Login für "$botName" freigegeben!',
+                '✅ Browser sign-in approved for "$botName"!',
+              ),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.redAccent,
+            content: Text(
+              tr(
+                'Browser-Login fehlgeschlagen: $e',
+                'Browser sign-in failed: $e',
+              ),
+            ),
+          ),
+        );
+      }
+    }
+    return true;
+  }
+
   Future<void> _handleBotOrServiceScan(BotScanResult botResult) async {
     final effectiveServer = (botResult.homeServer != null && botResult.homeServer!.isNotEmpty)
         ? botResult.homeServer!
@@ -2543,6 +2671,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 _performWebPairing(scannedData);
                               }
                             });
+                            return;
+                          }
+
+                          if (await _tryHandleWebLoginQr(scannedData)) {
                             return;
                           }
 
@@ -2714,6 +2846,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _performWebPairing(scannedData);
                 }
               });
+              return;
+            }
+
+            if (await _tryHandleWebLoginQr(scannedData)) {
               return;
             }
 
