@@ -1,6 +1,8 @@
 # Google Play Store Eintrag – Adlos (DE & EN)
 
-Dieses Dokument enthält alle direkt kopierbaren Texte für die Google Play Console (inkl. Zeichenlimits).
+Dieses Dokument enthält alle direkt kopierbaren Texte für die Google Play Console (inkl. geprüfter Zeichenlimits) – aktualisiert auf den Stand von **Adlos v1.0.6** (AES-256-GCM v2, On-Device PDF-Scanner, Adlos Web, Adlos Work & offene Schnittstelle).
+
+> **Hinweis zu Google Play Richtlinien:** In der Play-Store-Beschreibung werden bewusst keine externen Abo-Preise oder Stripe-Links zu *Adlos Work* genannt, um Konflikte mit der Google Play Payments Policy zu vermeiden.
 
 ---
 
@@ -8,61 +10,57 @@ Dieses Dokument enthält alle direkt kopierbaren Texte für die Google Play Cons
 
 ### App-Name *(max. 30 Zeichen – aktuell: 28)*
 ```text
-Adlos: E2EE Hub & Messenger
+Adlos: E2EE Messenger & Work
 ```
-*(Alternative, 26 Zeichen: `Adlos – E2EE Tech & Chat`)*
+*(Alternativen: `Adlos: Privater E2EE Messenger` – 30 Zeichen | `Adlos – Privater E2EE Chat` – 26 Zeichen)*
 
 ### Kurzbeschreibung *(max. 80 Zeichen – aktuell: 78)*
 ```text
-E2EE-Chat für Smart Home, lokale KI & Homelab – ohne VPN. Inkl. privater Calls
+Sicherer E2EE-Messenger ohne Telefonnummer – mit Calls, PDF-Scan & Adlos Work.
 ```
 
 ### Vollständige Beschreibung *(max. 4.000 Zeichen)*
 ```text
-Deine verschlüsselte Kommandozentrale für Smart Home, lokale KI & Homelab – per 3-Sekunden-QR-Code, komplett ohne VPN und ohne Port-Forwarding. Inklusive privater E2EE-Chats & HD-Calls für Familie und Team.
+Private Kommunikation. Klare Arbeit.
 
-Viele Self-Hoster nutzen heute unverschlüsselte Telegram-Bots (Cloud-Zwang) oder Einbahnstraßen-Tools wie ntfy/Gotify, auf die man nicht zurückschreiben kann. Adlos schließt genau diese Lücke: Deine gesamte eigene Technik verhält sich im Chat wie ein ganz normaler, Ende-zu-Ende-verschlüsselter Kontakt.
+Adlos ist der Ende-zu-Ende-verschlüsselte Messenger ohne Telefonnummer, ohne Tracking und ohne dauerhafte Cloud-Speicherung – für Privat, Familie, Teams und Technik-Fans.
 
-🚀 SOFORT STARTKLAR – ODER 100 % SELF-HOSTED
-Mit dem vorkonfigurierten Zero-Knowledge-Relay  legst du in 10 Sekunden los – ohne eigene Server-Konfiguration. Wer möchte, trägt jederzeit seine eigene PocketBase-Instanz ein. Kontakte auf verschiedenen Servern chatten nahtlos miteinander.
+Sofort startklar dank vorkonfiguriertem Zero-Knowledge-Relay – oder jederzeit zu 100 % auf deinem eigenen Server (Self-Hosting).
 
-🔌 DAS KOMPLETTE ADLOS-ÖKOSYSTEM (OPEN SOURCE)
-Alle offiziellen Integrationen koppeln sich per 3-Sekunden-QR-Code – komplett ohne offene Router-Ports:
+🔒 KOMPROMISSLOSE PRIVATSPHÄRE & SICHERHEIT (AES-256-GCM)
+• Keine Telefonnummer, kein Konto-Zwang: Anzeigenamen wählen, QR-Code scannen, loschatten – deine Schlüssel verlassen niemals deine Geräte.
+• Authentifizierte Ende-zu-Ende-Verschlüsselung (v2 AES-256-GCM): Nachrichten, Sprachnotizen, Fotos, Videos, PDFs und Dateien werden lokal auf deinem Gerät ver- und entschlüsselt und sicher im geschützten Gerätespeicher (SecureKeyStore) verwahrt.
+• Ephemeres Zero-Knowledge-Relay: Nachrichten werden nach der Zustellung automatisch wieder vom Relay gelöscht. Keine dauerhafte Cloud-Speicherung, keine Metadaten-Auswertung, keine Werbung.
+• Zero-Knowledge Push: Zuverlässige Benachrichtigungen im Hintergrund, ohne dass Nachrichteninhalte oder Absendernamen im Klartext an Dritte übertragen werden.
+• App-Sperre, Biometrie & Notfall-PIN (Duress-PIN): Schütze die App oder einzelne Chats per PIN oder Fingerabdruck – inklusive diskreter Sofort-Löschung im Notfall.
 
-• Smart Home (adloshacs – Home Assistant / HACS)
-  Bidirektionaler Home Assistant Assist-Chat („Schalte das Wohnzimmerlicht aus“), automatische E2EE-Kamera-Snapshots bei Bewegung an der Tür und sofortige Push-Benachrichtigungen.
+💬 ALLES FÜR DEN ALLTAG – PRIVAT & IM TEAM
+• HD Sprach- & Videoanrufe (WebRTC): Verschlüsselte P2P-Telefonie in hoher Audio- und Videoqualität mit STUN/TURN-Unterstützung.
+• On-Device PDF-Dokumentenscanner: Scanne mehrseitige Belege, Lieferscheine oder Verträge direkt auf dem Gerät als PDF und versende sie verschlüsselt im Chat.
+• Vielseitige Chats & „Notizen an mich“: Sprachnachrichten, Fotos, Videos, beliebige Dateien, Standortfreigabe, Aufgaben-Karten sowie ein eigener verschlüsselter Notiz-Chat.
+• Adlos Web (web.adlos.de) & Desktop: Kopple dein Smartphone in Sekunden per QR-Code und temporärer PIN mit Browser oder Desktop im modernen Split-View-Layout. Aus Sicherheitsgründen wird die Browser-Sitzung beim Schließen restlos verworfen.
 
-• Lokale KI unterwegs (adlos-ai – Ollama & LM Studio)
-  Chatte privat mit Llama, Gemma, Qwen & Co. auf deinem eigenen PC, Mac Mini oder Heimserver – ohne Cloud-Abo und ohne Datenabfluss. Inklusive Foto-Vision (Brief, Bauteil oder Kühlschrank abfotografieren) und optionalem lokalem Whisper für Sprachnachrichten.
+🛠️ ADLOS WORK – FÜR HANDWERK, BAUSTELLEN & TEAMS
+• Stille Arbeitszeiterfassung direkt im Projekt-Chat: In gekoppelten Adlos-Work-Gruppen erscheinen kompakte Stempel-Buttons (Start, Pause, Weiter, Ende) – ganz ohne Chat-Spam, inklusive Standardpause und Monatsübersicht.
+• Belege, Fotos & Sprachnotizen: Dokumente, Baustellenfotos und Sprachnachrichten landen strukturiert in deiner DSGVO-konformen Projektakte.
+• Passwortloser QR-Login: Melde dich per QR-Scan mit deiner Adlos App sicher im zugehörigen Web-Dashboard an.
 
-• Remote PC & Server-Steuerung (adlosmcp – Linux, Windows, macOS)
-  Starte Docker-Container oder VirtualBox-VMs neu, prüfe Sicherheits-Updates oder fordere Live-Screenshots an – direkt aus dem Chat per KI/MCP oder Direktbefehl.
+🔌 OFFENE SCHNITTSTELLE – SMART HOME, KI & HOMELAB
+• Adlos für Home Assistant (HACS / adloshacs): Bidirektionaler Assist-Chat per Text oder Sprachnachricht, Kamera-Snapshots bei Bewegung oder Türklingel und sofortige Push-Alarme – ganz ohne VPN und ohne offene Router-Ports.
+• Adlos MCP Server & eigene Bots: Verbinde KI-Agenten (Model Context Protocol), Server-Monitoring oder eigene Automatisierungen über das offene E2EE-v2-Protokoll wie ganz normale Kontakte.
+• 100 % Self-Hosting-Option: Trage in den Einstellungen jederzeit deine eigene PocketBase-Instanz ein – Kontakte auf verschiedenen Servern chatten nahtlos miteinander.
 
-• 400+ Dienste & Monitoring (adlos-automation – n8n & CLI)
-  Verbinde n8n, Node-RED, Uptime Kuma, Proxmox, Alertmanager, Pi-hole oder Cronjobs (adlos-notify) verschlüsselt mit deinem Smartphone. Statt nur einer Push-Warnung antwortest du direkt mit „logs“ oder „restart“.
-
-• Belege, Dateien & Notizen nach Hause (adlos-drop – Paperless-ngx, NAS, Obsidian)
-  Fotografiere Rechnungen unterwegs direkt in deinen Paperless-ngx-Eingang (inkl. #tags), sende Dateien sortiert auf dein NAS oder lege Sprach- und Textnotizen automatisch als Markdown in deinem Obsidian-Vault ab.
-
-💬 PRIVATER MESSENGER & HD-CALLS ALS BONUS OBENDRAUF
-• Echte Ende-zu-Ende-Verschlüsselung (AES-256-CBC): Nachrichten, Fotos, Videos, Sprachnachrichten und Dateien werden ausschließlich lokal auf deinem Gerät ver- und entschlüsselt.
-• Ephemeral Zero-Storage Relay: Nachrichten werden nach Zustellung sofort wieder vom Relay gelöscht. Keine Cloud-Datenhaltung, kein Tracking, keine Werbung.
-• HD Sprach- & Videoanrufe (WebRTC): Verschlüsselte P2P-Calls mit Opus HD-Audio und STUN/TURN-Support.
-• PIN-Sperre & Notfall-Löschung (Duress-PIN): Schütze App oder einzelne Chats per PIN – inklusive diskreter Sofort-Löschung im Notfall.
-• Aufgaben, Gruppen & Multi-Device: Teile Aufgaben-Karten, nutze Adlos auf Smartphone, Tablet, Desktop & im Browser (QR-Web-Pairing).
-• Zero-Knowledge Push: Weckt dein Smartphone blitzschnell auf, ohne Nachrichteninhalte oder Absender an Dritte zu übertragen.
-
-🌐 Dokumentation, Quellcode & alle 5 Integrationen:
-https://adlos.de
+Made in Germany · Open Source · Kein Tracking · Keine Werbung
+🌐 Web-App, Dokumentation & Infos: https://adlos.de
 ```
 
 ### Versionshinweise / Neu in dieser Version *(max. 500 Zeichen)*
 ```text
-• Vollständige Unterstützung für das Adlos-5er-Ökosystem (adloshacs, adlosmcp, adlos-ai, adlos-automation, adlos-drop)
-• 3-Sekunden-QR-Code Pairing mit automatischem AES-256 Handshake
-• Vorkonfiguriertes Zero-Knowledge Relay  + 100 % Self-Hosting-Option
-• HD WebRTC Sprach- & Videoanrufe sowie Multi-Device QR-Web-Pairing
-• PIN-Sperre & diskrete Notfall-Löschung (Duress-PIN)
+• Sicherheit v2: Upgrade auf authentifizierte AES-256-GCM-Verschlüsselung & geschützten SecureKeyStore
+• Neu: On-Device PDF-Dokumentenscanner für mehrseitige Belege & Verträge direkt im Chat
+• Neu: Adlos Work Integration – stille Zeiterfassungs-Leiste im Projekt-Chat & passwortloser QR-Web-Login
+• Neu: Sprachnachrichten auch in Bot- & Home-Assistant-Räumen sowie „Notizen an mich“ mit Web-Sync
+• Verbesserte Performance, App-Themes und optimierte Hintergrund-Benachrichtigungen
 ```
 
 ---
@@ -71,61 +69,70 @@ https://adlos.de
 
 ### App Name *(max. 30 chars – current: 28)*
 ```text
-Adlos: E2EE Hub & Messenger
+Adlos: E2EE Messenger & Work
 ```
+*(Alternatives: `Adlos: Private E2EE Messenger` – 29 chars)*
 
 ### Short Description *(max. 80 chars – current: 78)*
 ```text
-E2EE chat for Smart Home, Local AI & Homelab – no VPN needed. Plus private chat
+Private E2EE messenger with no phone number – HD calls, PDF scan & Adlos Work.
 ```
 
 ### Full Description *(max. 4,000 chars)*
 ```text
-Your encrypted command center for Smart Home, Local AI & Homelab — paired in 3 seconds via QR code, with zero port forwarding and zero VPN. Includes private E2EE chats & HD calls for family and teams.
+Private communication. Clear work.
 
-Self-hosters today often rely on unencrypted Telegram bots or one-way push tools like ntfy/Gotify where you can't reply. Adlos fills that gap: your own infrastructure behaves like a regular, end-to-end encrypted contact right inside your messenger.
+Adlos is the end-to-end encrypted messenger with no phone number, no tracking, and no permanent cloud storage — built for personal chats, families, teams, and self-hosters.
 
-🚀 READY OUT OF THE BOX — OR 100% SELF-HOSTED
-Start immediately with the preconfigured Zero-Knowledge relay  — no server setup required. Prefer full control? Point Adlos to your own PocketBase instance at any time with seamless federation across servers.
+Ready out of the box with a preconfigured Zero-Knowledge relay — or 100% self-hosted on your own server at any time.
 
-🔌 THE COMPLETE OPEN-SOURCE ADLOS ECOSYSTEM
-Pair any integration in 3 seconds via QR code — no open router ports needed:
+🔒 UNCOMPROMISING PRIVACY & SECURITY (AES-256-GCM)
+• No Phone Number, No Account Required: Pick a display name, scan a QR code, and start chatting — your encryption keys never leave your devices.
+• Authenticated End-to-End Encryption (v2 AES-256-GCM): Text, voice notes, photos, videos, PDFs, and files are encrypted and decrypted locally on your device, with keys stored in hardware-backed secure storage.
+• Ephemeral Zero-Knowledge Relay: Messages are automatically deleted from the relay right after delivery. No permanent cloud storage, no metadata profiling, no ads.
+• Zero-Knowledge Push: Fast, reliable background notifications without sending message contents or sender names in plaintext to third parties.
+• App Lock, Biometrics & Duress PIN: Protect the app or individual chats via PIN or fingerprint — including discreet emergency wipe support.
 
-• Smart Home (adloshacs – Home Assistant / HACS)
-  Two-way Home Assistant Assist chat, instant E2EE camera snapshots on doorbell/motion events, and reliable real-time push notifications.
+💬 BUILT FOR EVERYDAY USE – PERSONAL & TEAMS
+• HD Voice & Video Calls (WebRTC): Encrypted P2P calls with crisp audio/video quality and STUN/TURN support.
+• On-Device PDF Document Scanner: Scan multi-page receipts, delivery notes, or contracts directly on your device into PDFs and send them end-to-end encrypted.
+• Rich Media & "Notes to Self": Voice messages, photos, videos, any file type, location sharing, task cards, and a private encrypted note-to-self chat.
+• Adlos Web (web.adlos.de) & Desktop: Pair your phone in seconds via QR code and temporary PIN for an adaptive split-view layout. For maximum security, web sessions are completely wiped when closed.
 
-• Local AI on the Go (adlos-ai – Ollama & LM Studio)
-  Chat privately with Llama, Gemma, Qwen, vLLM, or OpenWebUI running on your home PC, Mac Mini, or server — no cloud subscription, no data leaks. Supports photo vision and optional local Whisper voice transcription.
+🛠️ ADLOS WORK – FOR TRADES, FIELD TEAMS & BUSINESSES
+• Silent Time Tracking Right in Project Chats: Paired Adlos Work groups automatically display compact clock-in/out controls (Start, Break, Resume, End) — zero chat clutter, with automatic break handling and monthly timesheets.
+• Receipts, Photos & Voice Notes: Scanned documents, site photos, and voice notes flow directly into your GDPR-compliant project archive.
+• Passwordless QR Login: Sign in securely to your team's web dashboard with a single QR scan from the Adlos app.
 
-• Remote PC & Server Control (adlosmcp – Linux, Windows, macOS)
-  Manage Docker containers, VirtualBox VMs, security updates, and live desktop screenshots securely from your phone via MCP/AI or direct commands.
+🔌 OPEN INTERFACE – SMART HOME, AI & HOMELAB
+• Adlos for Home Assistant (HACS / adloshacs): Two-way Assist chat via text or voice notes, instant E2EE camera snapshots on doorbell/motion events, and reliable push alerts — with zero VPN and zero open router ports.
+• Adlos MCP Server & Custom Bots: Connect AI agents (Model Context Protocol), server monitoring, or custom automations via the open E2EE v2 protocol just like regular contacts.
+• 100% Self-Hostable: Point Adlos to your own PocketBase instance anytime — contacts on different servers chat seamlessly.
 
-• 400+ Services & Monitoring (adlos-automation – n8n & CLI)
-  Connect n8n, Node-RED, Uptime Kuma, Proxmox, Alertmanager, Pi-hole, or cronjobs (adlos-notify) end-to-end encrypted. Reply directly with "logs" or "restart" instead of receiving one-way alerts.
+Made in Germany · Open Source · No Tracking · No Ads
+🌐 Web App, Documentation & More: https://adlos.de
+```
 
-• Private File & Receipt Drop (adlos-drop – Paperless-ngx, NAS, Obsidian)
-  Snap receipts straight into Paperless-ngx (with #tags), drop files organized by month onto your NAS, or append quick thoughts and voice notes directly into your Obsidian vault.
-
-💬 PRIVATE MESSENGER & HD CALLS INCLUDED
-• True End-to-End Encryption (AES-256-CBC): Text, photos, videos, voice notes, and files are encrypted locally on your device.
-• Ephemeral Zero-Storage Relay: Messages are deleted from the relay immediately after delivery. No tracking, no ads.
-• HD Audio & Video Calls (WebRTC): Encrypted P2P calls with Opus HD audio and STUN/TURN support.
-• PIN Lock & Duress PIN: Lock the app or individual rooms, with discreet emergency wipe support.
-• Multi-Device & Web App: Adaptive split-view layout on tablets, desktop, and web with QR pairing.
-
-🌐 Documentation, source code & all integrations:
-https://adlos.de
+### Release Notes / What's New *(max. 500 chars)*
+```text
+• Security v2: Upgraded to authenticated AES-256-GCM encryption & hardware-backed secure key storage
+• New: On-device multi-page PDF document scanner directly inside chats
+• New: Adlos Work integration with silent time-tracking bar in project chats & passwordless QR web login
+• New: Voice notes in bot & Home Assistant rooms, plus "Notes to Self" with web sync
+• Improved performance, app themes, and optimized background push notifications
 ```
 
 ---
 
 ## 📸 Empfohlene Screenshot-Reihenfolge (`store_assets/`)
 
-1. `01_home.png` – Übersicht (Smart Home, Server, KI & private Chats in einer App)
-2. `02_home_assistant_chat.png` – Bidirektionaler Home Assistant Chat & Kamera-Snapshots
-3. `03_ubuntu_chat.png` – Remote Server & Docker-Steuerung (`adlosmcp`)
-4. `16_mcp_server_dashboard_biene.png` – 3-Sekunden-QR-Code Pairing ohne Port-Forwarding
-5. `12_home_assistant_hacs.png` – Native HACS-Integration
-6. `04_attachment_menu.png` – Medien, Dateien, Aufgaben & Standort (E2EE)
-7. `07b_app_settings_security.png` – PIN-Sperre, Duress-PIN & eigener PocketBase-Server
-8. `11_web_client_qr_pairing.png` – Multi-Device Web- & Desktop-Kopplung
+Für den neuen **Adlos Work & Business/Team**-Fokus im Play Store:
+
+1. `20_adlos_work_projects.png` – **Adlos Work Projekte & Räume** (Baustellen-Übersicht mit Stunden, Ausgaben & CSV/XLSX/DATEV/ZIP-Export)
+2. `21_adlos_work_project_detail.png` – **DSGVO-Projektakte & Bautagebuch** (KPIs, strukturierte Einträge & gescannte PDF-Belege)
+3. `22_adlos_work_timesheet.png` – **EU-Arbeitszeiterfassung** (Live-Status, Mitarbeiter-Monatsnachweise mit ArbZG-Prüfung & Baustellen-Auszüge)
+4. `23_adlos_work_qr_pairing.png` – **3-Sekunden-QR-Kopplung & Verlauf** (Adlos Work Bot, aktive Projekt-Räume & letzte Drops)
+5. `24_adlos_work_qr_login.png` – **Passwortloser Adlos-QR-Login** (E2EE-Freigabe über die Adlos App)
+6. `01_home.png` – **Adlos App Übersicht** (Private Chats, Teams & Integrationen)
+7. `07b_app_settings_security.png` – **Sicherheit & Self-Hosting** (PIN-Sperre, Duress-PIN & eigener Relay-Server)
+8. `11_web_client_qr_pairing.png` – **Adlos Web (ephemere Browser-Sitzung)**
