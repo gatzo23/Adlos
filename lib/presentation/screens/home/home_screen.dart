@@ -2040,65 +2040,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _showSetOrChangePinDialog(BuildContext context, {required bool isInitialSetup, VoidCallback? onPinChanged}) =>
-      showSetOrChangePinDialog(context, isInitialSetup: isInitialSetup, onPinChanged: onPinChanged);
-
   void _scanAndPairWebDevice() async {
-    final prefs = await SharedPreferences.getInstance();
-    final configuredPin = prefs.getString('web_pairing_pin');
-
-    if (configuredPin == null || configuredPin.trim().isEmpty) {
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
-              const SizedBox(width: 8),
-              Text(tr('Kein PIN vergeben', 'No PIN set')),
-            ],
-          ),
-          content: Text(
-            tr(
-              'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
-              'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
-              'You have not yet set a pairing PIN for the Web and Desktop app in Settings.\n\n'
-              'For security reasons (protection against unauthorized account cloning), a pairing PIN must first be set in Settings before devices can be paired.',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(tr('Schließen', 'Close')),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
-              onPressed: () {
-                Navigator.pop(ctx);
-                _showSetOrChangePinDialog(
-                  context,
-                  isInitialSetup: true,
-                );
-              },
-              child: Text(tr('Jetzt PIN vergeben', 'Set PIN now')),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
     if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (scanContext) => QRScannerScreen(
           onScanSuccess: (scannedPayload) {
-            if (scannedPayload.startsWith('ADLOS_PAIR:')) {
+            if (scannedPayload.startsWith('ADLOS_PAIR_V2:') || scannedPayload.startsWith('ADLOS_PAIR:')) {
               Future.delayed(const Duration(milliseconds: 300), () {
                 if (mounted) {
-                  _performWebPairing(scannedPayload, configuredPin);
+                  _performWebPairing(scannedPayload);
                 }
               });
             } else {
@@ -2114,253 +2066,216 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _performWebPairing(String payload, [String? preConfiguredPin]) async {
+  void _performWebPairing(String payload) async {
     if (!mounted) return;
-    final parts = payload.split(':');
-    if (parts.length < 2) return;
-    final sessionId = parts[1];
-    final targetServer = parts.length >= 3 && parts[2].isNotEmpty ? parts.sublist(2).join(':') : serverUrl;
+    String sessionId = '';
+    String ephemeralKey = '';
+    String targetServer = serverUrl;
 
-    final prefs = await SharedPreferences.getInstance();
-    final configuredPin = preConfiguredPin ?? prefs.getString('web_pairing_pin');
-
-    if (configuredPin == null || configuredPin.trim().isEmpty) {
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 28),
-              const SizedBox(width: 8),
-              Text(tr('Kein PIN vergeben', 'No PIN set')),
-            ],
-          ),
-          content: Text(
-            tr(
-              'Du hast in den Einstellungen noch keinen Kopplungs-PIN für die Web- und Desktop-App vergeben.\n\n'
-              'Aus Sicherheitsgründen (Schutz vor unbemerktem Account-Cloning) muss zuerst ein Kopplungs-PIN in den Einstellungen festgelegt werden, bevor Geräte gekoppelt werden können.',
-              'You have not yet set a pairing PIN for the Web and Desktop app in Settings.\n\n'
-              'For security reasons (protection against unauthorized account cloning), a pairing PIN must first be set in Settings before devices can be paired.',
+    if (payload.startsWith('ADLOS_PAIR_V2:')) {
+      final parts = payload.split(':');
+      if (parts.length < 3) return;
+      sessionId = parts[1].trim();
+      ephemeralKey = parts[2].trim();
+      if (parts.length >= 4 && parts[3].isNotEmpty) {
+        targetServer = parts.sublist(3).join(':');
+      }
+    } else if (payload.startsWith('ADLOS_PAIR:')) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.orangeAccent,
+            content: Text(
+              tr(
+                'Bitte lade die Adlos Web-/Desktop-App neu (neuer QR-Code ohne PIN erforderlich).',
+                'Please reload the Adlos Web/Desktop app (new PIN-free QR code required).',
+              ),
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(tr('Schließen', 'Close')),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
-              onPressed: () {
-                Navigator.pop(ctx);
-                _showSetOrChangePinDialog(
-                  context,
-                  isInitialSetup: true,
-                );
-              },
-              child: Text(tr('Jetzt PIN vergeben', 'Set PIN now')),
-            ),
-          ],
-        ),
-      );
+        );
+      }
+      return;
+    } else {
       return;
     }
 
-    final TextEditingController pinController = TextEditingController();
+    if (sessionId.isEmpty || ephemeralKey.isEmpty) return;
 
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.qr_code_2_rounded, color: Color(0xFF10B981)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(tr('Browser-Anmeldung', 'Browser Sign-In'))),
+          ],
+        ),
+        content: Text(
+          tr(
+            'Möchtest du dich jetzt in der Adlos Web- / Desktop-App anmelden?',
+            'Do you want to sign in to the Adlos Web / Desktop app now?',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text(tr('Abbrechen', 'Cancel')),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
+            icon: const Icon(Icons.check_rounded, size: 18),
+            label: Text(tr('Anmelden', 'Sign in')),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    BuildContext? loadingDialogCtx;
     showDialog(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          String? pinError;
-          return AlertDialog(
-            title: Text(tr('Web-Gerät verknüpfen', 'Pair Web Device')),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+      barrierDismissible: false,
+      builder: (lCtx) {
+        loadingDialogCtx = lCtx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            backgroundColor: const Color(0xFF12202C),
+            content: Row(
               children: [
-                Text(tr('Möchtest du deine Kontodaten sicher mit der Web- oder Desktop-App verknüpfen?', 'Do you want to securely link your account data with the Web or Desktop app?')),
-                const SizedBox(height: 14),
-                Text(tr('Gib bitte deinen Kopplungs-PIN ein:', 'Please enter your pairing PIN:')),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: pinController,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: tr('Kopplungs-PIN', 'Pairing PIN'),
-                    prefixIcon: const Icon(Icons.pin, color: Color(0xFF00E5FF)),
-                    border: const OutlineInputBorder(),
-                    errorText: pinError,
-                  ),
+                const CircularProgressIndicator(color: Color(0xFF00B4D8)),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Text(tr('Anmeldung wird übertragen...', 'Signing in...'), style: const TextStyle(color: Colors.white)),
                 ),
               ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogCtx),
-                child: Text(tr('Abbrechen', 'Cancel')),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00B4D8)),
-                onPressed: () async {
-                  final enteredPin = pinController.text.trim();
-                  if (enteredPin != configuredPin) {
-                    setDialogState(() {
-                      pinError = tr('Falscher Kopplungs-PIN!', 'Incorrect pairing PIN!');
-                    });
-                    return;
-                  }
-                  Navigator.pop(dialogCtx);
-
-                  BuildContext? loadingDialogCtx;
-                  showDialog(
-                    context: context,
-                    barrierDismissible: false,
-                    builder: (lCtx) {
-                      loadingDialogCtx = lCtx;
-                      return PopScope(
-                        canPop: false,
-                        child: AlertDialog(
-                          backgroundColor: const Color(0xFF12202C),
-                          content: Row(
-                            children: [
-                              const CircularProgressIndicator(color: Color(0xFF00B4D8)),
-                              const SizedBox(width: 20),
-                              Expanded(
-                                child: Text(tr('Konto wird verknüpft...', 'Linking account...'), style: const TextStyle(color: Colors.white)),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  );
-
-                  try {
-                    final prefs = await SharedPreferences.getInstance();
-                    final username = prefs.getString('username') ?? '';
-                    final contactIdVal = prefs.getString('my_contact_id') ?? '';
-                    final serverUrlVal = prefs.getString('server_url') ?? '';
-
-                    final List<Contact> contacts = await getContacts();
-                    final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
-                    final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
-                    final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
-
-                    final Map<String, String> roomKeys = await EncryptionHelper.getAllRoomKeys();
-                    final Map<String, List<Map<String, dynamic>>> chatHistory = {};
-
-                    final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
-                    if (effectiveContactId.isNotEmpty) {
-                      final syncKey = await EncryptionHelper.getRoomKey('sync_$effectiveContactId');
-                      if (syncKey.isNotEmpty) {
-                        roomKeys['sync_$effectiveContactId'] = syncKey;
-                      }
-                    }
-                    for (final c in contacts) {
-                      final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
-                          ? c.id
-                          : (c.isSelf ? 'self_$effectiveContactId' : EncryptionHelper.deriveRoomId(effectiveContactId, c.id));
-                      final key = await EncryptionHelper.getRoomKey(roomId);
-                      if (key.isNotEmpty) {
-                        roomKeys[roomId] = key;
-                      }
-                      try {
-                        final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 40);
-                        if (msgs.isNotEmpty) {
-                          final List<Map<String, dynamic>> exportedMsgs = [];
-                          for (final m in msgs) {
-                            final map = m.toMap();
-                            map['file_local_path'] = '';
-                            exportedMsgs.add(map);
-                          }
-                          chatHistory[roomId] = exportedMsgs;
-                        }
-                      } catch (_) {}
-                    }
-
-                    final haUrl = prefs.getString('ha_url') ?? '';
-                    final haToken = prefs.getString('ha_token') ?? '';
-                    final haAgentId = prefs.getString('ha_agent_id') ?? '';
-                    final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
-                    final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
-
-                    final accountData = {
-                      'username': username,
-                      'my_contact_id': contactIdVal,
-                      'server_url': serverUrlVal,
-                      'contacts_list': contactsJson,
-                      'my_avatar_base64': myAvatarBase64,
-                      'active_chats': activeChats,
-                      'room_keys': roomKeys,
-                      'chat_history': chatHistory,
-                      'ha_url': haUrl,
-                      'ha_token': haToken,
-                      'ha_agent_id': haAgentId,
-                      'ha_stt_engine_id': haSttEngineId,
-                      'ha_chat_enabled': haChatEnabled,
-                    };
-
-                    final jsonStr = jsonEncode(accountData);
-                    final encryptedData = EncryptionHelper.encryptWithPassword(jsonStr, configuredPin);
-                    final syncPayload = 'ADLOS_SYNC:$encryptedData';
-
-                    final serverToUse = targetServer.isNotEmpty ? targetServer : serverUrl;
-                    if (syncPayload.length > 4000) {
-                      final multipartFile = http.MultipartFile.fromBytes(
-                        'file',
-                        utf8.encode(syncPayload),
-                        filename: 'pairing_data.json',
-                        contentType: MediaType('application', 'json'),
-                      );
-                      await uploadMessageRecord(
-                        serverUrl: serverToUse,
-                        fields: {
-                          'room': sessionId,
-                          'type': 'pairing_data',
-                          'sender': username,
-                          'text': 'FILE_PAYLOAD',
-                        },
-                        file: multipartFile,
-                        onProgress: (p, s, t) {},
-                      );
-                    } else {
-                      final pairingPb = PocketBase(serverToUse);
-                      await pairingPb.collection('messages').create(body: {
-                        'room': sessionId,
-                        'type': 'pairing_data',
-                        'sender': username,
-                        'text': syncPayload,
-                      });
-                    }
-
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(tr('Konto erfolgreich übertragen! Gib denselben PIN jetzt in der Desktop-App ein.', 'Account transferred successfully! Now enter the same PIN in the Desktop app.'))),
-                      );
-                    }
-                  } catch (e) {
-                    debugPrint("Fehler beim Web-Pairing: $e");
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(tr('Web-Pairing fehlgeschlagen: $e', 'Web pairing failed: $e'))),
-                      );
-                    }
-                  } finally {
-                    if (loadingDialogCtx != null && loadingDialogCtx!.mounted) {
-                      Navigator.pop(loadingDialogCtx!);
-                    }
-                  }
-                },
-                child: Text(tr('Koppeln & Senden', 'Pair & Send')),
-              ),
-            ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('username') ?? '';
+      final contactIdVal = prefs.getString('my_contact_id') ?? '';
+      final serverUrlVal = prefs.getString('server_url') ?? '';
+
+      final List<Contact> contacts = await getContacts();
+      final List<Map<String, dynamic>> contactsJson = contacts.map((c) => c.toJson()).toList();
+      final myAvatarBase64 = prefs.getString('my_avatar_base64') ?? '';
+      final List<String> activeChats = prefs.getStringList('active_chats') ?? [];
+
+      final Map<String, String> roomKeys = await EncryptionHelper.getAllRoomKeys();
+      final Map<String, List<Map<String, dynamic>>> chatHistory = {};
+
+      final effectiveContactId = contactIdVal.isNotEmpty ? contactIdVal : myContactId;
+      if (effectiveContactId.isNotEmpty) {
+        final syncKey = await EncryptionHelper.getRoomKey('sync_$effectiveContactId');
+        if (syncKey.isNotEmpty) {
+          roomKeys['sync_$effectiveContactId'] = syncKey;
+        }
+      }
+      for (final c in contacts) {
+        final roomId = (c.id == 'homeassistant_bot' || c.isGroup || c.isBot)
+            ? c.id
+            : (c.isSelf ? 'self_$effectiveContactId' : EncryptionHelper.deriveRoomId(effectiveContactId, c.id));
+        final key = await EncryptionHelper.getRoomKey(roomId);
+        if (key.isNotEmpty) {
+          roomKeys[roomId] = key;
+        }
+        try {
+          final msgs = await ChatDatabaseHelper.instance.getMessagesForRoom(roomId, limit: 40);
+          if (msgs.isNotEmpty) {
+            final List<Map<String, dynamic>> exportedMsgs = [];
+            for (final m in msgs) {
+              final map = m.toMap();
+              map['file_local_path'] = '';
+              exportedMsgs.add(map);
+            }
+            chatHistory[roomId] = exportedMsgs;
+          }
+        } catch (_) {}
+      }
+
+      final haUrl = prefs.getString('ha_url') ?? '';
+      final haToken = prefs.getString('ha_token') ?? '';
+      final haAgentId = prefs.getString('ha_agent_id') ?? '';
+      final haSttEngineId = prefs.getString('ha_stt_engine_id') ?? '';
+      final haChatEnabled = prefs.getBool('ha_chat_enabled') ?? false;
+
+      final accountData = {
+        'username': username,
+        'my_contact_id': contactIdVal,
+        'server_url': serverUrlVal,
+        'contacts_list': contactsJson,
+        'my_avatar_base64': myAvatarBase64,
+        'active_chats': activeChats,
+        'room_keys': roomKeys,
+        'chat_history': chatHistory,
+        'ha_url': haUrl,
+        'ha_token': haToken,
+        'ha_agent_id': haAgentId,
+        'ha_stt_engine_id': haSttEngineId,
+        'ha_chat_enabled': haChatEnabled,
+      };
+
+      final jsonStr = jsonEncode(accountData);
+      final encryptedData = EncryptionHelper.encryptText(jsonStr, ephemeralKey);
+      final syncPayload = 'ADLOS_SYNC_V2:$encryptedData';
+
+      final serverToUse = targetServer.isNotEmpty ? targetServer : serverUrl;
+      if (syncPayload.length > 4000) {
+        final multipartFile = http.MultipartFile.fromBytes(
+          'file',
+          utf8.encode(syncPayload),
+          filename: 'pairing_data.json',
+          contentType: MediaType('application', 'json'),
+        );
+        await uploadMessageRecord(
+          serverUrl: serverToUse,
+          fields: {
+            'room': sessionId,
+            'type': 'pairing_data',
+            'sender': username,
+            'text': 'FILE_PAYLOAD',
+          },
+          file: multipartFile,
+          onProgress: (p, s, t) {},
+        );
+      } else {
+        final pairingPb = PocketBase(serverToUse);
+        await pairingPb.collection('messages').create(body: {
+          'room': sessionId,
+          'type': 'pairing_data',
+          'sender': username,
+          'text': syncPayload,
+        });
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF10B981),
+            content: Text(tr('✅ Anmeldung in der Web- / Desktop-App freigegeben!', '✅ Web / Desktop sign-in approved!')),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint("Fehler beim Web-Pairing: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('Web-Anmeldung fehlgeschlagen: $e', 'Web sign-in failed: $e'))),
+        );
+      }
+    } finally {
+      if (loadingDialogCtx != null && loadingDialogCtx!.mounted) {
+        Navigator.pop(loadingDialogCtx!);
+      }
+    }
   }
 
   Future<Map<String, String>?> _redeemInvite(String inviteId, String homeServer) async {
@@ -2699,7 +2614,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     MaterialPageRoute(
                       builder: (context) => QRScannerScreen(
                         onScanSuccess: (scannedData) async {
-                          if (scannedData.startsWith('ADLOS_PAIR:')) {
+                          if (scannedData.startsWith('ADLOS_PAIR_V2:') || scannedData.startsWith('ADLOS_PAIR:')) {
                             Future.delayed(const Duration(milliseconds: 300), () {
                               if (mounted) {
                                 _performWebPairing(scannedData);
@@ -2874,7 +2789,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (context) => QRScannerScreen(
           onManualAdd: _showAddContactDialog,
           onScanSuccess: (scannedData) async {
-            if (scannedData.startsWith('ADLOS_PAIR:')) {
+            if (scannedData.startsWith('ADLOS_PAIR_V2:') || scannedData.startsWith('ADLOS_PAIR:')) {
               Future.delayed(const Duration(milliseconds: 300), () {
                 if (mounted) {
                   _performWebPairing(scannedData);

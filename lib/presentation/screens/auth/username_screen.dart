@@ -42,6 +42,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
   final _nameController = TextEditingController();
   bool _showManualCreate = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   String _pairingSessionId = '';
+  String _pairingSecretKey = '';
   UnsubscribeFunc? _pairingUnsubscribe;
   Timer? _pairingPollingTimer;
   bool _receivedPairingData = false;
@@ -60,6 +61,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
     final random = Random.secure();
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
     _pairingSessionId = 'pair_' + List.generate(12, (index) => chars[random.nextInt(chars.length)]).join();
+    _pairingSecretKey = EncryptionHelper.generateRandomKey();
 
     // 1. SSE Realtime Listener
     try {
@@ -123,7 +125,24 @@ class _UsernameScreenState extends State<UsernameScreen> {
         });
         _pairingPollingTimer?.cancel();
         if (isFirstTime) {
-          _promptPasswordForReceivedPairing(payload);
+          // Best-effort cleanup of the temporary pairing record on the relay
+          if (record.id.isNotEmpty) {
+            pb.collection('messages').delete(record.id).catchError((_) {});
+          }
+          if (payload.startsWith('ADLOS_SYNC_V2:')) {
+            final encryptedData = payload.substring('ADLOS_SYNC_V2:'.length);
+            final decryptedJson = EncryptionHelper.decryptText(encryptedData, _pairingSecretKey);
+            if (decryptedJson.trim().startsWith('{')) {
+              await _importAccountJson(decryptedJson, context);
+            } else if (mounted) {
+              setState(() => _receivedPairingData = false);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(tr('Anmeldung fehlgeschlagen: ungültiger Schlüssel. Bitte QR-Code neu laden.', 'Sign-in failed: invalid key. Please reload the QR code.'))),
+              );
+            }
+          } else {
+            _promptPasswordForReceivedPairing(payload);
+          }
         }
       }
     }
@@ -335,7 +354,11 @@ class _UsernameScreenState extends State<UsernameScreen> {
       );
       return false;
     }
-    
+
+    return _importAccountJson(decryptedJson, targetContext);
+  }
+
+  Future<bool> _importAccountJson(String decryptedJson, BuildContext targetContext) async {
     try {
       final Map<String, dynamic> data = jsonDecode(decryptedJson);
       final String username = data['username'] ?? '';
@@ -558,8 +581,8 @@ class _UsernameScreenState extends State<UsernameScreen> {
                     const SizedBox(height: 8),
                     Text(
                       tr(
-                        'Öffne Adlos auf deinem Smartphone → Einstellungen ⚙️ → Web-Gerät verknüpfen (QR scannen)',
-                        'Open Adlos on your smartphone → Settings ⚙️ → Link Web/Desktop Device (Scan QR)',
+                        'Öffne Adlos auf deinem Smartphone, scanne diesen QR-Code und tippe auf „Anmelden“.',
+                        'Open Adlos on your smartphone, scan this QR code and tap "Sign in".',
                       ),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 13, color: Colors.white70),
@@ -579,7 +602,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                       ),
                       padding: const EdgeInsets.all(16),
                       child: QrImageView(
-                        data: 'ADLOS_PAIR:$_pairingSessionId:$serverUrl',
+                        data: 'ADLOS_PAIR_V2:$_pairingSessionId:$_pairingSecretKey:$serverUrl',
                         version: QrVersions.auto,
                         size: 220.0,
                       ),
@@ -610,7 +633,7 @@ class _UsernameScreenState extends State<UsernameScreen> {
                           const SizedBox(width: 10),
                           Text(
                             _receivedPairingData
-                                ? tr('Daten empfangen! Passwort eingeben...', 'Data received! Enter password...')
+                                ? tr('Bestätigt! Melde an...', 'Confirmed! Signing in...')
                                 : tr('Warte auf Scan vom Smartphone...', 'Waiting for smartphone scan...'),
                             style: TextStyle(
                               color: _receivedPairingData ? const Color(0xFF34D399) : Colors.white70,

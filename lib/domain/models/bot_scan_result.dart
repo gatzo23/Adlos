@@ -36,7 +36,9 @@ BotScanResult? parseBotPayload(String scannedData) {
   if (raw.isEmpty) return null;
 
   // Exclude Adlos specific non-bot payloads
-  if (raw.startsWith('ADLOS_PAIR:') ||
+  if (raw.startsWith('ADLOS_PAIR_V2:') ||
+      raw.startsWith('ADLOS_PAIR:') ||
+      raw.startsWith('ADLOS_SYNC_V2:') ||
       raw.startsWith('ADLOS_SYNC:') ||
       raw.startsWith('ADLOS_DEVICE:') ||
       raw.startsWith('adloscal://')) {
