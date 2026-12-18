@@ -32,6 +32,7 @@ import '../../../core/navigation/navigation_service.dart';
 import '../../../core/services/background_message_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/services/audio_autoplay_service.dart';
+import '../../../core/services/group_admin_service.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/time_tracking_service.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -42,6 +43,7 @@ import '../../widgets/adlos_logo.dart';
 import '../../dialogs/my_qr_dialog.dart';
 import '../../dialogs/export_account_dialog.dart';
 import '../../dialogs/bot_setup_dialog.dart';
+import '../../dialogs/chat_settings_dialog.dart';
 import '../../dialogs/create_group_dialog.dart';
 import '../../dialogs/settings_dialog.dart';
 import '../scanner/qr_scanner_screen.dart';
@@ -638,14 +640,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    if (msgType == 'group_admins_update') {
+      await GroupAdminService.applyIncomingAdminsUpdate(
+        roomId: incomingRoomId,
+        rawText: record.getStringValue('text'),
+      );
+      _loadContactsAndChats();
+      return;
+    }
+
     if (msgType == 'group_dissolved') {
-      final contacts = await getContacts();
-      contacts.removeWhere((c) => c.id == incomingRoomId);
-      await saveContacts(contacts);
-      final activeIds = prefs.getStringList('active_chats') ?? [];
-      activeIds.remove(incomingRoomId);
-      await prefs.setStringList('active_chats', activeIds);
-      await ChatDatabaseHelper.instance.clearAllMessagesForRoom(incomingRoomId);
+      await GroupAdminService.cleanupLocalGroupState(incomingRoomId);
       _loadContactsAndChats();
       globalRoomStream.add(record);
       if (!isMe) {
@@ -3081,26 +3086,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _confirmDeleteChat(Contact contact) {
+  void _confirmDeleteChat(Contact contact) async {
     if (contact.isSelf) return;
+    if (contact.isGroup) {
+      final isAdmin = contact.isAdmin(myContactId);
+      final isSoleAdmin = contact.isSoleAdmin(myContactId);
+      final mode = await showGroupDeleteChoiceDialog(
+        context: context,
+        groupName: contact.name,
+        isAdmin: isAdmin,
+        isSoleAdmin: isSoleAdmin,
+      );
+      if (mode == null) return;
+      await GroupAdminService.executeGroupLeaveOrDissolve(
+        contact: contact,
+        mode: mode,
+        myContactId: myContactId,
+        myUsername: myUsername,
+        primaryServerUrl: serverUrl,
+      );
+      _loadContactsAndChats();
+      return;
+    }
+
     final isHa = isHomeAssistantContact(contact);
-    final derivedRoomId = (isHa || contact.isGroup)
+    final derivedRoomId = isHa
         ? contact.id
         : EncryptionHelper.deriveRoomId(myContactId, contact.id);
-
-    final isCreator = contact.isGroup && contact.creatorId == myContactId;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(contact.isGroup
-            ? (isCreator ? tr('Gruppe für alle auflösen?', 'Dissolve group for everyone?') : tr('Gruppe verlassen?', 'Leave group?'))
-            : tr('Chat löschen?', 'Delete chat?')),
-        content: Text(contact.isGroup
-            ? (isCreator
-                ? tr('Möchtest du die Gruppe "${contact.name}" für alle Teilnehmer auflösen und alle Nachrichten löschen?', 'Do you want to dissolve the group "${contact.name}" for all members and delete all messages?')
-                : tr('Möchtest du die Gruppe "${contact.name}" verlassen?', 'Do you want to leave the group "${contact.name}"?'))
-            : tr('Möchtest du den Chat mit "${contact.name}" und den Verlauf für beide Teilnehmer löschen?', 'Do you want to delete the chat with "${contact.name}" and the history for both participants?')),
+        title: Text(tr('Chat löschen?', 'Delete chat?')),
+        content: Text(tr('Möchtest du den Chat mit "${contact.name}" und den Verlauf für beide Teilnehmer löschen?', 'Do you want to delete the chat with "${contact.name}" and the history for both participants?')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -3112,23 +3130,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Navigator.pop(ctx);
               final targetServers = { serverUrl, contact.serverUrl }.where((s) => s.isNotEmpty).toSet();
 
-              if (contact.isGroup && isCreator) {
-                for (final s in targetServers) {
-                  try {
-                    final client = PocketBaseManager.getClient(s);
-                    final msgs = await client.collection('messages').getList(filter: 'room = "$derivedRoomId"');
-                    for (final m in msgs.items) {
-                      try { await client.collection('messages').delete(m.id); } catch (_) {}
-                    }
-                    await client.collection('messages').create(body: {
-                      'room': derivedRoomId,
-                      'type': 'group_dissolved',
-                      'sender': myUsername,
-                      'text': 'Gruppe wurde vom Ersteller aufgelöst.',
-                    });
-                  } catch (_) {}
-                }
-              } else if (!contact.isGroup && !isHa) {
+              if (!isHa) {
                 for (final s in targetServers) {
                   try {
                     final client = PocketBaseManager.getClient(s);
@@ -3191,7 +3193,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               _loadContactsAndChats();
             },
-            child: Text(contact.isGroup ? (isCreator ? tr('Auflösen', 'Dissolve') : tr('Verlassen', 'Leave')) : tr('Löschen', 'Delete')),
+            child: Text(tr('Löschen', 'Delete')),
           ),
         ],
       ),

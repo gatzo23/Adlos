@@ -185,6 +185,7 @@ class ContactRepository implements IContactRepository {
     bool isGroup = false,
     String? avatarBase64,
     String creatorId = '',
+    List<String>? adminIds,
     bool isBot = false,
     bool isGroupOnly = false,
     String? botUrl,
@@ -221,8 +222,19 @@ class ContactRepository implements IContactRepository {
     }
     final contacts = await getContacts();
     final index = contacts.indexWhere((c) => c.id == id);
+    final normalizedAdmins = (adminIds ?? const <String>[])
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (isGroup && normalizedAdmins.isEmpty && creatorId.trim().isNotEmpty) {
+      normalizedAdmins.add(creatorId.trim());
+    }
     if (index >= 0) {
       final existing = contacts[index];
+      final effectiveAdmins = normalizedAdmins.isNotEmpty ? normalizedAdmins : existing.adminIds;
+      final adminsChanged = effectiveAdmins.length != existing.adminIds.length ||
+          !effectiveAdmins.every(existing.adminIds.contains);
       final changed = existing.name != name ||
           existing.serverUrl != sUrl ||
           existing.isGroup != isGroup ||
@@ -232,7 +244,8 @@ class ContactRepository implements IContactRepository {
           (botToken != null && existing.botToken != botToken) ||
           (botKey != null && existing.botKey != botKey) ||
           (avatarBase64 != null && existing.avatarBase64 != avatarBase64) ||
-          existing.creatorId != creatorId;
+          existing.creatorId != creatorId ||
+          adminsChanged;
 
       if (changed) {
         contacts[index] = Contact(
@@ -242,6 +255,7 @@ class ContactRepository implements IContactRepository {
           isGroup: isGroup,
           avatarBase64: avatarBase64 ?? existing.avatarBase64,
           creatorId: creatorId.isNotEmpty ? creatorId : existing.creatorId,
+          adminIds: effectiveAdmins,
           isBot: isBot || existing.isBot,
           isGroupOnly: isGroupOnly,
           botUrl: botUrl ?? existing.botUrl,
@@ -262,6 +276,7 @@ class ContactRepository implements IContactRepository {
       isGroup: isGroup,
       avatarBase64: avatarBase64,
       creatorId: creatorId,
+      adminIds: normalizedAdmins,
       isBot: isBot,
       isGroupOnly: isGroupOnly,
       botUrl: botUrl,
@@ -273,6 +288,20 @@ class ContactRepository implements IContactRepository {
       await onContactsChangedFn!();
     }
     return true;
+  }
+
+  @override
+  Future<void> updateGroupAdmins(String groupId, List<String> adminIds, {bool broadcast = true}) async {
+    final cleaned = adminIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+    if (cleaned.isEmpty) return;
+    final contacts = await getContacts();
+    final idx = contacts.indexWhere((c) => c.id == groupId && c.isGroup);
+    if (idx < 0) return;
+    contacts[idx] = contacts[idx].copyWith(adminIds: cleaned);
+    await saveContacts(contacts, broadcast: broadcast);
+    if (onContactsChangedFn != null) {
+      await onContactsChangedFn!();
+    }
   }
 
   @override
@@ -699,6 +728,7 @@ Future<bool> addContact(
   bool isGroup = false,
   String? avatarBase64,
   String creatorId = '',
+  List<String>? adminIds,
   bool isBot = false,
   bool isGroupOnly = false,
   String? botUrl,
@@ -712,12 +742,15 @@ Future<bool> addContact(
       isGroup: isGroup,
       avatarBase64: avatarBase64,
       creatorId: creatorId,
+      adminIds: adminIds,
       isBot: isBot,
       isGroupOnly: isGroupOnly,
       botUrl: botUrl,
       botToken: botToken,
       botKey: botKey,
     );
+Future<void> updateGroupAdmins(String groupId, List<String> adminIds, {bool broadcast = true}) =>
+    ContactRepository.instance.updateGroupAdmins(groupId, adminIds, broadcast: broadcast);
 ImageProvider? getAvatarProvider(Contact contact) =>
     ContactRepository.instance.getAvatarProvider(contact);
 Future<String?> pickAvatarAsBase64({ImageSource source = ImageSource.gallery}) =>

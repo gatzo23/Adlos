@@ -23,12 +23,15 @@ abstract class IContactRepository {
     bool isGroup = false,
     String? avatarBase64,
     String creatorId = '',
+    List<String>? adminIds,
     bool isBot = false,
     bool isGroupOnly = false,
     String? botUrl,
     String? botToken,
     String? botKey,
   });
+
+  Future<void> updateGroupAdmins(String groupId, List<String> adminIds, {bool broadcast = true});
 
   ImageProvider? getAvatarProvider(Contact contact);
 

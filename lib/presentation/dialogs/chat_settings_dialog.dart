@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/services/audio_autoplay_service.dart';
+import '../../core/services/group_admin_service.dart';
 import '../../core/services/time_tracking_service.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
@@ -710,6 +711,41 @@ void showChatSettingsModal({
                               },
                             ),
                           ),
+                          FutureBuilder<Contact?>(
+                            future: getContactById(roomId),
+                            builder: (adminCtx, adminSnap) {
+                              final gc = adminSnap.data;
+                              if (gc == null || !gc.isAdmin(myContactId)) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFFF59E0B),
+                                      side: const BorderSide(color: Color(0xFFF59E0B)),
+                                      padding: const EdgeInsets.symmetric(vertical: 11),
+                                    ),
+                                    icon: const Icon(Icons.admin_panel_settings, size: 20),
+                                    label: Text(
+                                      tr('Gruppen-Admins verwalten (${gc.effectiveAdminIds.length})', 'Manage group admins (${gc.effectiveAdminIds.length})'),
+                                      style: const TextStyle(fontWeight: FontWeight.bold),
+                                    ),
+                                    onPressed: () {
+                                      Navigator.pop(modalContext);
+                                      showManageGroupAdminsDialog(
+                                        context: context,
+                                        groupContact: gc,
+                                        serverUrl: serverUrl,
+                                      );
+                                    },
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                         ],
                       ],
                     );
@@ -829,19 +865,44 @@ void showChatSettingsModal({
                   leading: const Icon(Icons.delete_forever, color: Colors.red),
                   title: Text(isGroup ? tr('Gruppe verlassen / löschen', 'Leave / delete group') : tr('Kontakt entfernen', 'Remove contact'), style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
                   onTap: () async {
+                    if (isGroup) {
+                      final gc = await getContactById(roomId);
+                      if (!modalContext.mounted) return;
+                      final targetContact = gc ?? Contact(id: roomId, name: roomName, serverUrl: serverUrl, isGroup: true);
+                      final isAdmin = targetContact.isAdmin(myContactId);
+                      final isSoleAdmin = targetContact.isSoleAdmin(myContactId);
+
+                      final mode = await showGroupDeleteChoiceDialog(
+                        context: modalContext,
+                        groupName: roomName,
+                        isAdmin: isAdmin,
+                        isSoleAdmin: isSoleAdmin,
+                      );
+                      if (mode == null) return;
+
+                      await GroupAdminService.executeGroupLeaveOrDissolve(
+                        contact: targetContact,
+                        mode: mode,
+                        myContactId: myContactId,
+                        myUsername: myUsername,
+                        primaryServerUrl: serverUrl,
+                      );
+                      if (modalContext.mounted) Navigator.pop(modalContext);
+                      onExitChat();
+                      return;
+                    }
+
                     final confirm = await showDialog<bool>(
                       context: modalContext,
                       builder: (dialogContext) => AlertDialog(
-                        title: Text(isGroup ? tr('Gruppe verlassen / löschen', 'Leave / delete group') : tr('Kontakt entfernen', 'Remove contact')),
-                        content: Text(isGroup 
-                            ? tr('Möchtest du die Gruppe "$roomName" wirklich verlassen und löschen?', 'Do you really want to leave and delete the group "$roomName"?') 
-                            : tr('Möchtest du $roomName wirklich aus deinen Kontakten und aktiven Chats entfernen?', 'Do you really want to remove $roomName from your contacts and active chats?')),
+                        title: Text(tr('Kontakt entfernen', 'Remove contact')),
+                        content: Text(tr('Möchtest du $roomName wirklich aus deinen Kontakten und aktiven Chats entfernen?', 'Do you really want to remove $roomName from your contacts and active chats?')),
                         actions: [
                           TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(tr('Abbrechen', 'Cancel'))),
                           FilledButton(
                             onPressed: () => Navigator.pop(dialogContext, true),
                             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                            child: Text(isGroup ? tr('Verlassen', 'Leave') : tr('Entfernen', 'Remove')),
+                            child: Text(tr('Entfernen', 'Remove')),
                           ),
                         ],
                       ),
@@ -850,25 +911,8 @@ void showChatSettingsModal({
                     if (confirm == true) {
                       final prefs = await SharedPreferences.getInstance();
                       final contacts = await getContacts();
-                      final index = contacts.indexWhere((c) => (isGroup ? c.id == roomId : EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId));
-                      final matchedContact = index >= 0 ? contacts[index] : null;
 
-                      if (isGroup && matchedContact != null && matchedContact.creatorId == myContactId) {
-                        try {
-                          final msgs = await pb.collection('messages').getList(filter: 'room = "$roomId"');
-                          for (final m in msgs.items) {
-                            try { await pb.collection('messages').delete(m.id); } catch (_) {}
-                          }
-                          await pb.collection('messages').create(body: {
-                            'room': roomId,
-                            'type': 'group_dissolved',
-                            'sender': myUsername,
-                            'text': 'Gruppe wurde vom Ersteller aufgelöst.',
-                          });
-                        } catch (e) {
-                          debugPrint("Error dissolving group: $e");
-                        }
-                      } else if (!isGroup && roomId != 'homeassistant_bot') {
+                      if (roomId != 'homeassistant_bot') {
                         try {
                           final msgs = await pb.collection('messages').getList(filter: 'room = "$roomId"');
                           for (final m in msgs.items) {
@@ -888,18 +932,16 @@ void showChatSettingsModal({
                       contacts.removeWhere((c) =>
                           c.id == roomId ||
                           (localContact != null && c.id == localContact.id) ||
-                          (!isGroup &&
-                              (EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId ||
-                                  EncryptionHelper.deriveRoomIdAlt(myContactId, c.id) == roomId)));
+                          (EncryptionHelper.deriveRoomId(myContactId, c.id) == roomId ||
+                              EncryptionHelper.deriveRoomIdAlt(myContactId, c.id) == roomId));
                       await saveContacts(contacts);
 
                       final activeChats = prefs.getStringList('active_chats') ?? [];
                       activeChats.removeWhere((id) =>
                           id == roomId ||
                           (localContact != null && id == localContact.id) ||
-                          (!isGroup &&
-                              (EncryptionHelper.deriveRoomId(myContactId, id) == roomId ||
-                                  EncryptionHelper.deriveRoomIdAlt(myContactId, id) == roomId)));
+                          (EncryptionHelper.deriveRoomId(myContactId, id) == roomId ||
+                              EncryptionHelper.deriveRoomIdAlt(myContactId, id) == roomId));
                       await prefs.setStringList('active_chats', activeChats);
                       syncCloudVault();
 
@@ -978,5 +1020,265 @@ class _AutoplayAudioSwitchTileState extends State<_AutoplayAudioSwitchTile> {
             },
     );
   }
+}
+
+/// WhatsApp-style confirmation dialog for leaving or deleting a group:
+/// - Non-admin: can only leave locally
+/// - Sole admin: always dissolves the group and deletes everything (including server data)
+/// - Multi-admin: can choose between "Nur verlassen" and "Alles löschen"
+Future<GroupDeleteMode?> showGroupDeleteChoiceDialog({
+  required BuildContext context,
+  required String groupName,
+  required bool isAdmin,
+  required bool isSoleAdmin,
+}) {
+  if (!isAdmin) {
+    return showDialog<GroupDeleteMode>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Gruppe verlassen?', 'Leave group?')),
+        content: Text(
+          tr(
+            'Möchtest du die Gruppe "$groupName" verlassen? Alle lokalen Nachrichten und Zeiterfassungsdaten für diese Gruppe werden auf deinem Gerät gelöscht.',
+            'Do you want to leave "$groupName"? All local messages and time-tracking data for this group will be deleted on your device.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('Abbrechen', 'Cancel')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, GroupDeleteMode.leaveOnly),
+            child: Text(tr('Verlassen', 'Leave')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  if (isSoleAdmin) {
+    return showDialog<GroupDeleteMode>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
+            const SizedBox(width: 8),
+            Expanded(child: Text(tr('Gruppe vollständig löschen?', 'Delete group completely?'))),
+          ],
+        ),
+        content: Text(
+          tr(
+            'Du bist der einzige Admin in "$groupName". Beim Löschen wird die Gruppe inkl. aller Server-Nachrichten für alle Teilnehmer vollständig gelöscht.\n\nTipp: Wenn die Gruppe weiterbestehen soll, ernenne zuerst in den Gruppeneinstellungen einen weiteren Admin.',
+            'You are the sole admin of "$groupName". Deleting will permanently dissolve the group and delete all server messages for everyone.\n\nTip: If the group should stay active, promote another admin in group settings first.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('Abbrechen', 'Cancel')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, GroupDeleteMode.dissolveForAll),
+            child: Text(tr('Alles löschen', 'Delete everything')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Multi-admin: admin can choose to leave only or delete everything for all members
+  return showDialog<GroupDeleteMode>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(tr('Gruppe verlassen oder löschen?', 'Leave or delete group?')),
+      content: Text(
+        tr(
+          'Du bist einer von mehreren Admins in "$groupName". Möchtest du nur die Gruppe verlassen (andere Admins behalten die Gruppe) oder alles für alle Teilnehmer löschen?',
+          'You are one of multiple admins in "$groupName". Do you want to leave the group only (other admins keep it) or delete everything for everyone?',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(tr('Abbrechen', 'Cancel')),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(ctx, GroupDeleteMode.leaveOnly),
+          child: Text(tr('Nur verlassen', 'Leave only')),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Colors.red),
+          onPressed: () => Navigator.pop(ctx, GroupDeleteMode.dissolveForAll),
+          child: Text(tr('Alles löschen', 'Delete everything')),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Dialog for Group Admins to promote or demote other group admins (WhatsApp-style).
+/// Only accessible to existing group admins; prevents removing the last remaining admin.
+Future<void> showManageGroupAdminsDialog({
+  required BuildContext context,
+  required Contact groupContact,
+  required String serverUrl,
+}) async {
+  if (!groupContact.isAdmin(myContactId)) return;
+
+  final allContacts = await getContacts();
+  final candidates = allContacts
+      .where((c) => !c.isGroup && !c.isBot && !c.isSelf && c.id != 'homeassistant_bot')
+      .toList();
+
+  final selectedAdmins = Set<String>.from(groupContact.effectiveAdminIds);
+  if (selectedAdmins.isEmpty && myContactId.isNotEmpty) {
+    selectedAdmins.add(myContactId);
+  }
+
+  if (!context.mounted) return;
+  await showDialog(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        String? errorMsg;
+        return AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.admin_panel_settings, color: Color(0xFFF59E0B)),
+              const SizedBox(width: 8),
+              Expanded(child: Text(tr('Gruppen-Admins verwalten', 'Manage group admins'))),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr(
+                    'Wähle aus, wer Admin-Rechte in "${groupContact.name}" haben soll. Mindestens ein Admin muss ausgewählt bleiben.',
+                    'Choose who should have admin rights in "${groupContact.name}". At least one admin must remain selected.',
+                  ),
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${myUsername.isNotEmpty ? myUsername : tr('Ich', 'Me')} (${tr('Du', 'You')})'),
+                  subtitle: Text(tr('Aktueller Nutzer', 'Current user'), style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                  secondary: const Icon(Icons.star_rounded, color: Color(0xFFF59E0B)),
+                  value: selectedAdmins.contains(myContactId),
+                  onChanged: (val) {
+                    if (val == false && selectedAdmins.length <= 1) {
+                      setDialogState(() {
+                        errorMsg = tr('Es muss mindestens ein Admin in der Gruppe bleiben.', 'At least one admin must remain in the group.');
+                      });
+                      return;
+                    }
+                    setDialogState(() {
+                      errorMsg = null;
+                      if (val == true) {
+                        selectedAdmins.add(myContactId);
+                      } else {
+                        selectedAdmins.remove(myContactId);
+                      }
+                    });
+                  },
+                ),
+                if (candidates.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      tr('Keine weiteren Kontakte zum Ernennen vorhanden.', 'No other contacts available to promote.'),
+                      style: const TextStyle(fontSize: 12, color: Colors.white54),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: candidates.length,
+                      itemBuilder: (_, idx) {
+                        final c = candidates[idx];
+                        final checked = selectedAdmins.contains(c.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(c.name),
+                          subtitle: Text(checked ? tr('Admin', 'Admin') : tr('Mitglied', 'Member'), style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                          secondary: Icon(
+                            checked ? Icons.admin_panel_settings : Icons.person_outline,
+                            color: checked ? const Color(0xFFF59E0B) : Colors.white54,
+                          ),
+                          value: checked,
+                          onChanged: (val) {
+                            if (val == false && selectedAdmins.length <= 1) {
+                              setDialogState(() {
+                                errorMsg = tr('Es muss mindestens ein Admin in der Gruppe bleiben.', 'At least one admin must remain in the group.');
+                              });
+                              return;
+                            }
+                            setDialogState(() {
+                              errorMsg = null;
+                              if (val == true) {
+                                selectedAdmins.add(c.id);
+                              } else {
+                                selectedAdmins.remove(c.id);
+                              }
+                            });
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(errorMsg!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx),
+              child: Text(tr('Abbrechen', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
+              onPressed: selectedAdmins.isEmpty
+                  ? null
+                  : () async {
+                      final newList = selectedAdmins.toList();
+                      await updateGroupAdmins(groupContact.id, newList);
+                      await GroupAdminService.broadcastGroupAdminsUpdate(
+                        roomId: groupContact.id,
+                        adminIds: newList,
+                        serverUrl: groupContact.serverUrl.isNotEmpty ? groupContact.serverUrl : serverUrl,
+                        senderName: myUsername.isNotEmpty ? myUsername : myContactId,
+                      );
+                      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            backgroundColor: const Color(0xFF10B981),
+                            content: Text(tr('👑 Gruppen-Admins aktualisiert (${newList.length}).', '👑 Group admins updated (${newList.length}).')),
+                          ),
+                        );
+                      }
+                    },
+              child: Text(tr('Speichern', 'Save'), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
 

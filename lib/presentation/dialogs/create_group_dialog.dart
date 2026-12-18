@@ -139,7 +139,14 @@ void showCreateGroupDialog({
 
                 final groupKey = EncryptionHelper.generateRandomKey();
                 await EncryptionHelper.saveRoomKey(groupId, groupKey);
-                await addContact(groupId, groupName, serverUrl, isGroup: true, creatorId: myContactId);
+                await addContact(
+                  groupId,
+                  groupName,
+                  serverUrl,
+                  isGroup: true,
+                  creatorId: myContactId,
+                  adminIds: [myContactId],
+                );
 
                 final prefs = await SharedPreferences.getInstance();
                 final activeIds = prefs.getStringList('active_chats') ?? [];
@@ -174,6 +181,8 @@ void showCreateGroupDialog({
                     'group_key': groupKey,
                     'home_server': serverUrl,
                     'invited_by': effectiveSender,
+                    'creator_id': myContactId,
+                    'admin_ids': [myContactId],
                     if (hasDropBot) 'has_drop_bot': true,
                   };
 

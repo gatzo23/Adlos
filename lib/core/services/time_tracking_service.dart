@@ -160,6 +160,25 @@ class TimeTrackingService {
     }
   }
 
+  static Future<void> unregisterDropBotRoom(String roomId) async {
+    if (roomId.trim().isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    bool changed = false;
+    final list = prefs.getStringList(_prefDropRooms) ?? [];
+    if (list.remove(roomId)) {
+      await prefs.setStringList(_prefDropRooms, list);
+      changed = true;
+    }
+    final active = await getActiveShift();
+    if (active != null && active.roomId == roomId) {
+      await _saveActiveShift(null);
+      changed = true;
+    }
+    if (changed) {
+      _notify();
+    }
+  }
+
   static Future<bool> isDropBotRoom(String roomId) async {
     if (roomId.trim().isEmpty) return false;
     final prefs = await SharedPreferences.getInstance();
