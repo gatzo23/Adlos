@@ -658,13 +658,13 @@ void showAppSettingsDialog({
                               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                               secondary: Icon(Icons.timer_outlined, color: ac.accent, size: 26),
                               title: Text(
-                                tr('Zeiterfassungs-Leiste in Drop-Räumen', 'Time tracking bar in Drop rooms'),
+                                tr('Zeiterfassungs-Leiste in Work-Räumen', 'Time tracking bar in Work rooms'),
                                 style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                               ),
                               subtitle: Text(
                                 tr(
-                                  'Zeigt Start, Pause und Feierabend automatisch oben in Baustellen-/Projekt-Räumen mit adlos-drop an.',
-                                  'Automatically displays Start, Break, and Clock-out buttons in project rooms with adlos-drop.',
+                                  'Zeigt Start, Pause und Feierabend automatisch oben in Baustellen-/Projekt-Räumen mit Adlos Work an.',
+                                  'Automatically displays Start, Break, and Clock-out buttons in project rooms with Adlos Work.',
                                 ),
                                 style: TextStyle(fontSize: 11, color: ac.textSecondary),
                               ),

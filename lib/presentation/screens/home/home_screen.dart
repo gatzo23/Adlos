@@ -2402,7 +2402,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (parsed == null) return false;
 
     final botId = (parsed['bot_id'] ?? parsed['id'])?.toString().trim() ?? '';
-    final botName = (parsed['bot_name'] ?? parsed['name'])?.toString().trim() ?? 'Adlos Drop';
+    final botName = (parsed['bot_name'] ?? parsed['name'])?.toString().trim() ?? 'Adlos Work';
     final homeServer = (parsed['home_server'] ?? parsed['url'])?.toString().trim() ?? serverUrl;
     final challenge = parsed['challenge']?.toString().trim() ?? '';
     if (botId.isEmpty || challenge.isEmpty) return true;

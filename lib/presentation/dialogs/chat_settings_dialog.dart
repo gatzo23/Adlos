@@ -334,7 +334,7 @@ Future<void> showAddContactsToGroupDialog({
 
                         final invitedDropBot = selectedContacts.any((c) =>
                             c.isGroupOnly ||
-                            (c.isBot && c.name.toLowerCase().contains('drop')));
+                            (c.isBot && (c.name.toLowerCase().contains('work') || c.name.toLowerCase().contains('drop'))));
                         if (invitedDropBot) {
                           await TimeTrackingService.registerDropBotRoom(roomId);
                         }

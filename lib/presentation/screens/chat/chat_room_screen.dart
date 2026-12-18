@@ -312,7 +312,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       final contacts = await getContacts();
       Contact? dropBot;
       for (final c in contacts) {
-        if (c.isGroupOnly || (c.isBot && c.name.toLowerCase().contains('drop'))) {
+        if (c.isGroupOnly || (c.isBot && (c.name.toLowerCase().contains('work') || c.name.toLowerCase().contains('drop')))) {
           dropBot = c;
           break;
         }
@@ -376,12 +376,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     if (!hasDrop && messages.isNotEmpty) {
       final contacts = await getContacts();
       final dropBotNames = contacts
-          .where((c) => c.isGroupOnly || (c.isBot && c.name.toLowerCase().contains('drop')))
+          .where((c) => c.isGroupOnly || (c.isBot && (c.name.toLowerCase().contains('work') || c.name.toLowerCase().contains('drop'))))
           .map((c) => c.name.toLowerCase())
           .toSet();
       for (final m in messages) {
         final sender = m.getStringValue('sender').toLowerCase();
-        if (dropBotNames.contains(sender) || sender.contains('adlos-drop') || sender.contains('drop')) {
+        if (dropBotNames.contains(sender) || sender.contains('adlos-work') || sender.contains('adlos work') || sender.contains('adlos-drop') || sender.contains('drop')) {
           hasDrop = true;
           break;
         }
