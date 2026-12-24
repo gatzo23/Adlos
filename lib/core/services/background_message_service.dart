@@ -248,6 +248,8 @@ Future<void> handleIncomingPushRecord({
       final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
       String callerName = roomName;
       bool isVideo = false;
+      String callId = '';
+      String sdp = '';
       if (rawText.isNotEmpty) {
         try {
           final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId, contactId: contactId ?? currentBgContactId);
@@ -255,6 +257,17 @@ Future<void> handleIncomingPushRecord({
           if (payload is Map<String, dynamic>) {
             callerName = payload['callerName']?.toString() ?? roomName;
             isVideo = payload['isVideo'] == true;
+            callId = payload['callId']?.toString() ?? '';
+            final rawSdp = payload['sdp']?.toString() ?? '';
+            if (payload['sdp_z'] == true && rawSdp.isNotEmpty) {
+              try {
+                sdp = utf8.decode(gzip.decode(base64Decode(rawSdp)));
+              } catch (_) {
+                sdp = rawSdp;
+              }
+            } else {
+              sdp = rawSdp;
+            }
           }
         } catch (_) {}
       }
@@ -276,13 +289,35 @@ Future<void> handleIncomingPushRecord({
           enableVibration: true,
           vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
           audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+          actions: const <AndroidNotificationAction>[
+            AndroidNotificationAction(
+              'action_call_reject',
+              'Ablehnen',
+              showsUserInterface: true,
+              cancelNotification: true,
+            ),
+            AndroidNotificationAction(
+              'action_call_accept',
+              'Annehmen',
+              showsUserInterface: true,
+              cancelNotification: true,
+            ),
+          ],
         );
         await notifier.show(
           CALL_NOTIFICATION_ID,
           isVideo ? '📹 Eingehender Videoanruf' : '📞 Eingehender Anruf',
           '$callerName ruft an...',
           NotificationDetails(android: callDetails),
-          payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
+          payload: jsonEncode({
+            'type': 'incoming_call',
+            'callId': callId,
+            'callerName': callerName,
+            'isVideo': isVideo,
+            'sdp': sdp,
+            'roomId': roomId,
+            'roomName': roomName,
+          }),
         );
       } catch (e) {
         debugPrint("DEBUG_NOTIF ERROR: Fehler bei Anruf-Benachrichtigung: $e");

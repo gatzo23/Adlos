@@ -30,6 +30,7 @@ import '../../../core/events/app_events.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/navigation/navigation_service.dart';
 import '../../../core/services/background_message_service.dart';
+import '../../../core/services/call_lockscreen_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/services/audio_autoplay_service.dart';
 import '../../../core/services/group_admin_service.dart';
@@ -275,6 +276,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _initPocketBaseConnection();
       _fetchAndBurnPendingMessages();
       _startGlobalHomeAssistantListener();
+    _checkFullScreenCallPermission();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.inactive) {
       isAppInForeground = false;
       debugPrint("App im Hintergrund (State: $state). Benachrichtigungen aktiv.");
@@ -328,6 +330,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _fetchAndBurnPendingMessages();
     await _closePocketBaseConnection();
     _startGlobalHomeAssistantListener();
+    _checkFullScreenCallPermission();
 
     try {
       await _startGlobalMessageListener();
@@ -343,6 +346,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   bool _isCheckingPendingMessages = false;
+
+  Future<void> _checkFullScreenCallPermission() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('fsi_prompt_shown_v1') == true) return;
+      final allowed = await CallLockScreenService.canUseFullScreenIntent();
+      if (allowed || !mounted) return;
+      await prefs.setBool('fsi_prompt_shown_v1', true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 10),
+          content: Text(tr(
+            'Für Vollbild-Anrufe auf dem Sperrbildschirm bitte „Vollbildbenachrichtigungen“ erlauben.',
+            'To show incoming calls full-screen on the lock screen, please allow full-screen notifications.',
+          )),
+          action: SnackBarAction(
+            label: tr('Aktivieren', 'Enable'),
+            textColor: const Color(0xFF00E5FF),
+            onPressed: () {
+              CallLockScreenService.openFullScreenIntentSettings();
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
 
   Future<void> _fetchAndBurnPendingMessages() async {
     if (myContactId.isEmpty || _isCheckingPendingMessages) return;
@@ -711,7 +742,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
 
               // Show Ringing & Vibration Notification with Action Buttons
+              CallLockScreenService.setLockScreenMode(true);
               final callPayload = jsonEncode({
+                'type': 'incoming_call',
                 'callId': callId,
                 'callerName': callerName,
                 'isVideo': isVideo,
@@ -796,6 +829,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       },
                       onReject: () {
                         flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+                        CallLockScreenService.setLockScreenMode(false);
                         _activeIncomingCallDialogContext = null;
                         Navigator.of(dialogCtx).pop();
                         WebRTCCallManager().rejectCall();
@@ -874,6 +908,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
             final callId = payload['callId']?.toString() ?? '';
             if (_activeIncomingCallDialogContext != null) {
+              CallLockScreenService.setLockScreenMode(false);
               try {
                 Navigator.of(_activeIncomingCallDialogContext!).pop();
               } catch (_) {}
@@ -884,6 +919,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
             final callId = payload['callId']?.toString() ?? '';
             if (_activeIncomingCallDialogContext != null) {
+              CallLockScreenService.setLockScreenMode(false);
               try {
                 Navigator.of(_activeIncomingCallDialogContext!).pop();
               } catch (_) {}

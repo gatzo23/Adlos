@@ -1,11 +1,15 @@
 package com.kaitech.adlos
 
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResultLauncher
@@ -74,12 +78,63 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         handleShareIntent(intent)
+        maybeWakeForCallIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        maybeWakeForCallIntent(intent)
+    }
+
+    private fun maybeWakeForCallIntent(intent: Intent?) {
+        val action = intent?.action ?: ""
+        val payload = intent?.getStringExtra("payload") ?: ""
+        val isCallIntent = action == "SELECT_NOTIFICATION" ||
+            action == "action_call_accept" ||
+            payload.contains("\"incoming_call\"") ||
+            payload.contains("\"callId\"")
+        if (isCallIntent) {
+            applyCallLockScreenMode(true)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyCallLockScreenMode(enabled: Boolean) {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(enabled)
+                setTurnScreenOn(enabled)
+            } else {
+                if (enabled) {
+                    window.addFlags(
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    )
+                } else {
+                    window.clearFlags(
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    )
+                }
+            }
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                try {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    val wl = pm?.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                            PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                            PowerManager.ON_AFTER_RELEASE,
+                        "adlos:incoming_call_wake"
+                    )
+                    wl?.acquire(10_000L)
+                } catch (_: Exception) {}
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -356,6 +411,35 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     } catch (e: Exception) {
                         result.error("INSERT_FAILED", e.message, null)
+                    }
+                }
+                "setCallLockScreenMode" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    applyCallLockScreenMode(enabled)
+                    result.success(true)
+                }
+                "canUseFullScreenIntent" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        result.success(nm?.canUseFullScreenIntent() ?: true)
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "openFullScreenIntentSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(settingsIntent)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (e: Exception) {
+                        result.success(false)
                     }
                 }
                 else -> {

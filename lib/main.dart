@@ -92,6 +92,7 @@ export 'presentation/screens/auth/username_screen.dart';
 export 'presentation/screens/home/home_screen.dart';
 export 'presentation/screens/home/adaptive_main_screen.dart';
 export 'presentation/screens/chat/chat_room_screen.dart';
+import 'core/services/call_lockscreen_service.dart';
 export 'data/repositories/contact_repository.dart';
 export 'core/theme/color_utils.dart';
 export 'core/theme/app_theme.dart';
@@ -107,6 +108,10 @@ export 'core/l10n/app_localizations.dart';
 void _handleNotificationTap(String payload) async {
   try {
     final data = jsonDecode(payload);
+    if (data is Map && (data['type'] == 'incoming_call' || data['callId'] != null)) {
+      _showIncomingCallFromNotification(Map<String, dynamic>.from(data));
+      return;
+    }
     final roomId = data['roomId'];
     final roomName = data['roomName'];
     if (roomId != null && roomName != null) {
@@ -146,8 +151,51 @@ void _handleNotificationTap(String payload) async {
 }
 
 
+void _showIncomingCallFromNotification(Map<String, dynamic> data, [int attempts = 0]) {
+  final navCtx = navigatorKey.currentContext;
+  if (navCtx == null) {
+    if (attempts < 15) {
+      Future.delayed(const Duration(milliseconds: 200), () => _showIncomingCallFromNotification(data, attempts + 1));
+    }
+    return;
+  }
+  final callerName = data['callerName']?.toString() ?? data['roomName']?.toString() ?? 'Anrufer';
+  final isVideo = data['isVideo'] == true;
+  final sdp = data['sdp']?.toString() ?? '';
+  CallLockScreenService.setLockScreenMode(true);
+  showDialog(
+    context: navCtx,
+    barrierDismissible: false,
+    builder: (dialogCtx) => IncomingCallDialog(
+      callerName: callerName,
+      isVideo: isVideo,
+      onAccept: () {
+        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+        Navigator.of(dialogCtx).pop();
+        navigatorKey.currentState?.push(
+          MaterialPageRoute(
+            builder: (context) => CallScreen(
+              isCaller: false,
+              isVideo: isVideo,
+              peerName: callerName,
+              sdpOffer: sdp,
+            ),
+          ),
+        );
+      },
+      onReject: () {
+        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+        CallLockScreenService.setLockScreenMode(false);
+        Navigator.of(dialogCtx).pop();
+        WebRTCCallManager().rejectCall();
+      },
+    ),
+  );
+}
+
 void _handleCallAcceptFromNotification(String? payload) async {
   flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  CallLockScreenService.setLockScreenMode(true);
   if (payload == null || payload.isEmpty) return;
   try {
     final data = jsonDecode(payload);
@@ -171,6 +219,7 @@ void _handleCallAcceptFromNotification(String? payload) async {
 
 void _handleCallRejectFromNotification(String? payload) async {
   flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  CallLockScreenService.setLockScreenMode(false);
   WebRTCCallManager().rejectCall();
 }
 

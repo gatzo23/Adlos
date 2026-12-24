@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
+import '../../../core/services/call_lockscreen_service.dart';
 import '../../../core/notifications/notification_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
 
@@ -40,6 +41,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    CallLockScreenService.setLockScreenMode(true);
     try {
       flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
     } catch (_) {}
@@ -145,6 +147,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    CallLockScreenService.setLockScreenMode(false);
     _stateSub?.cancel();
     _durationSub?.cancel();
     _localStreamSub?.cancel();
@@ -430,8 +433,8 @@ class _CallScreenState extends State<CallScreen> {
   }
 }
 
-/// Dialog for Incoming Calls
-class IncomingCallDialog extends StatelessWidget {
+/// Full-Screen WhatsApp-Style Incoming Call Screen (also shown over Android lock screen)
+class IncomingCallDialog extends StatefulWidget {
   final String callerName;
   final bool isVideo;
   final VoidCallback onAccept;
@@ -446,87 +449,220 @@ class IncomingCallDialog extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: const Color(0xFF12202C),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.3), width: 1.5),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 28.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 80,
-              height: 80,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0xFF162736),
-                border: Border.all(color: const Color(0xFF00E5FF), width: 2),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF00E5FF).withValues(alpha: 0.3),
-                    blurRadius: 20,
-                  ),
-                ],
-              ),
-              child: Icon(
-                isVideo ? Icons.videocam_rounded : Icons.call_rounded,
-                size: 40,
-                color: const Color(0xFF00E5FF),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              callerName,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              isVideo
-                  ? tr('Eingehender Videoanruf...', 'Incoming video call...')
-                  : tr('Eingehender Sprachanruf...', 'Incoming voice call...'),
-              style: const TextStyle(
-                fontSize: 14,
-                color: Color(0xFF38BDF8),
-              ),
-            ),
-            const SizedBox(height: 32),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                // Decline Button
-                ElevatedButton.icon(
-                  onPressed: onReject,
-                  icon: const Icon(Icons.call_end, color: Colors.white),
-                  label: Text(tr('Ablehnen', 'Decline'), style: const TextStyle(color: Colors.white)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.redAccent,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  ),
-                ),
+  State<IncomingCallDialog> createState() => _IncomingCallDialogState();
+}
 
-                // Accept Button
-                ElevatedButton.icon(
-                  onPressed: onAccept,
-                  icon: Icon(isVideo ? Icons.videocam : Icons.call, color: Colors.white),
-                  label: Text(tr('Annehmen', 'Accept'), style: const TextStyle(color: Colors.white)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+class _IncomingCallDialogState extends State<IncomingCallDialog>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    CallLockScreenService.setLockScreenMode(true);
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = widget.callerName.trim().isNotEmpty
+        ? widget.callerName.trim()[0].toUpperCase()
+        : '?';
+    return Dialog.fullscreen(
+      backgroundColor: const Color(0xFF0B141A),
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color(0xFF0B141A),
+              Color(0xFF122634),
+              Color(0xFF0A1218),
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+            child: Column(
+              children: [
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      widget.isVideo ? Icons.videocam_rounded : Icons.lock_rounded,
+                      size: 16,
+                      color: const Color(0xFF38BDF8),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      widget.isVideo
+                          ? tr('Adlos Videoanruf (E2E verschlüsselt)', 'Adlos Video Call (E2E encrypted)')
+                          : tr('Adlos Sprachanruf (E2E verschlüsselt)', 'Adlos Voice Call (E2E encrypted)'),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF94A3B8),
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 28),
+                Text(
+                  widget.callerName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                    letterSpacing: -0.3,
                   ),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  widget.isVideo
+                      ? tr('Eingehender Videoanruf...', 'Incoming video call...')
+                      : tr('Eingehender Sprachanruf...', 'Incoming voice call...'),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    color: Color(0xFF38BDF8),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const Spacer(),
+                AnimatedBuilder(
+                  animation: _pulseCtrl,
+                  builder: (context, child) {
+                    final scale = 1.0 + (_pulseCtrl.value * 0.14);
+                    final glow = 0.25 + (_pulseCtrl.value * 0.35);
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Transform.scale(
+                          scale: scale,
+                          child: Container(
+                            width: 152,
+                            height: 152,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: const Color(0xFF00E5FF).withValues(alpha: glow * 0.25),
+                              border: Border.all(
+                                color: const Color(0xFF00E5FF).withValues(alpha: glow),
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                        ),
+                        child!,
+                      ],
+                    );
+                  },
+                  child: Container(
+                    width: 124,
+                    height: 124,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFF162736),
+                      border: Border.all(color: const Color(0xFF00E5FF), width: 2.5),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF00E5FF).withValues(alpha: 0.35),
+                          blurRadius: 28,
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Text(
+                        initial,
+                        style: const TextStyle(
+                          fontSize: 48,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    // Decline Button (WhatsApp-style large circle)
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Material(
+                          color: const Color(0xFFEF4444),
+                          shape: const CircleBorder(),
+                          elevation: 8,
+                          shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.5),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              CallLockScreenService.setLockScreenMode(false);
+                              widget.onReject();
+                            },
+                            child: const SizedBox(
+                              width: 76,
+                              height: 76,
+                              child: Icon(Icons.call_end_rounded, color: Colors.white, size: 34),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          tr('Ablehnen', 'Decline'),
+                          style: const TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    // Accept Button (WhatsApp-style large circle)
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Material(
+                          color: const Color(0xFF10B981),
+                          shape: const CircleBorder(),
+                          elevation: 8,
+                          shadowColor: const Color(0xFF10B981).withValues(alpha: 0.5),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: widget.onAccept,
+                            child: SizedBox(
+                              width: 76,
+                              height: 76,
+                              child: Icon(
+                                widget.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+                                color: Colors.white,
+                                size: 34,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          tr('Annehmen', 'Accept'),
+                          style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
