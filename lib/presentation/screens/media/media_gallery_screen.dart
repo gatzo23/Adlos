@@ -35,7 +35,9 @@ class FullScreenImageScreen extends StatelessWidget {
   Future<void> _savePhoto(BuildContext context) async {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(tr('Foto wird in Galerie gespeichert...', 'Saving photo to gallery...')),
+        content: Text(kIsWeb
+            ? tr('Foto wird heruntergeladen...', 'Downloading photo...')
+            : tr('Foto wird in Galerie gespeichert...', 'Saving photo to gallery...')),
         duration: const Duration(seconds: 2),
       ),
     );
@@ -67,7 +69,9 @@ class FullScreenImageScreen extends StatelessWidget {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(
+                  kIsWeb ? tr('Herunterladen', 'Download') : tr('In Galerie speichern', 'Save to gallery'),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(
                 tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
                 style: const TextStyle(color: Colors.white60, fontSize: 12),
@@ -102,7 +106,7 @@ class FullScreenImageScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.download_rounded, color: Colors.white),
-            tooltip: tr('In Galerie speichern', 'Save to gallery'),
+            tooltip: kIsWeb ? tr('Herunterladen', 'Download') : tr('In Galerie speichern', 'Save to gallery'),
             onPressed: () => _savePhoto(context),
           ),
           IconButton(
@@ -288,7 +292,9 @@ class _MediaGalleryScreenState extends State<MediaGalleryScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-              title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(
+                  kIsWeb ? tr('Herunterladen', 'Download') : tr('In Galerie speichern', 'Save to gallery'),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(
                 tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'),
                 style: const TextStyle(color: Colors.white60, fontSize: 12),

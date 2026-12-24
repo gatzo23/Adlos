@@ -541,7 +541,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             if (isMedia)
               ListTile(
                 leading: const Icon(Icons.save_alt_rounded, color: Color(0xFF00E5FF)),
-                title: Text(tr('In Galerie speichern', 'Save to gallery'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                title: Text(
+                    kIsWeb ? tr('Herunterladen', 'Download') : tr('In Galerie speichern', 'Save to gallery'),
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(tr('Auf diesem Gerät in Fotos oder Downloads sichern', 'Save to Photos or Downloads on this device'), style: const TextStyle(color: Colors.white60, fontSize: 12)),
                 onTap: () {
                   Navigator.pop(context);

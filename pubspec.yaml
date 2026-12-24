@@ -40,6 +40,7 @@ dependencies:
   geolocator: ^14.0.3
   flutter_secure_storage: ^11.2.0
   pointycastle: ^3.9.1
+  web: ^1.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

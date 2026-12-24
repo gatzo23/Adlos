@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
 import '../crypto/encryption_helper.dart';
 import '../l10n/app_localizations.dart';
+import 'web_download_stub.dart' if (dart.library.js_interop) 'web_download_web.dart';
 
 class MediaSaveResult {
   final bool success;
@@ -32,8 +33,8 @@ class MediaSaveService {
     try {
       Uint8List? bytes = imageBytes;
 
-      // 1. Wenn ein lokaler Dateipfad gegeben ist
-      if (bytes == null && filePath != null && filePath.isNotEmpty) {
+      // 1. Wenn ein lokaler Dateipfad gegeben ist (nur Native/Desktop)
+      if (!kIsWeb && bytes == null && filePath != null && filePath.isNotEmpty) {
         final cleanPath = filePath.startsWith('file://') ? filePath.replaceFirst('file://', '') : filePath;
         final file = File(cleanPath);
         if (await file.exists()) {
@@ -68,13 +69,17 @@ class MediaSaveService {
 
       // 3. Speichern je nach Plattform
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = 'adlos_photo_$timestamp.jpg';
+      final detected = _detectImageFormat(bytes);
+      final fileName = 'adlos_photo_$timestamp.${detected.$1}';
 
       if (kIsWeb) {
-        // Auf Web: Data-Download
+        final triggered = triggerWebDownload(bytes, fileName, detected.$2);
         return MediaSaveResult(
-          success: true,
-          message: tr('Bild wird im Browser heruntergeladen.', 'Image is being downloaded in the browser.'),
+          success: triggered,
+          message: triggered
+              ? tr('Foto heruntergeladen (Downloads-Ordner): $fileName 📸', 'Photo downloaded (Downloads folder): $fileName 📸')
+              : tr('Browser-Download konnte nicht gestartet werden.', 'Browser download could not be started.'),
+          savedPath: fileName,
         );
       }
 
@@ -128,6 +133,37 @@ class MediaSaveService {
     String? roomKey,
   }) async {
     try {
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final fileName = 'adlos_video_$timestamp.mp4';
+
+      // Auf Web: direkt laden, entschlüsseln und echten Browser-Download auslösen (ohne dart:io / TempDir)
+      if (kIsWeb) {
+        if (remoteUrl == null || remoteUrl.isEmpty) {
+          return MediaSaveResult(
+            success: false,
+            message: tr('Videodatei konnte nicht geladen werden.', 'Video file could not be loaded.'),
+          );
+        }
+        final resp = await http.get(Uri.parse(remoteUrl));
+        if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+          return MediaSaveResult(
+            success: false,
+            message: tr('Videodatei konnte nicht geladen werden.', 'Video file could not be loaded.'),
+          );
+        }
+        final decrypted = (roomKey != null && roomKey.isNotEmpty)
+            ? EncryptionHelper.decryptBytes(resp.bodyBytes, roomKey)
+            : resp.bodyBytes;
+        final triggered = triggerWebDownload(decrypted, fileName, 'video/mp4');
+        return MediaSaveResult(
+          success: triggered,
+          message: triggered
+              ? tr('Video heruntergeladen (Downloads-Ordner): $fileName 🎥', 'Video downloaded (Downloads folder): $fileName 🎥')
+              : tr('Browser-Download konnte nicht gestartet werden.', 'Browser download could not be started.'),
+          savedPath: fileName,
+        );
+      }
+
       File? videoFile;
 
       // 1. Lokale Datei prüfen
@@ -165,16 +201,6 @@ class MediaSaveService {
         return MediaSaveResult(
           success: false,
           message: tr('Videodatei konnte nicht geladen werden.', 'Video file could not be loaded.'),
-        );
-      }
-
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = 'adlos_video_$timestamp.mp4';
-
-      if (kIsWeb) {
-        return MediaSaveResult(
-          success: true,
-          message: tr('Video wird im Browser heruntergeladen.', 'Video is being downloaded in the browser.'),
         );
       }
 
@@ -219,5 +245,33 @@ class MediaSaveService {
         message: tr('Fehler beim Speichern: $e', 'Error saving: $e'),
       );
     }
+  }
+
+  static (String, String) _detectImageFormat(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return ('png', 'image/png');
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return ('webp', 'image/webp');
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46) {
+      return ('gif', 'image/gif');
+    }
+    return ('jpg', 'image/jpeg');
   }
 }
