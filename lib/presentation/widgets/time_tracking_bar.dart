@@ -14,6 +14,7 @@ class TimeTrackingBar extends StatefulWidget {
   final bool isGroupCreator;
   final void Function(String commandText) onSendTimeEvent;
   final void Function(String commandText) onSendCommand;
+  final Future<void> Function()? onCompleteOrder;
 
   const TimeTrackingBar({
     super.key,
@@ -23,6 +24,7 @@ class TimeTrackingBar extends StatefulWidget {
     this.isGroupCreator = false,
     required this.onSendTimeEvent,
     required this.onSendCommand,
+    this.onCompleteOrder,
   });
 
   @override
@@ -77,6 +79,49 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
           ),
         ),
       );
+    }
+  }
+
+  Future<void> _handleCompleteOrder() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF10B981)),
+            const SizedBox(width: 8),
+            Text(tr('Auftrag schließen', 'Close order')),
+          ],
+        ),
+        content: Text(
+          tr(
+            'Auftrag ist abgeschlossen, der Auftrag wird geschlossen.',
+            'Order is completed, the order will be closed.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text(tr('Abbrechen', 'Cancel')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF10B981)),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: Text(tr('Schließen', 'Close')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    // Stop any running shift in this room first so no open shift remains.
+    if (_activeShift != null && _activeShift!.roomId == widget.roomId) {
+      await TimeTrackingService.stopShift(note: 'Auftrag abgeschlossen');
+    }
+
+    widget.onSendTimeEvent('/complete');
+    if (widget.onCompleteOrder != null) {
+      await widget.onCompleteOrder!();
     }
   }
 
@@ -309,7 +354,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
             ),
           ),
           const SizedBox(width: 6),
-          if (!isHere)
+          if (!isHere) ...[
             FilledButton.tonalIcon(
               style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
@@ -321,8 +366,22 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
                 style: const TextStyle(fontSize: 12),
               ),
               onPressed: _handleStart,
-            )
-          else ...[
+            ),
+            if (widget.onCompleteOrder != null) ...[
+              const SizedBox(width: 6),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  foregroundColor: const Color(0xFF10B981),
+                  side: const BorderSide(color: Color(0xFF10B981)),
+                ),
+                icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                label: Text(tr('Schließen', 'Close'), style: const TextStyle(fontSize: 12)),
+                onPressed: _handleCompleteOrder,
+              ),
+            ],
+          ] else ...[
             if (active.isPaused)
               FilledButton.tonalIcon(
                 style: FilledButton.styleFrom(

@@ -307,6 +307,33 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  Future<void> _closeCompletedOrderLocally() async {
+    try {
+      // Give the silent /complete event a brief moment to transmit cleanly before clearing local room keys.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      final prefs = await SharedPreferences.getInstance();
+      final contacts = await getContacts();
+      contacts.removeWhere((c) => c.id == widget.roomId);
+      await saveContacts(contacts);
+
+      final activeChats = prefs.getStringList('active_chats') ?? [];
+      activeChats.removeWhere((id) => id == widget.roomId);
+      await prefs.setStringList('active_chats', activeChats);
+
+      final mySavedRoomIds = prefs.getStringList('my_rooms') ?? [];
+      mySavedRoomIds.remove(widget.roomId);
+      await prefs.setStringList('my_rooms', mySavedRoomIds);
+
+      await EncryptionHelper.clearRoomKeys([widget.roomId]);
+      globalRoomStream.add(null);
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      debugPrint('Error closing completed order locally: $e');
+    }
+  }
+
   Future<void> _sendSilentTimeEvent(String cmd) async {
     try {
       final contacts = await getContacts();
@@ -2785,6 +2812,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   _localContact!.creatorId == myContactId,
               onSendTimeEvent: (cmd) => _sendSilentTimeEvent(cmd),
               onSendCommand: (cmd) => _sendMessagePayload(cmd),
+              onCompleteOrder: widget.isGroup ? _closeCompletedOrderLocally : null,
             ),
           Expanded(
             child: ListView.builder(
