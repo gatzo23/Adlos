@@ -139,10 +139,16 @@ void _handleNotificationTap(String payload) async {
         }
       }
 
-      navigatorKey.currentState?.push(
+      navigatorKey.currentState?.pushAndRemoveUntil(
         MaterialPageRoute(
-            builder: (context) =>
-                ChatRoomScreen(roomId: roomId, roomName: roomName, serverUrl: roomServerUrl)),
+          builder: (context) => ChatRoomScreen(
+            roomId: roomId,
+            roomName: roomName,
+            serverUrl: roomServerUrl,
+            isGroup: contact.isGroup,
+          ),
+        ),
+        (route) => route.isFirst,
       );
     }
   } catch (e) {
