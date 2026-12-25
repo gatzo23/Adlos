@@ -8,6 +8,8 @@ Die Kommunikation läuft über eine leichtgewichtige **PocketBase**-Instanz als 
 
 > 🚀 **Sofort startklar (Out-of-the-Box):** Adlos ist standardmäßig bereits mit dem integrierten Zero-Knowledge-Relay vorkonfiguriert. Du kannst die App direkt installieren, einen Benutzernamen wählen und **sofort loslegen** – ganz ohne eigene Server-Einrichtung! Wer möchte, kann jederzeit einen eigenen PocketBase-Server eintragen oder nahtlos umziehen.
 >
+> 📘 **Ausführliche Anleitung (PDF mit Screenshots):** [**`docs/Adlos_Anleitung.pdf`**](./docs/Adlos_Anleitung.pdf)
+>
 > 🌐 **Webseite & vollständige Dokumentation:** [adlos.de](https://adlos.de)
 
 ---
