@@ -42,7 +42,7 @@ Die Kommunikation läuft über eine leichtgewichtige **PocketBase**-Instanz als 
 * **Interaktive Aufgaben & Kalender (`AdlosCal`):** Erstelle und teile Aufgaben-Karten (mit Fälligkeitsdatum, Notizen und Fotoanhängen) direkt im Chat oder synchronisiere sie per Deep-Link/ContentProvider mit `AdlosCal`.
 * **PIN-Sperre & Diskrete Notfall-Löschung (Duress-PIN):** Schütze die App oder einzelne Räume per PIN. Bei Eingabe einer geheimen Notfall-PIN (Duress) täuscht die App einen Fehlschlag vor, löscht im Hintergrund jedoch sofort den Raum samt Schlüsseln restlos vom Gerät.
 * **Signal-Style Zero-Knowledge Push (`pb_hooks`):** Weckt Android-Geräte über FCM-Topics in Sekundenbruchteilen auf, **ohne** dass Nachrichteninhalte, Absendernamen oder Bilder an Google übertragen werden.
-* **Mehrsprachig:** Vollständige Lokalisierung in **Deutsch (DE)** und **Englisch (EN)**.
+* **Mehrsprachig:** Vollständige Lokalisierung in **Deutsch (DE)**, **Englisch (EN)**, **Türkisch (TR)** und **Albanisch (SQ)**.
 
 ---
 

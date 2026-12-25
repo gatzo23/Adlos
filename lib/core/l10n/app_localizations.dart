@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'translations_sq.dart';
+import 'translations_tr.dart';
+
 /// Unterstützte Sprachen in Adlos.
 /// Leicht erweiterbar für zukünftige weitere Sprachen.
 class AppLanguage {
@@ -17,10 +20,12 @@ class AppLanguage {
   static const List<AppLanguage> supportedLanguages = [
     AppLanguage(code: 'de', label: 'Deutsch', flag: '🇩🇪'),
     AppLanguage(code: 'en', label: 'English', flag: '🇬🇧'),
+    AppLanguage(code: 'tr', label: 'Türkçe', flag: '🇹🇷'),
+    AppLanguage(code: 'sq', label: 'Shqip', flag: '🇦🇱'),
   ];
 }
 
-/// Globaler Notifier für die aktuell gewählte App-Sprache ('de' oder 'en').
+/// Globaler Notifier für die aktuell gewählte App-Sprache ('de', 'en', 'tr', 'sq').
 final ValueNotifier<String> appLanguageNotifier = ValueNotifier<String>('de');
 
 /// Gibt zurück, ob aktuell Englisch ausgewählt ist.
@@ -33,10 +38,16 @@ String tr(
   Map<String, String>? other,
 }) {
   final code = appLanguageNotifier.value;
-  if (code == 'en') return en;
   if (code == 'de') return de;
+  if (code == 'en') return en;
   if (other != null && other.containsKey(code)) {
     return other[code]!;
+  }
+  if (code == 'tr') {
+    return translationsTr[de] ?? translateDynamicTr(de) ?? en;
+  }
+  if (code == 'sq') {
+    return translationsSq[de] ?? translateDynamicSq(de) ?? en;
   }
   return en;
 }
