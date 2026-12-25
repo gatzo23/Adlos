@@ -17,7 +17,7 @@ OUT_HTML = MANUAL_DIR / "manual.html"
 OUT_PDF = DOCS_DIR / "Adlos_Anleitung.pdf"
 CHROME_BIN = "/usr/bin/google-chrome"
 
-VERSION = "v1.0.12"
+VERSION = "v1.0.13"
 DATE_STR = "Dezember 2026"
 
 
@@ -477,7 +477,7 @@ HTML = f"""<!doctype html>
 <ul>
   <li><strong>Notizen an mich (ganz oben):</strong> Dein persönlicher, Ende-zu-Ende-verschlüsselter Notiz-Chat – ideal zum Übertragen von Fotos, Texten und Dateien zwischen Smartphone und PC.</li>
   <li><strong>🔄 Synchronisieren (oben rechts):</strong> Ruft auf Wunsch sofort ausstehende Nachrichten ab.</li>
-  <li><strong>⚙️ Einstellungen (Zahnrad oben rechts):</strong> Profilbild, App-Sprache (<strong>Deutsch, Englisch, Türkisch &amp; Albanisch</strong>), PocketBase-Server, TURN-Server, Biometrie-Sperre und Web-/Gerätesynchronisation.</li>
+  <li><strong>⚙️ Einstellungen (Zahnrad oben rechts):</strong> Profilbild, App-Sprache (<strong>Deutsch, Englisch, Türkisch, Albanisch &amp; Arabisch</strong>), PocketBase-Server, TURN-Server, Biometrie-Sperre und Web-/Gerätesynchronisation.</li>
   <li><strong>Unten links / rechts:</strong> <strong>Kontakt hinzufügen</strong> (QR-Code scannen oder eigenen Code zeigen) und <strong>Gruppe hinzufügen</strong>.</li>
 </ul>
 

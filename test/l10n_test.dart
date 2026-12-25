@@ -6,9 +6,9 @@ void main() {
     appLanguageNotifier.value = 'de';
   });
 
-  test('supportedLanguages includes de, en, tr, sq', () {
+  test('supportedLanguages includes de, en, tr, sq, ar', () {
     final codes = AppLanguage.supportedLanguages.map((l) => l.code).toList();
-    expect(codes, containsAll(['de', 'en', 'tr', 'sq']));
+    expect(codes, containsAll(['de', 'en', 'tr', 'sq', 'ar']));
   });
 
   test('static translations work for tr and sq with clean fallback', () {
@@ -20,6 +20,11 @@ void main() {
     appLanguageNotifier.value = 'sq';
     expect(tr('App Einstellungen', 'App Settings'), 'Cilësimet e Aplikacionit');
     expect(tr('Auftrag schließen', 'Close order'), 'Mbyll porosinë');
+    expect(tr('Unbekannter Beispieltext', 'Unknown sample text'), 'Unknown sample text');
+
+    appLanguageNotifier.value = 'ar';
+    expect(tr('App Einstellungen', 'App Settings'), 'إعدادات التطبيق');
+    expect(tr('Auftrag schließen', 'Close order'), 'إغلاق الطلب');
     expect(tr('Unbekannter Beispieltext', 'Unknown sample text'), 'Unknown sample text');
   });
 
@@ -42,6 +47,16 @@ void main() {
     expect(
       tr('Netto-Arbeitszeit: 7:30 h (Pause: 30 min)', 'Net work time: 7:30 h (Break: 30 min)'),
       'Koha neto e punës: 7:30 orë (Pushim: 30 min)',
+    );
+
+    appLanguageNotifier.value = 'ar';
+    expect(
+      tr('Sprachnachricht wird übertragen... 42%', 'Uploading voice message... 42%'),
+      'جاري إرسال الرسالة الصوتية... 42%',
+    );
+    expect(
+      tr('Netto-Arbeitszeit: 7:30 h (Pause: 30 min)', 'Net work time: 7:30 h (Break: 30 min)'),
+      'صافي وقت العمل: 7:30 س (استراحة: 30 د)',
     );
   });
 }

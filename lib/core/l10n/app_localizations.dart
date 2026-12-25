@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'translations_ar.dart';
 import 'translations_sq.dart';
 import 'translations_tr.dart';
 
@@ -22,6 +23,7 @@ class AppLanguage {
     AppLanguage(code: 'en', label: 'English', flag: '🇬🇧'),
     AppLanguage(code: 'tr', label: 'Türkçe', flag: '🇹🇷'),
     AppLanguage(code: 'sq', label: 'Shqip', flag: '🇦🇱'),
+    AppLanguage(code: 'ar', label: 'العربية', flag: '🇸🇦'),
   ];
 }
 
@@ -48,6 +50,9 @@ String tr(
   }
   if (code == 'sq') {
     return translationsSq[de] ?? translateDynamicSq(de) ?? en;
+  }
+  if (code == 'ar') {
+    return translationsAr[de] ?? translateDynamicAr(de) ?? en;
   }
   return en;
 }
