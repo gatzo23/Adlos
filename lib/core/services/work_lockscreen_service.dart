@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/repositories/contact_repository.dart';
@@ -32,6 +34,8 @@ class ScheduledWorkOrder {
   final String address;
   final String scheduledDate;
   final String scheduledTime;
+  final int reminderMinutes; // -1=none, 0=at time, 15/30/45/60 min before
+  final bool isReminder;
   final String priority;
 
   const ScheduledWorkOrder({
@@ -41,6 +45,8 @@ class ScheduledWorkOrder {
     this.address = '',
     this.scheduledDate = '',
     this.scheduledTime = '',
+    this.reminderMinutes = 30,
+    this.isReminder = false,
     this.priority = 'normal',
   });
 
@@ -51,10 +57,21 @@ class ScheduledWorkOrder {
         'address': address,
         'scheduled_date': scheduledDate,
         'scheduled_time': scheduledTime,
+        'reminder_minutes': reminderMinutes,
+        'is_reminder': isReminder,
         'priority': priority,
       };
 
   factory ScheduledWorkOrder.fromJson(Map<String, dynamic> json) {
+    final rawRem = json['reminder_minutes'];
+    int rem = 30;
+    if (rawRem is int) {
+      rem = rawRem;
+    } else if (rawRem is num) {
+      rem = rawRem.toInt();
+    } else if (rawRem != null) {
+      rem = int.tryParse(rawRem.toString()) ?? 30;
+    }
     return ScheduledWorkOrder(
       roomId: json['room_id']?.toString() ?? '',
       roomName: json['room_name']?.toString() ?? '',
@@ -62,6 +79,8 @@ class ScheduledWorkOrder {
       address: json['address']?.toString() ?? '',
       scheduledDate: json['scheduled_date']?.toString() ?? '',
       scheduledTime: json['scheduled_time']?.toString() ?? '',
+      reminderMinutes: rem,
+      isReminder: json['is_reminder'] == true,
       priority: json['priority']?.toString() ?? 'normal',
     );
   }
@@ -86,14 +105,42 @@ class WorkLockscreenService {
         actionId == actionRoute;
   }
 
+  static bool _tzInitialized = false;
+
+  static void _ensureTimeZonesInitialized() {
+    if (_tzInitialized) return;
+    try {
+      tz_data.initializeTimeZones();
+    } catch (_) {}
+    _tzInitialized = true;
+  }
+
   static bool get _supportsAndroidNotifications => !kIsWeb && Platform.isAndroid;
+  static bool get _supportsMobileNotifications =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   static int _scheduleNotifId(String roomId) {
     return 98100 + (roomId.hashCode.abs() % 800);
   }
 
-  /// Persists an incoming `work_schedule` event from Adlos Work and displays
-  /// an actionable lockscreen notification with 1-tap `▶ Start` (and `🗺️ Route`).
+  static DateTime? _parseAppointmentLocal(String dateStr, String timeStr) {
+    final dParts = dateStr.trim().split('-');
+    final tParts = timeStr.trim().split(':');
+    if (dParts.length != 3 || tParts.length < 2) return null;
+    final y = int.tryParse(dParts[0]);
+    final m = int.tryParse(dParts[1]);
+    final d = int.tryParse(dParts[2]);
+    final hh = int.tryParse(tParts[0]);
+    final mm = int.tryParse(tParts[1]);
+    if (y == null || m == null || d == null || hh == null || mm == null) {
+      return null;
+    }
+    return DateTime(y, m, d, hh, mm);
+  }
+
+  /// Persists an incoming `work_schedule` event from Adlos Work and either:
+  /// - displays an immediate lockscreen notification (for emergencies, due reminders, or immediate slots), OR
+  /// - schedules an offline-capable local lockscreen alarm at `(appointment - reminderMinutes)`.
   static Future<void> handleIncomingScheduleEvent(
     Map<String, dynamic> data, {
     FlutterLocalNotificationsPlugin? plugin,
@@ -104,10 +151,17 @@ class WorkLockscreenService {
     await TimeTrackingService.registerDropBotRoom(order.roomId);
     await _saveScheduledOrder(order);
 
-    if (!_supportsAndroidNotifications) return;
+    if (!_supportsMobileNotifications) return;
 
     final notifier = plugin ?? flutterLocalNotificationsPlugin;
+    final notifId = _scheduleNotifId(order.roomId);
     final isEmergency = order.priority == 'emergency';
+
+    // Reminder explicitly disabled ("Keine Erinnerung") and not an emergency -> cancel any pending alarm.
+    if (!isEmergency && order.reminderMinutes < 0) {
+      await notifier.cancel(notifId);
+      return;
+    }
 
     final timePrefix = order.scheduledTime.isNotEmpty
         ? '${order.scheduledTime} Uhr · '
@@ -118,7 +172,10 @@ class WorkLockscreenService {
 
     final bodyParts = <String>[];
     if (order.scheduledDate.isNotEmpty && order.scheduledTime.isNotEmpty) {
-      bodyParts.add('${_fmtDate(order.scheduledDate)} um ${order.scheduledTime}');
+      final leadHint = order.reminderMinutes > 0
+          ? ' (in ${order.reminderMinutes} Min)'
+          : '';
+      bodyParts.add('${_fmtDate(order.scheduledDate)} um ${order.scheduledTime}$leadHint');
     }
     if (order.address.isNotEmpty) {
       bodyParts.add(order.address.replaceAll('\n', ', '));
@@ -145,7 +202,7 @@ class WorkLockscreenService {
         ),
     ];
 
-    final details = AndroidNotificationDetails(
+    final androidDetails = AndroidNotificationDetails(
       'adlos_work_schedule_v1',
       'Adlos Work Termine & Aufträge',
       channelDescription: 'Termin-Erinnerungen und Sperrbildschirm-Steuerung für Aufträge',
@@ -158,18 +215,54 @@ class WorkLockscreenService {
       enableVibration: true,
       actions: actions,
     );
+    const darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+    final details = NotificationDetails(
+      android: androidDetails,
+      iOS: darwinDetails,
+    );
+    final payload = jsonEncode({
+      'type': 'work_schedule',
+      'roomId': order.roomId,
+      'roomName': order.roomName,
+      'address': order.address,
+    });
 
+    final appt = _parseAppointmentLocal(order.scheduledDate, order.scheduledTime);
+    final now = DateTime.now();
+    final fireAt = appt?.subtract(Duration(minutes: order.reminderMinutes.clamp(0, 1440)));
+
+    // Future appointment assigned in advance: schedule offline local lockscreen alarm at (appt - reminderMinutes)
+    // instead of firing immediately in the evening before.
+    if (!isEmergency && !order.isReminder && fireAt != null && fireAt.isAfter(now.add(const Duration(seconds: 30)))) {
+      _ensureTimeZonesInitialized();
+      await notifier.cancel(notifId);
+      final scheduledTz = tz.TZDateTime.from(fireAt.toUtc(), tz.UTC);
+      await notifier.zonedSchedule(
+        notifId,
+        title,
+        bodyParts.join(' · '),
+        scheduledTz,
+        details,
+        payload: payload,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return;
+    }
+
+    // Immediate display (emergency, server-fired due reminder, or appointment already within lead window).
+    await notifier.cancel(notifId);
     await notifier.show(
-      _scheduleNotifId(order.roomId),
+      notifId,
       title,
       bodyParts.join(' · '),
-      NotificationDetails(android: details),
-      payload: jsonEncode({
-        'type': 'work_schedule',
-        'roomId': order.roomId,
-        'roomName': order.roomName,
-        'address': order.address,
-      }),
+      details,
+      payload: payload,
     );
   }
 

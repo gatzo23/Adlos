@@ -17,7 +17,7 @@ OUT_HTML = MANUAL_DIR / "manual.html"
 OUT_PDF = DOCS_DIR / "Adlos_Anleitung.pdf"
 CHROME_BIN = "/usr/bin/google-chrome"
 
-VERSION = "v1.0.14"
+VERSION = "v1.0.15"
 DATE_STR = "Dezember 2026"
 
 
@@ -611,7 +611,7 @@ HTML = f"""<!doctype html>
 <div class="card-grid">
   <div class="mini-card">
     <h4>⏱️ Stille Stempel-Leiste &amp; Sperrbildschirm-Stoppuhr</h4>
-    <p>Oben im Auftrags-Chat erscheinen kompakte Buttons (<strong>Start</strong>, <strong>Pause</strong>, <strong>Weiter</strong>, <strong>Ende</strong>, <strong>Schließen</strong>). Neu in <strong>v1.0.14</strong>: Bei geplanten Terminen aus Adlos Work erscheint direkt eine <strong>Sperrbildschirm-Benachrichtigung</strong> mit <strong>▶ Start</strong> &amp; <strong>🗺️ Route</strong> sowie eine laufende <strong>Sperrbildschirm-Stoppuhr</strong> (<strong>⏸ Pause</strong> / <strong>⏹ Ende</strong>) ohne die App öffnen zu müssen.</p>
+    <p>Oben im Auftrags-Chat erscheinen kompakte Buttons (<strong>Start</strong>, <strong>Pause</strong>, <strong>Weiter</strong>, <strong>Ende</strong>, <strong>Schließen</strong>). Neu in <strong>v1.0.15</strong>: Bei geplanten Terminen aus Adlos Work meldet sich die App genau zur gewählten Vorlaufzeit (<strong>Bei Termin</strong>, <strong>15 / 30 / 45 / 60 Min vorher</strong> – per Server-Push &amp; Offline-Alarm) direkt auf dem <strong>Sperrbildschirm</strong> mit <strong>▶ Start</strong> &amp; <strong>🗺️ Route</strong> sowie einer laufenden <strong>Sperrbildschirm-Stoppuhr</strong> (<strong>⏸ Pause</strong> / <strong>⏹ Ende</strong>) ohne die App öffnen zu müssen.</p>
   </div>
   <div class="mini-card">
     <h4>✓ 1-Klick „Schließen“ (v1.0.11)</h4>
