@@ -71,6 +71,7 @@ jobs:
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
         run: |
           if [ -n "$IOS_CERTIFICATE_BASE64" ] && [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ] && [ -n "$IOS_TEAM_ID" ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -78,6 +79,11 @@ jobs:
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "No Apple Developer signing secrets yet — building unsigned iOS Release IPA."
+          fi
+          if [ -n "$APP_STORE_CONNECT_API_KEY_BASE64" ]; then
+            echo "upload_testflight=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "upload_testflight=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Flutter dependencies
@@ -139,7 +145,7 @@ jobs:
           cp build/ios/ipa/*.ipa "adlos-${{ steps.tag.outputs.name }}-ios-signed.ipa"
 
       - name: Upload Signed IPA to TestFlight (optional, when App Store Connect API key present)
-        if: steps.signing.outputs.signed == 'true' && secrets.APP_STORE_CONNECT_API_KEY_BASE64 != ''
+        if: steps.signing.outputs.signed == 'true' && steps.signing.outputs.upload_testflight == 'true'
         env:
           APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
