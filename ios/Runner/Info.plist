@@ -66,11 +66,44 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Adlos benötigt Zugriff auf die Kamera für QR-Codes, Dokumenten-Scans, Fotos und Videoanrufe.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Adlos benötigt Zugriff auf das Mikrofon für Sprachnachrichten sowie Audio- und Videoanrufe.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Adlos nutzt Face ID, um die App und geschützte Chats sicher zu entsperren.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Adlos benötigt deinen Standort, um deine Position mit Kontakten im Chat zu teilen.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Adlos benötigt Zugriff auf deine Fotos, um empfangene Bilder und Videos in deiner Galerie zu speichern.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Adlos benötigt Zugriff auf deine Fotogalerie, um Fotos und Videos auszuwählen und zu speichern.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>fetch</string>
+		<string>remote-notification</string>
+		<string>voip</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.kaitech.adlos</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>adlos</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+		<string>maps</string>
+		<string>tel</string>
+		<string>mailto</string>
+	</array>
 </dict>
 </plist>
