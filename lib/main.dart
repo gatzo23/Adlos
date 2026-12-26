@@ -93,6 +93,7 @@ export 'presentation/screens/home/home_screen.dart';
 export 'presentation/screens/home/adaptive_main_screen.dart';
 export 'presentation/screens/chat/chat_room_screen.dart';
 import 'core/services/call_lockscreen_service.dart';
+import 'core/services/work_lockscreen_service.dart';
 export 'data/repositories/contact_repository.dart';
 export 'core/theme/color_utils.dart';
 export 'core/theme/app_theme.dart';
@@ -277,11 +278,16 @@ void main() async {
             _handleCallAcceptFromNotification(payload);
           } else if (actionId == 'action_call_reject') {
             _handleCallRejectFromNotification(payload);
+          } else if (WorkLockscreenService.isWorkAction(actionId)) {
+            WorkLockscreenService.handleNotificationAction(response);
           } else if (payload != null && payload.isNotEmpty) {
             _handleNotificationTap(payload);
           }
         },
+        onDidReceiveBackgroundNotificationResponse: workNotificationBackgroundHandler,
       );
+      // Restore ongoing lockscreen timer notification if a shift is active
+      WorkLockscreenService.syncActiveShiftNotification();
 
       final NotificationAppLaunchDetails? notificationAppLaunchDetails =
           await flutterLocalNotificationsPlugin.getNotificationAppLaunchDetails();

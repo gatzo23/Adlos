@@ -5,6 +5,7 @@ import 'package:open_filex/open_filex.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../../core/services/time_tracking_service.dart';
+import '../../core/services/work_lockscreen_service.dart';
 import '../../core/theme/app_theme.dart';
 
 class TimeTrackingBar extends StatefulWidget {
@@ -67,6 +68,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
       roomName: widget.roomName,
     );
     widget.onSendTimeEvent('/time start');
+    WorkLockscreenService.syncActiveShiftNotification();
     if (!mounted) return;
     if (res.switchedFrom != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -117,6 +119,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
     // Stop any running shift in this room first so no open shift remains.
     if (_activeShift != null && _activeShift!.roomId == widget.roomId) {
       await TimeTrackingService.stopShift(note: 'Auftrag abgeschlossen');
+      WorkLockscreenService.syncActiveShiftNotification();
     }
 
     widget.onSendTimeEvent('/complete');
@@ -128,11 +131,13 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
   Future<void> _handlePause() async {
     await TimeTrackingService.pauseShift();
     widget.onSendTimeEvent('/time pause');
+    WorkLockscreenService.syncActiveShiftNotification();
   }
 
   Future<void> _handleResume() async {
     await TimeTrackingService.resumeShift();
     widget.onSendTimeEvent('/time resume');
+    WorkLockscreenService.syncActiveShiftNotification();
   }
 
   Future<void> _handleStop() async {
@@ -259,6 +264,7 @@ class _TimeTrackingBarState extends State<TimeTrackingBar> {
       cmdParts.add(note);
     }
     widget.onSendTimeEvent(cmdParts.join(' '));
+    WorkLockscreenService.syncActiveShiftNotification();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

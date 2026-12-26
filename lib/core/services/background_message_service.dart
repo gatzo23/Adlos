@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 import '../../domain/models/contact.dart';
 import '../network/pocketbase_manager.dart';
 import '../notifications/notification_service.dart';
+import 'work_lockscreen_service.dart';
 import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../data/services/home_assistant_service.dart';
@@ -234,7 +235,29 @@ Future<void> handleIncomingPushRecord({
 
     final typeVal = record.getStringValue('type');
 
-    if (typeVal == 'call_answer' || typeVal == 'call_candidate') {
+    if (typeVal == 'call_answer' || typeVal == 'call_candidate' || typeVal == 'time_event') {
+      return;
+    }
+    if (typeVal == 'work_schedule') {
+      final rawText = record.getStringValue('text');
+      final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
+      if (rawText.isNotEmpty) {
+        try {
+          final decrypted = EncryptionHelper.decryptText(
+            rawText,
+            roomKey,
+            roomId: roomId,
+            contactId: contactId ?? currentBgContactId,
+          );
+          final parsed = jsonDecode(decrypted);
+          if (parsed is Map<String, dynamic>) {
+            await WorkLockscreenService.handleIncomingScheduleEvent(
+              parsed,
+              plugin: notificationsPlugin ?? flutterLocalNotificationsPlugin,
+            );
+          }
+        } catch (_) {}
+      }
       return;
     }
     if (typeVal == 'call_hangup' || typeVal == 'call_reject') {

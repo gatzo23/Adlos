@@ -325,7 +325,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       await prefs.setStringList('my_rooms', mySavedRoomIds);
 
       await EncryptionHelper.clearRoomKeys([widget.roomId]);
-      globalRoomStream.add(null);
+      globalRoomStream.add(
+        RecordModel({'room': widget.roomId, 'type': 'group_dissolved'}),
+      );
       if (mounted) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
@@ -2823,7 +2825,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final message = messages[index];
                 final type = message.getStringValue('type');
 
-                if (type == 'time_event' || type == 'web_login') {
+                if (type == 'time_event' || type == 'web_login' || type == 'work_schedule') {
                   return const SizedBox.shrink();
                 }
 
