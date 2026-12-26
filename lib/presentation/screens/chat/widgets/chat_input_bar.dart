@@ -6,6 +6,7 @@ class ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool isRecording;
   final bool isBotRoom;
+  final bool enableSlashCommands;
   final bool isEditing;
   final VoidCallback? onCancelEdit;
   final bool isUploading;
@@ -14,6 +15,7 @@ class ChatInputBar extends StatelessWidget {
   final VoidCallback onAttach;
   final VoidCallback onToggleRecord;
   final VoidCallback onSend;
+  final VoidCallback? onToggleSlashMenu;
   final ValueChanged<String>? onChanged;
 
   const ChatInputBar({
@@ -21,6 +23,7 @@ class ChatInputBar extends StatelessWidget {
     required this.controller,
     required this.isRecording,
     required this.isBotRoom,
+    this.enableSlashCommands = false,
     required this.isEditing,
     this.onCancelEdit,
     this.isUploading = false,
@@ -29,6 +32,7 @@ class ChatInputBar extends StatelessWidget {
     required this.onAttach,
     required this.onToggleRecord,
     required this.onSend,
+    this.onToggleSlashMenu,
     this.onChanged,
   });
 
@@ -126,6 +130,38 @@ class ChatInputBar extends StatelessWidget {
                 icon: Icon(Icons.attach_file, color: ac.accent),
                 onPressed: onAttach,
               ),
+              if (enableSlashCommands && onToggleSlashMenu != null)
+                Tooltip(
+                  message: tr('Befehle anzeigen (/)', 'Show commands (/)'),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: onToggleSlashMenu,
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: controller.text.startsWith('/')
+                            ? cs.primary.withValues(alpha: 0.22)
+                            : cs.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: controller.text.startsWith('/')
+                              ? cs.primary
+                              : cs.primary.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Text(
+                        '/',
+                        style: TextStyle(
+                          color: ac.accent,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               const SizedBox(width: 8),
               Expanded(
                 child: TextField(
@@ -134,7 +170,9 @@ class ChatInputBar extends StatelessWidget {
                   onSubmitted: (_) => onSend(),
                   textInputAction: TextInputAction.send,
                   decoration: InputDecoration(
-                    hintText: tr('Nachricht oder Link...', 'Message or link...'),
+                    hintText: enableSlashCommands
+                        ? tr('Nachricht oder / für Befehle...', 'Message or / for commands...')
+                        : tr('Nachricht oder Link...', 'Message or link...'),
                     hintStyle: TextStyle(color: ac.textFaint),
                     filled: true,
                     fillColor: cs.surface,

@@ -50,6 +50,7 @@ class GroupInviteCardWidget extends StatelessWidget {
         ? rawAdmins.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
         : (creatorId.isNotEmpty ? <String>[creatorId] : <String>[]);
     final hasDropBot = data['has_drop_bot'] == true;
+    final roomKind = data['room_kind']?.toString().toLowerCase().trim() ?? '';
 
     return FutureBuilder<bool>(
       future: _isGroupDeletedLocally(groupId),
@@ -138,8 +139,11 @@ class GroupInviteCardWidget extends StatelessWidget {
                               adminIds: adminIds,
                             );
                             await EncryptionHelper.saveRoomKey(groupId, groupKey);
-                            if (hasDropBot) {
+                            if (hasDropBot || roomKind == 'general') {
                               await TimeTrackingService.registerDropBotRoom(groupId);
+                            }
+                            if (roomKind == 'general') {
+                              await TimeTrackingService.registerGeneralWorkRoom(groupId);
                             }
                             final prefs = await SharedPreferences.getInstance();
                             final activeIds = prefs.getStringList('active_chats') ?? [];

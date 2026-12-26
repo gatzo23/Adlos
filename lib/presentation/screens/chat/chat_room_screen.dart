@@ -55,6 +55,7 @@ import '../../dialogs/bot_setup_dialog.dart';
 import '../../dialogs/chat_settings_dialog.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_message_bubble.dart';
+import 'widgets/slash_command_overlay.dart';
 import '../../../data/repositories/message_repository.dart';
 import '../media/media_gallery_screen.dart';
 import '../scanner/qr_scanner_screen.dart';
@@ -128,6 +129,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   Contact? _localContact;
   bool _hasDropBot = false;
+  bool _isGeneralWorkRoom = false;
   bool _timeTrackingEnabled = true;
   StreamSubscription? _haStreamSubscription;
   http.Client? _haHttpClient;
@@ -401,6 +403,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     if (!widget.isGroup) return;
     final enabled = await TimeTrackingService.isEnabled();
     var hasDrop = await TimeTrackingService.isDropBotRoom(widget.roomId);
+    var isGeneral = await TimeTrackingService.isGeneralWorkRoom(widget.roomId);
 
     if (!hasDrop && messages.isNotEmpty) {
       final contacts = await getContacts();
@@ -420,11 +423,53 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       }
     }
 
-    if (mounted && (_hasDropBot != hasDrop || _timeTrackingEnabled != enabled)) {
+    if (hasDrop && !isGeneral && widget.roomName.toLowerCase().contains('allgemein')) {
+      isGeneral = true;
+      await TimeTrackingService.registerGeneralWorkRoom(widget.roomId);
+    }
+
+    if (mounted && (_hasDropBot != hasDrop || _isGeneralWorkRoom != isGeneral || _timeTrackingEnabled != enabled)) {
       setState(() {
         _hasDropBot = hasDrop;
+        _isGeneralWorkRoom = isGeneral;
         _timeTrackingEnabled = enabled;
       });
+    }
+  }
+
+  bool get _supportsWorkSlashCommands =>
+      _hasDropBot ||
+      _isGeneralWorkRoom ||
+      (_isBotRoom &&
+          (widget.roomName.toLowerCase().contains('work') ||
+              widget.roomName.toLowerCase().contains('drop') ||
+              (_localContact?.isGroupOnly ?? false)));
+
+  bool get _shouldShowSlashOverlay {
+    if (!_supportsWorkSlashCommands) return false;
+    final raw = _messageController.text;
+    if (!raw.startsWith('/')) return false;
+    return !raw.contains(' ') && !raw.contains('\n');
+  }
+
+  void _onSelectSlashCommand(WorkSlashCommand cmd) {
+    final lang = appLanguageNotifier.value;
+    final trigger = cmd.triggerFor(lang);
+    final inserted = cmd.appendSpace ? '$trigger ' : trigger;
+    _messageController.value = TextEditingValue(
+      text: inserted,
+      selection: TextSelection.collapsed(offset: inserted.length),
+    );
+  }
+
+  void _toggleSlashMenu() {
+    if (_messageController.text.startsWith('/')) {
+      _messageController.clear();
+    } else {
+      _messageController.value = const TextEditingValue(
+        text: '/',
+        selection: TextSelection.collapsed(offset: 1),
+      );
     }
   }
 
@@ -2804,7 +2849,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       ),
       body: Column(
         children: [
-          if (widget.isGroup && _hasDropBot && _timeTrackingEnabled)
+          if (widget.isGroup && _hasDropBot && !_isGeneralWorkRoom && _timeTrackingEnabled)
             TimeTrackingBar(
               roomId: widget.roomId,
               roomName: widget.roomName,
@@ -2938,10 +2983,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               },
             ),
           ),
+          if (_shouldShowSlashOverlay)
+            SlashCommandOverlay(
+              query: _messageController.text,
+              isGeneralRoom: _isGeneralWorkRoom,
+              onSelect: _onSelectSlashCommand,
+            ),
           ChatInputBar(
             controller: _messageController,
             isRecording: _isRecording,
             isBotRoom: _isBotRoom,
+            enableSlashCommands: _supportsWorkSlashCommands,
+            onToggleSlashMenu: _supportsWorkSlashCommands ? _toggleSlashMenu : null,
             isEditing: _editingMessage != null,
             onCancelEdit: () {
               setState(() {

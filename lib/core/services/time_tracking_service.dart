@@ -127,6 +127,7 @@ class CompletedWorkShift {
 class TimeTrackingService {
   static const String _prefEnabled = 'time_tracking_enabled';
   static const String _prefDropRooms = 'drop_bot_rooms';
+  static const String _prefGeneralWorkRooms = 'work_general_rooms';
   static const String _prefActiveShift = 'active_work_shift';
   static const String _prefHistory = 'work_shift_history';
 
@@ -160,6 +161,24 @@ class TimeTrackingService {
     }
   }
 
+  static Future<void> registerGeneralWorkRoom(String roomId) async {
+    if (roomId.trim().isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_prefGeneralWorkRooms) ?? [];
+    if (!list.contains(roomId)) {
+      list.add(roomId);
+      await prefs.setStringList(_prefGeneralWorkRooms, list);
+      _notify();
+    }
+  }
+
+  static Future<bool> isGeneralWorkRoom(String roomId) async {
+    if (roomId.trim().isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_prefGeneralWorkRooms) ?? [];
+    return list.contains(roomId);
+  }
+
   static Future<void> unregisterDropBotRoom(String roomId) async {
     if (roomId.trim().isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
@@ -167,6 +186,11 @@ class TimeTrackingService {
     final list = prefs.getStringList(_prefDropRooms) ?? [];
     if (list.remove(roomId)) {
       await prefs.setStringList(_prefDropRooms, list);
+      changed = true;
+    }
+    final genList = prefs.getStringList(_prefGeneralWorkRooms) ?? [];
+    if (genList.remove(roomId)) {
+      await prefs.setStringList(_prefGeneralWorkRooms, genList);
       changed = true;
     }
     final active = await getActiveShift();

@@ -420,6 +420,11 @@ const Map<String, String> translationsSq = {
   'Monats-PDF vom Server': 'PDF mujor nga serveri',
   'Baustellen-PDF': 'PDF e kantierit',
   'Lokale CSV öffnen': 'Hap CSV lokale',
+  "Neues Konto erstellen (Los geht's!)": 'Krijo llogari të re (Le të fillojmë!)',
+  'Adlos Work Befehle': 'Komandat e Adlos Work',
+  'Tippen zum Einfügen': 'Prek për ta shtuar',
+  'Befehle anzeigen (/)': 'Shfaq komandat (/)',
+  'Nachricht oder / für Befehle...': 'Mesazh ose / për komanda...',
 };
 
 /// Dynamische Muster-Übersetzung für interpolierte deutsche Strings -> Albanisch.

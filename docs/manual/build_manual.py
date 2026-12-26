@@ -17,7 +17,7 @@ OUT_HTML = MANUAL_DIR / "manual.html"
 OUT_PDF = DOCS_DIR / "Adlos_Anleitung.pdf"
 CHROME_BIN = "/usr/bin/google-chrome"
 
-VERSION = "v1.0.16"
+VERSION = "v1.0.17"
 DATE_STR = "Dezember 2026"
 
 
@@ -477,7 +477,7 @@ HTML = f"""<!doctype html>
 <ul>
   <li><strong>Notizen an mich (ganz oben):</strong> Dein persönlicher, Ende-zu-Ende-verschlüsselter Notiz-Chat – ideal zum Übertragen von Fotos, Texten und Dateien zwischen Smartphone und PC.</li>
   <li><strong>🔄 Synchronisieren (oben rechts):</strong> Ruft auf Wunsch sofort ausstehende Nachrichten ab.</li>
-  <li><strong>⚙️ Einstellungen (Zahnrad oben rechts):</strong> Profilbild, App-Sprache (<strong>Deutsch, Englisch, Türkisch, Albanisch &amp; Arabisch</strong>), PocketBase-Server, TURN-Server, Biometrie-Sperre und Web-/Gerätesynchronisation.</li>
+  <li><strong>⚙️ Einstellungen &amp; Startbildschirm-Sprachwahl (5 Sprachen):</strong> Profilbild, App-Sprache (<strong>🇩🇪 Deutsch, 🇬🇧 Englisch, 🇹🇷 Türkisch, 🇦🇱 Albanisch &amp; 🇸🇦 Arabisch</strong> – jetzt auch direkt auf dem Startbildschirm wählbar, 100 % deckungsgleich mit Adlos Work), PocketBase-Server, TURN-Server, Biometrie-Sperre und Web-/Gerätesynchronisation.</li>
   <li><strong>Unten links / rechts:</strong> <strong>Kontakt hinzufügen</strong> (QR-Code scannen oder eigenen Code zeigen) und <strong>Gruppe hinzufügen</strong>.</li>
 </ul>
 
@@ -624,6 +624,10 @@ HTML = f"""<!doctype html>
   <div class="mini-card">
     <h4>🔐 Passwortloser QR-Web-Login</h4>
     <p>Zum Einloggen im Adlos-Work-Web-Dashboard scannst du einfach den Login-QR-Code am PC mit der Adlos App – funktioniert sowohl nach 1:1-Kopplung als auch direkt über bestehende Projektgruppen.</p>
+  </div>
+  <div class="mini-card">
+    <h4>💬 Allgemeiner Raum &amp; Mehrsprachiges <code>/</code>-Befehlsmenü (v1.0.17)</h4>
+    <p>Beim Verbinden mit Adlos Work öffnet sich automatisch der <strong>allgemeine Konversationsraum</strong> (<em>💬 Allgemein</em>) – ohne Baustellen-Stempeluhr. Sobald du <code>/</code> eintippst (oder den <code>/</code>-Button antippst), öffnet sich sofort das <strong>mehrsprachige Befehlsmenü</strong> in deiner App-Sprache (DE/EN/TR/SQ/AR) für <code>/urlaub</code>, <code>/krank</code>, <code>/arzt</code>, <code>/kindkrank</code>, <code>/sonderurlaub</code>, <code>/resturlaub</code>, <code>/ai</code> &amp; <code>/hilfe</code> – alternativ erkennt die Adlos-Work-KI Anträge auch direkt aus normaler Sprache.</p>
   </div>
 </div>
 

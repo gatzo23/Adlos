@@ -560,17 +560,20 @@ class _UsernameScreenState extends State<UsernameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final currentLang = appLanguageNotifier.value;
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24.0),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const AdlosLogo(fontSize: 42),
+        child: Stack(
+          children: [
+            Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24.0, 56.0, 24.0, 24.0),
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const AdlosLogo(fontSize: 42),
                   const SizedBox(height: 28),
                   if (!_showManualCreate) ...[
                     Text(
@@ -749,6 +752,50 @@ class _UsernameScreenState extends State<UsernameScreen> {
               ),
             ),
           ),
+        ),
+            Positioned(
+              top: 10,
+              right: 14,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF12202C).withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF00B4D8).withValues(alpha: 0.35)),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: AppLanguage.supportedLanguages.any((l) => l.code == currentLang) ? currentLang : 'de',
+                    dropdownColor: const Color(0xFF12202C),
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF38BDF8), size: 18),
+                    isDense: true,
+                    items: AppLanguage.supportedLanguages.map((lang) {
+                      return DropdownMenuItem<String>(
+                        value: lang.code,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(lang.flag, style: const TextStyle(fontSize: 15)),
+                            const SizedBox(width: 6),
+                            Text(
+                              lang.code.toUpperCase(),
+                              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                    onChanged: (newLang) async {
+                      if (newLang != null) {
+                        await setAppLanguage(newLang);
+                        if (mounted) setState(() {});
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

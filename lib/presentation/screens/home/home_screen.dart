@@ -1727,9 +1727,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final groupKey = parsed['group_key']?.toString() ?? '';
           final homeServer = parsed['home_server']?.toString() ?? serverUrl;
           final groupPhoto = parsed['group_photo']?.toString();
+          final hasDropBot = parsed['has_drop_bot'] == true;
+          final roomKind = parsed['room_kind']?.toString().toLowerCase().trim() ?? '';
           if (groupId.isNotEmpty && groupKey.isNotEmpty) {
             await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
             await EncryptionHelper.saveRoomKey(groupId, groupKey);
+            if (hasDropBot) {
+              await TimeTrackingService.registerDropBotRoom(groupId);
+            }
+            if (roomKind == 'general') {
+              await TimeTrackingService.registerDropBotRoom(groupId);
+              await TimeTrackingService.registerGeneralWorkRoom(groupId);
+            }
             final activeList = prefs.getStringList('active_chats') ?? [];
             if (!activeList.contains(groupId)) {
               activeList.add(groupId);

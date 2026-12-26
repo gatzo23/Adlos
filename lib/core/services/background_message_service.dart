@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 import '../../domain/models/contact.dart';
 import '../network/pocketbase_manager.dart';
 import '../notifications/notification_service.dart';
+import 'time_tracking_service.dart';
 import 'work_lockscreen_service.dart';
 import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -426,10 +427,18 @@ Future<void> handleIncomingPushRecord({
             final groupKey = parsed['group_key']?.toString() ?? '';
             final homeServer = parsed['home_server']?.toString() ?? (prefs.getString('server_url') ?? DefaultRelayConfig.defaultRelayUrl);
             final groupPhoto = parsed['group_photo']?.toString();
+            final hasDropBot = parsed['has_drop_bot'] == true;
+            final roomKind = parsed['room_kind']?.toString().toLowerCase().trim() ?? '';
 
             if (groupId.isNotEmpty && groupKey.isNotEmpty) {
               await addContact(groupId, groupName, homeServer, isGroup: true, avatarBase64: groupPhoto);
               await EncryptionHelper.saveRoomKey(groupId, groupKey);
+              if (hasDropBot || roomKind == 'general') {
+                await TimeTrackingService.registerDropBotRoom(groupId);
+              }
+              if (roomKind == 'general') {
+                await TimeTrackingService.registerGeneralWorkRoom(groupId);
+              }
 
               final activeIds = prefs.getStringList('active_chats') ?? [];
               if (!activeIds.contains(groupId)) {

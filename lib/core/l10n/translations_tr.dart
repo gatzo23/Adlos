@@ -420,6 +420,11 @@ const Map<String, String> translationsTr = {
   'Monats-PDF vom Server': 'Sunucudan aylık PDF',
   'Baustellen-PDF': 'Şantiye PDF',
   'Lokale CSV öffnen': 'Yerel CSV aç',
+  "Neues Konto erstellen (Los geht's!)": 'Yeni hesap oluştur (Hadi başlayalım!)',
+  'Adlos Work Befehle': 'Adlos Work Komutları',
+  'Tippen zum Einfügen': 'Eklemek için dokun',
+  'Befehle anzeigen (/)': 'Komutları göster (/)',
+  'Nachricht oder / für Befehle...': 'Mesaj veya komutlar için /...',
 };
 
 /// Dynamische Muster-Übersetzung für interpolierte deutsche Strings -> Türkisch.

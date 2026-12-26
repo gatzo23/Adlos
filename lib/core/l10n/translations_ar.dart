@@ -420,6 +420,11 @@ const Map<String, String> translationsAr = {
   'Monats-PDF vom Server': 'تقرير PDF شهري من الخادم',
   'Baustellen-PDF': 'تقرير PDF للمشروع',
   'Lokale CSV öffnen': 'فتح ملف CSV محلي',
+  "Neues Konto erstellen (Los geht's!)": 'إنشاء حساب جديد (هيا نبدأ!)',
+  'Adlos Work Befehle': 'أوامر Adlos Work',
+  'Tippen zum Einfügen': 'اضغط للإدراج',
+  'Befehle anzeigen (/)': 'عرض الأوامر (/)',
+  'Nachricht oder / für Befehle...': 'رسالة أو / للأوامر...',
 };
 
 /// Dynamische Muster-Übersetzung für interpolierte deutsche Strings -> Arabisch.
