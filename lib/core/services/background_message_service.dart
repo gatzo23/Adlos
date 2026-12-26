@@ -543,7 +543,7 @@ Future<void> handleIncomingPushRecord({
       final NotificationDetails bgPlatformChannelSpecifics =
           NotificationDetails(android: bgAndroidSpecifics);
 
-      final bgNotifId = roomId.hashCode & 0x7FFFFFFF;
+      final bgNotifId = chatNotificationIdForRoom(roomId);
       await notifier.show(
         bgNotifId,
         roomName,
@@ -551,6 +551,7 @@ Future<void> handleIncomingPushRecord({
         bgPlatformChannelSpecifics,
         payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
       );
+      await AppNotificationService.trackActiveChatNotification(roomId, bgNotifId, prefs);
       debugPrint("DEBUG_NOTIF: Benachrichtigung erfolgreich angezeigt für $msgId.");
     } catch (e, stack) {
       debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");

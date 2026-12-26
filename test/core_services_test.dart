@@ -155,5 +155,29 @@ void main() {
       final emptyResult = await service.shouldNotifyAndMarkMessage('');
       expect(emptyResult, isFalse);
     });
+
+    test('chatNotificationIdForRoom is deterministic and avoids reserved IDs', () {
+      final id1 = chatNotificationIdForRoom('alice_bob');
+      final id2 = chatNotificationIdForRoom('alice_bob');
+      final idOther = chatNotificationIdForRoom('group_baustelle_1');
+
+      expect(id1, equals(id2));
+      expect(id1, isNot(equals(idOther)));
+      expect(id1, greaterThanOrEqualTo(100000));
+      expect(id1, isNot(equals(CALL_NOTIFICATION_ID)));
+      expect(id1, isNot(equals(WORK_TIMER_NOTIFICATION_ID)));
+    });
+
+    test('trackActiveChatNotification and clearNotificationsForRoom clean up stored IDs', () async {
+      final service = AppNotificationService();
+      final notifId = chatNotificationIdForRoom('alice__bob');
+      await AppNotificationService.trackActiveChatNotification('alice__bob', notifId);
+
+      // Clearing via single-underscore alias also removes the double-underscore tracked entry
+      await service.clearNotificationsForRoom('alice_bob');
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('active_chat_notif_ids_v1') ?? '{}';
+      expect(raw.contains('alice__bob'), isFalse);
+    });
   });
 }
