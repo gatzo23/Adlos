@@ -27,7 +27,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../domain/models/contact.dart';
 import '../../../domain/models/bot_scan_result.dart';
 import '../../../data/repositories/contact_repository.dart';
-import '../../../data/services/home_assistant_service.dart';
+import '../../../data/services/bot_webhook_service.dart';
 import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
@@ -56,15 +56,13 @@ import '../../dialogs/bot_setup_dialog.dart';
 import '../../dialogs/chat_settings_dialog.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_message_bubble.dart';
+import '../../../core/services/bot_command_registry.dart';
 import 'widgets/slash_command_overlay.dart';
 import '../../../data/repositories/message_repository.dart';
 import '../media/media_gallery_screen.dart';
 import '../scanner/qr_scanner_screen.dart';
 
-// Helper aliases for backwards compatibility
-String _extractTextFromHaJson(dynamic item) => extractTextFromHaJson(item);
-String _extractMediaFromHaJson(dynamic item) => extractMediaFromHaJson(item);
-bool _isMediaOrCrypticString(String s) => isMediaOrCrypticString(s);
+// Helper aliases for generic UI actions
 Future<String?> _pickAvatarAsBase64({ImageSource source = ImageSource.gallery}) =>
     ContactRepository.pickAvatarAsBase64(source: source);
 Future<void> _showBotSetupModal(
@@ -135,156 +133,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   bool _hasDropBot = false;
   bool _isGeneralWorkRoom = false;
   bool _timeTrackingEnabled = true;
-  StreamSubscription? _haStreamSubscription;
-  http.Client? _haHttpClient;
-  Timer? _haReconnectTimer;
-
-  void _addHomeAssistantIncomingMessage(Map<String, dynamic> msgMap) async {
-    final localMsg = await processHomeAssistantIncomingMessage(msgMap, markAsRead: true);
-    if (localMsg == null) return;
-
-    if (mounted) {
-      setState(() {
-        final existingIdx = messages.indexWhere((m) => m.id == localMsg.id);
-        if (existingIdx >= 0) {
-          messages[existingIdx] = localMsg.toRecordModel();
-        } else {
-          messages.insert(0, localMsg.toRecordModel());
-        }
-        sortRecordModelsDesc(messages);
-      });
-      _saveHomeAssistantMessages();
-      _playInAppFeedback(localMsg.text.isNotEmpty ? localMsg.text : (localMsg.type == 'image' ? '📷 Foto' : 'Neue Nachricht'));
-    }
-  }
-
-  void _playInAppFeedback(String text) async {
-    // Only in-app audio/haptic feedback if needed, no system notification while already in the chat room
-  }
-
-  void _scheduleHaReconnect() {
-    _haReconnectTimer?.cancel();
-    _haReconnectTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _isHomeAssistantRoom) {
-        _connectHomeAssistantSseStream();
-      }
-    });
-  }
-
-  void _connectHomeAssistantSseStream() async {
-    if (!_isHomeAssistantRoom) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    final haUrl = prefs.getString('ha_url') ?? widget.serverUrl;
-    final haToken = prefs.getString('ha_token') ?? '';
-    final haWebhookId = prefs.getString('ha_webhook_id') ?? haToken;
-
-    if (haUrl.isEmpty || haWebhookId.isEmpty) {
-      debugPrint("HA_SSE: Missing ha_url or ha_webhook_id! haUrl='$haUrl', haWebhookId='$haWebhookId'");
-      return;
-    }
-
-    final cleanHaUrl = haUrl.endsWith('/') ? haUrl.substring(0, haUrl.length - 1) : haUrl;
-
-    // 1. Fetch backlog immediately upon connect/reconnect
-    await fetchHomeAssistantBacklog(
-      haUrl: cleanHaUrl,
-      haToken: haToken,
-      haWebhookId: haWebhookId,
-      markAsRead: true,
-      onNewMessage: (msg) async {
-        if (mounted) {
-          _loadMessages();
-        }
-      },
-    );
-    if (mounted) {
-      _loadMessages();
-    }
-
-    final streamUrl = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId?mode=stream&token=$haToken');
-    debugPrint("HA_SSE: Connecting to $streamUrl");
-
-    registerUserWithHomeAssistant(haUrl: cleanHaUrl, haToken: haToken, webhookId: haWebhookId);
-
-    try {
-      _haStreamSubscription?.cancel();
-      _haStreamSubscription = null;
-      _haHttpClient?.close();
-      _haHttpClient = http.Client();
-
-      var request = http.Request('GET', streamUrl);
-      if (haToken.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $haToken';
-      }
-      var response = await _haHttpClient!.send(request);
-      debugPrint("HA_SSE: Stream response status code: ${response.statusCode}");
-
-      if (response.statusCode == 405) {
-        debugPrint("HA_SSE: GET returned 405, retrying with POST");
-        final postUrl = Uri.parse('$cleanHaUrl/api/webhook/$haWebhookId');
-        final postReq = http.Request('POST', postUrl);
-        postReq.headers['Content-Type'] = 'application/json';
-        if (haToken.isNotEmpty) {
-          postReq.headers['Authorization'] = 'Bearer $haToken';
-        }
-        postReq.body = jsonEncode({'type': 'stream', 'token': haToken});
-        response = await _haHttpClient!.send(postReq);
-        debugPrint("HA_SSE: POST Stream response status code: ${response.statusCode}");
-      }
-
-      if (response.statusCode == 200) {
-        _haStreamSubscription = response.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())
-            .listen((line) {
-          final trimmed = line.trim();
-          // Ignore empty lines and SSE comments / keepalive pings (like ": ping\n\n")
-          if (trimmed.isEmpty || trimmed.startsWith(':')) {
-            return;
-          }
-          debugPrint("HA_SSE: Incoming line: $trimmed");
-          String? dataJsonStr;
-          if (trimmed.startsWith('data:')) {
-            dataJsonStr = trimmed.substring(5).trim();
-          } else if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-            dataJsonStr = trimmed;
-          }
-
-          if (dataJsonStr != null && dataJsonStr.isNotEmpty) {
-            try {
-              final parsed = jsonDecode(dataJsonStr);
-              if (parsed is Map<String, dynamic>) {
-                _addHomeAssistantIncomingMessage(parsed);
-              } else if (parsed is List) {
-                for (final item in parsed) {
-                  if (item is Map<String, dynamic>) {
-                    _addHomeAssistantIncomingMessage(item);
-                  }
-                }
-              }
-            } catch (e) {
-              debugPrint("SSE line parse error: $e");
-            }
-          }
-        }, onError: (err) {
-          debugPrint("SSE Stream error: $err");
-          _scheduleHaReconnect();
-        }, onDone: () {
-          debugPrint("SSE Stream closed");
-          _scheduleHaReconnect();
-        });
-      } else {
-        _scheduleHaReconnect();
-      }
-    } catch (e) {
-      debugPrint("Failed to connect HA SSE stream: $e");
-      _scheduleHaReconnect();
-    }
-  }
 
   void _loadLocalContact() async {
-    final prefs = await SharedPreferences.getInstance();
     final contacts = await getContacts();
     Contact? matched;
     for (final c in contacts) {
@@ -298,18 +148,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         matched = contacts.firstWhere((c) => c.name.toLowerCase() == widget.roomName.toLowerCase());
       } catch (_) {}
     }
-    if (matched == null && contacts.isNotEmpty && (widget.roomId == 'homeassistant_bot' || isHomeAssistantRoomId(widget.roomId))) {
-      try {
-        matched = contacts.firstWhere((c) => isHomeAssistantContact(c, prefs));
-      } catch (_) {}
-    }
     if (mounted) {
       setState(() {
         _localContact = matched;
       });
-      if (_isHomeAssistantRoom && _haStreamSubscription == null) {
-        _connectHomeAssistantSseStream();
-      }
     }
   }
 
@@ -441,22 +283,28 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
-  bool get _supportsWorkSlashCommands =>
-      _hasDropBot ||
-      _isGeneralWorkRoom ||
-      (_isBotRoom &&
-          (widget.roomName.toLowerCase().contains('work') ||
-              widget.roomName.toLowerCase().contains('drop') ||
-              (_localContact?.isGroupOnly ?? false)));
+  BotCommandSet? _roomCommandSet;
+
+  Future<void> _loadRoomBotCommands() async {
+    final set = await BotCommandRegistry.instance.loadForRoom(widget.roomId);
+    if (mounted) {
+      setState(() {
+        _roomCommandSet = set;
+      });
+    }
+  }
+
+  bool get _supportsSlashCommands =>
+      _roomCommandSet != null && _roomCommandSet!.commands.isNotEmpty;
 
   bool get _shouldShowSlashOverlay {
-    if (!_supportsWorkSlashCommands) return false;
+    if (!_supportsSlashCommands) return false;
     final raw = _messageController.text;
     if (!raw.startsWith('/')) return false;
     return !raw.contains(' ') && !raw.contains('\n');
   }
 
-  void _onSelectSlashCommand(WorkSlashCommand cmd) {
+  void _onSelectSlashCommand(BotSlashCommand cmd) {
     final lang = appLanguageNotifier.value;
     final trigger = cmd.triggerFor(lang);
     final inserted = cmd.appendSpace ? '$trigger ' : trigger;
@@ -519,13 +367,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _loadLocalContact();
     _refreshTimeTrackingVisibility();
     TimeTrackingService.revision.addListener(_refreshTimeTrackingVisibility);
+    _loadRoomBotCommands();
+    BotCommandRegistry.instance.versionNotifier.addListener(_loadRoomBotCommands);
     _checkPinProtection();
     _loadRoomKey();
     _loadMessages();
     _loadRoomDetails();
-    if (_isHomeAssistantRoom) {
-      _connectHomeAssistantSseStream();
-    }
     
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages();
@@ -537,13 +384,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
     _messageSubscription = globalMessageStream.stream.listen((record) async {
       final r = record.getStringValue('room');
-      final matchesRoom = (r == widget.roomId) || 
-          (_isHomeAssistantRoom && (
-            r == 'homeassistant_bot' || 
-            r == 'home_assistant_local' || 
-            isHomeAssistantRoomId(r) || 
-            record.getStringValue('sender') == 'Home Assistant'
-          ));
+      final matchesRoom = (r == widget.roomId) ||
+          (_isBotRoom && _localContact != null && r == _localContact!.id);
       if (matchesRoom) {
         final type = record.getStringValue('type');
         if (type == 'avatar_update' || type == 'group_avatar_update') {
@@ -574,12 +416,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _messageController.dispose();
     _pinInputController.dispose();
     TimeTrackingService.revision.removeListener(_refreshTimeTrackingVisibility);
+    BotCommandRegistry.instance.versionNotifier.removeListener(_loadRoomBotCommands);
     _messageSubscription?.cancel();
     _roomSubscription?.cancel();
     _pollingTimer?.cancel();
-    _haReconnectTimer?.cancel();
-    _haStreamSubscription?.cancel();
-    _haHttpClient?.close();
     super.dispose();
   }
 
@@ -759,30 +599,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       widget.roomName.toLowerCase().contains('notizen') ||
       widget.roomName.toLowerCase().contains('notes');
 
-  bool get _isHomeAssistantRoom {
-    if (isHomeAssistantContact(_localContact)) return true;
-    if (isHomeAssistantRoomId(widget.roomId, _localContact)) return true;
-    final nameLower = widget.roomName.trim().toLowerCase();
-    if (nameLower.contains('home assistant') || nameLower.contains('homeassistant')) return true;
-    return false;
-  }
+  bool get _isHomeAssistantRoom =>
+      widget.roomId == 'homeassistant_bot' ||
+      (_localContact?.id == 'homeassistant_bot');
 
   bool get _isBotRoom {
     if (_localContact?.isBot ?? false) return true;
     if (widget.roomId.startsWith('bot_')) return true;
     return _isHomeAssistantRoom;
-  }
-
-  void _saveHomeAssistantMessages() async {
-    final prefs = await SharedPreferences.getInstance();
-    final listJson = messages.map((m) {
-      final map = Map<String, dynamic>.from(m.data);
-      map['id'] = m.id;
-      map['created'] = m.created;
-      map['updated'] = m.updated;
-      return map;
-    }).toList();
-    await prefs.setString('ha_chat_messages_homeassistant_bot', jsonEncode(listJson));
   }
 
   DateTime _parseCreatedDate(String dateStr) {
@@ -925,10 +749,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
     if (key.isEmpty && _isHomeAssistantRoom) {
       key = await EncryptionHelper.getRoomKey('homeassistant_bot');
-      if (key.isEmpty) key = await EncryptionHelper.getRoomKey('2bca4626a423e82');
-      if (key.isEmpty) key = await EncryptionHelper.getRoomKey('322590c86f38827');
-      if (key.isEmpty) key = await EncryptionHelper.getRoomKey('e5912437fc4707e');
-      if (key.isEmpty) key = await EncryptionHelper.getRoomKey('240f26a4c7ea1de');
     }
     if (key.isNotEmpty) {
       _roomKey = key;
@@ -944,23 +764,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             EncryptionHelper.deriveRoomId(myContactId, _localContact!.id),
             EncryptionHelper.deriveRoomIdAlt(myContactId, _localContact!.id),
           ],
-          if (_isHomeAssistantRoom) ...[
-            'homeassistant_bot',
-            'home_assistant_local',
-            '322590c86f38827',
-            '2bca4626a423e82',
-            'aa4abf373424cbc',
-            'fa50f8b099bddfa',
-            'e5912437fc4707e',
-            '240f26a4c7ea1de',
-            if (gHaContactId != null && gHaContactId!.isNotEmpty) gHaContactId!,
-          ],
         }.where((r) => r.isNotEmpty).toList();
 
         final botSenders = {
           if (_localContact != null && _localContact!.name.isNotEmpty) _localContact!.name,
           widget.roomName,
-          'Home Assistant',
         }.where((s) => s.isNotEmpty).toList();
 
         localMsgs = await ChatDatabaseHelper.instance.getMessagesForRoomsAndSenders(
@@ -984,19 +792,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         final botRooms = {
           widget.roomId,
           if (_localContact != null && _localContact!.id.isNotEmpty) _localContact!.id,
-          if (_isHomeAssistantRoom) ...[
-            'homeassistant_bot',
-            'home_assistant_local',
-            '322590c86f38827',
-            '2bca4626a423e82',
-            'aa4abf373424cbc',
-          ],
         }.where((r) => r.isNotEmpty).toList();
 
         final botSenders = {
           if (_localContact != null && _localContact!.name.isNotEmpty) _localContact!.name,
           widget.roomName,
-          'Home Assistant',
         }.where((s) => s.isNotEmpty).toList();
 
         await ChatDatabaseHelper.instance.markRoomsAndSendersAsRead(
@@ -1027,24 +827,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
 
     if (_isHomeAssistantRoom) {
-      keysToClear.addAll([
-        'homeassistant_bot',
-        'home_assistant_local',
-        '322590c86f38827',
-        '2bca4626a423e82',
-        'aa4abf373424cbc',
-        'fa50f8b099bddfa',
-        'e5912437fc4707e',
-        '240f26a4c7ea1de',
-      ]);
-      final haId = (gHaContactId ?? prefs.getString('ha_contact_id') ?? '').trim();
-      if (haId.isNotEmpty) {
-        keysToClear.add(haId);
-        if (curContactId.isNotEmpty) {
-          keysToClear.add(EncryptionHelper.deriveRoomId(curContactId, haId));
-          keysToClear.add(EncryptionHelper.deriveRoomIdAlt(curContactId, haId));
-        }
-      }
+      keysToClear.add('homeassistant_bot');
     }
 
     await EncryptionHelper.clearRoomKeys(keysToClear);
@@ -1392,7 +1175,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           try {
             final parsed = jsonDecode(res.body);
             if (parsed is Map<String, dynamic>) {
-              await processHomeAssistantIncomingMessage(
+              await BotWebhookService.processIncomingWebhookPayload(
                 parsed,
                 targetRoomId: widget.roomId,
                 targetSender: _localContact?.name ?? widget.roomName,
@@ -2601,23 +2384,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               EncryptionHelper.deriveRoomId(myContactId, _localContact!.id),
               EncryptionHelper.deriveRoomIdAlt(myContactId, _localContact!.id),
             ],
-            if (_isHomeAssistantRoom) ...[
-              'homeassistant_bot',
-              'home_assistant_local',
-              '322590c86f38827',
-              '2bca4626a423e82',
-              'aa4abf373424cbc',
-              'fa50f8b099bddfa',
-              'e5912437fc4707e',
-              '240f26a4c7ea1de',
-              if (gHaContactId != null && gHaContactId!.isNotEmpty) gHaContactId!,
-            ],
           }.where((r) => r.isNotEmpty).toList();
 
           final botSenders = {
             if (_localContact != null && _localContact!.name.isNotEmpty) _localContact!.name,
             widget.roomName,
-            'Home Assistant',
           }.where((s) => s.isNotEmpty).toList();
 
           await ChatDatabaseHelper.instance.clearMessagesForRoomsAndSenders(
@@ -2909,7 +2680,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final message = messages[index];
                 final type = message.getStringValue('type');
 
-                if (type == 'time_event' || type == 'web_login' || type == 'work_schedule') {
+                if (type == 'time_event' || type == 'web_login' || type == 'work_schedule' || type == 'bot_commands') {
                   return const SizedBox.shrink();
                 }
 
@@ -2958,9 +2729,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 if (isHa && type != 'task' && type != 'group_invite' && text.trim().startsWith('{') && text.trim().endsWith('}')) {
                   try {
                     final parsed = jsonDecode(text.trim());
-                    final haText = _extractTextFromHaJson(parsed);
-                    if (haText.isNotEmpty) {
-                      text = haText;
+                    final botText = BotWebhookService.extractTextFromJson(parsed);
+                    if (botText.isNotEmpty) {
+                      text = botText;
                     }
                   } catch (_) {}
                 }
@@ -3030,15 +2801,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           if (_shouldShowSlashOverlay)
             SlashCommandOverlay(
               query: _messageController.text,
-              isGeneralRoom: _isGeneralWorkRoom,
+              commands: _roomCommandSet!.commands,
+              title: _roomCommandSet!.title,
               onSelect: _onSelectSlashCommand,
             ),
           ChatInputBar(
             controller: _messageController,
             isRecording: _isRecording,
             isBotRoom: _isBotRoom,
-            enableSlashCommands: _supportsWorkSlashCommands,
-            onToggleSlashMenu: _supportsWorkSlashCommands ? _toggleSlashMenu : null,
+            enableSlashCommands: _supportsSlashCommands,
+            onToggleSlashMenu: _supportsSlashCommands ? _toggleSlashMenu : null,
             isEditing: _editingMessage != null,
             onCancelEdit: () {
               setState(() {

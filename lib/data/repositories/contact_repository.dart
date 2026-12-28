@@ -17,7 +17,6 @@ import '../../core/session/user_session.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
-import '../services/home_assistant_service.dart';
 import 'task_repository.dart';
 
 class ContactRepository implements IContactRepository {
@@ -71,39 +70,8 @@ class ContactRepository implements IContactRepository {
       }
     }
 
-    final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
-    final savedHaContactId = prefs.getString('ha_contact_id');
-    if (savedHaContactId != null && savedHaContactId.isNotEmpty) {
-      gHaContactId = savedHaContactId;
-    }
-    for (final c in list) {
-      if (isHomeAssistantContact(c, prefs)) {
-        gHaContactId = c.id;
-        if (savedHaContactId != c.id) {
-          prefs.setString('ha_contact_id', c.id);
-        }
-        break;
-      }
-    }
-
     final activeChats = prefs.getStringList('active_chats') ?? [];
-    final bool isHaActive = activeChats.any((id) => id == 'homeassistant_bot' || id.startsWith('ha_') || isHomeAssistantRoomId(id));
-    if (isHaActive && isHaDeleted) {
-      await prefs.setBool('ha_bot_deleted', false);
-      final deletedList = prefs.getStringList('deleted_contact_ids') ?? [];
-      final beforeLen = deletedList.length;
-      deletedList.removeWhere((d) => d.startsWith('ha_') || d == 'homeassistant_bot');
-      if (deletedList.length != beforeLen) {
-        await prefs.setStringList('deleted_contact_ids', deletedList);
-      }
-    }
-
-    final isHaDeletedEffective = isHaActive ? false : (prefs.getBool('ha_bot_deleted') ?? false);
     final initialCount = list.length;
-    if (isHaDeletedEffective) {
-      list.removeWhere((c) => isHomeAssistantContact(c, prefs));
-    }
-
     final deletedContactIds = prefs.getStringList('deleted_contact_ids') ?? [];
     if (deletedContactIds.isNotEmpty) {
       list.removeWhere((c) => deletedContactIds.contains(c.id) && !activeChats.contains(c.id));
@@ -168,10 +136,6 @@ class ContactRepository implements IContactRepository {
     );
     if (idx >= 0) {
       final old = contacts[idx];
-      if (isHomeAssistantContact(old, prefs)) {
-        gHaContactId = old.id;
-        await prefs.setString('ha_contact_id', old.id);
-      }
       contacts[idx] = old.copyWith(name: cleanName);
       await saveContacts(contacts);
     }
@@ -198,15 +162,6 @@ class ContactRepository implements IContactRepository {
     if (deleted.contains(id)) {
       deleted.remove(id);
       deletedChanged = true;
-    }
-    final isHa = id == 'homeassistant_bot' || isHomeAssistantContact(Contact(id: id, name: name, serverUrl: sUrl));
-    if (isHa || (isBot && !isGroupOnly)) {
-      await prefs.setBool('ha_bot_deleted', false);
-      await prefs.setBool('ha_chat_enabled', true);
-      if (deleted.remove('homeassistant_bot')) deletedChanged = true;
-      final int beforeLen = deleted.length;
-      deleted.removeWhere((d) => d.startsWith('ha_'));
-      if (deleted.length != beforeLen) deletedChanged = true;
     }
     if (deletedChanged) {
       await prefs.setStringList('deleted_contact_ids', deleted);

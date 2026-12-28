@@ -628,8 +628,8 @@ HTML = f"""<!doctype html>
     <p>Zum Einloggen im Adlos-Work-Web-Dashboard scannst du einfach den Login-QR-Code am PC mit der Adlos App – funktioniert sowohl nach 1:1-Kopplung als auch direkt über bestehende Projektgruppen.</p>
   </div>
   <div class="mini-card">
-    <h4>💬 Allgemeiner Raum, <code>/</code>-Befehlsmenü &amp; Live-Übersetzung (v1.0.18)</h4>
-    <p>Beim Verbinden mit Adlos Work öffnet sich automatisch der <strong>allgemeine Konversationsraum</strong> (<em>💬 Allgemein</em>) – ohne Baustellen-Stempeluhr. Sobald du <code>/</code> eintippst (oder den <code>/</code>-Button antippst), öffnet sich sofort das <strong>mehrsprachige Befehlsmenü</strong> in deiner App-Sprache (DE/EN/TR/SQ/AR) für <code>/urlaub</code>, <code>/krank</code>, <code>/arzt</code>, <code>/kindkrank</code>, <code>/sonderurlaub</code>, <code>/resturlaub</code>, <code>/ai</code> &amp; <code>/hilfe</code>. Ist in Adlos Work die <strong>Live-Übersetzung</strong> aktiv, erscheinen Nachrichten aus dem Büro oder von anderssprachigen Kollegen automatisch in deiner App-Sprache – inklusive <em>„Original anzeigen“</em>-Umschalter.</p>
+    <h4>💬 Allgemeiner Raum, dynamisches <code>/</code>-Befehlsmenü &amp; Live-Übersetzung</h4>
+    <p>Connectoren (wie <strong>Adlos Work</strong>, Home Assistant oder eigene Bots) senden ihre verfügbaren <code>/</code>-Befehle dynamisch per E2EE-Protokoll (<code>type: "bot_commands"</code>) an die App. Sobald du <code>/</code> eintippst (oder den <code>/</code>-Button antippst), öffnet sich sofort das <strong>mehrsprachige Befehlsmenü</strong> in deiner App-Sprache (z. B. für <code>/urlaub</code>, <code>/krank</code>, <code>/arzt</code>, <code>/resturlaub</code>, <code>/ai</code> &amp; <code>/hilfe</code> in Adlos Work) – ganz ohne App-Update bei neuen Befehlen. Ist in Adlos Work die <strong>Live-Übersetzung</strong> aktiv, erscheinen Nachrichten aus dem Büro oder von anderssprachigen Kollegen automatisch in deiner App-Sprache – inklusive <em>„Original anzeigen“</em>-Umschalter.</p>
   </div>
 </div>
 

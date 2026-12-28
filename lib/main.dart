@@ -45,7 +45,7 @@ import 'core/notifications/notification_constants.dart';
 import 'core/notifications/notification_service.dart';
 import 'core/events/app_events.dart';
 import 'core/session/user_session.dart';
-import 'data/services/home_assistant_service.dart';
+import 'data/services/bot_webhook_service.dart';
 import 'data/services/sync_service.dart';
 import 'presentation/dialogs/my_qr_dialog.dart';
 import 'presentation/dialogs/export_account_dialog.dart';
@@ -78,7 +78,7 @@ export 'core/notifications/notification_constants.dart';
 export 'core/notifications/notification_service.dart';
 export 'core/events/app_events.dart';
 export 'core/session/user_session.dart';
-export 'data/services/home_assistant_service.dart';
+export 'data/services/bot_webhook_service.dart';
 export 'data/services/sync_service.dart';
 export 'presentation/dialogs/my_qr_dialog.dart';
 export 'presentation/dialogs/export_account_dialog.dart';
@@ -404,29 +404,11 @@ Future<void> _showBotSetupModal(
   Function(String url)? onComplete,
 }) => showBotSetupModal(context, scanResult, onComplete: onComplete);
 
-Future<void> _showHomeAssistantSetupModal(
-  BuildContext context,
-  BotScanResult scanResult, {
-  Function(String url)? onComplete,
-}) => showHomeAssistantSetupModal(context, scanResult, onComplete: onComplete);
-
 Future<String?> _pickAvatarAsBase64({ImageSource source = ImageSource.gallery}) =>
     ContactRepository.pickAvatarAsBase64(source: source);
 
-bool _isGenericHaPingResponse(String str) =>
-    HomeAssistantService.isGenericHaPingResponse(str);
-
-bool _isMediaOrCrypticString(String s) =>
-    HomeAssistantService.isMediaOrCrypticString(s);
-
 bool _matchesLocalRecipient(dynamic payload, String myId, String myName) =>
-    HomeAssistantService.matchesLocalRecipient(payload, myId, myName);
-
-String _extractTextFromHaJson(dynamic item) =>
-    HomeAssistantService.extractTextFromHaJson(item);
-
-String _extractMediaFromHaJson(dynamic item) =>
-    HomeAssistantService.extractMediaFromHaJson(item);
+    BotWebhookService.matchesLocalRecipient(payload, myId, myName);
 
 Future<String> _downloadAndSaveMediaFile(
   String rawMedia, {
@@ -434,7 +416,7 @@ Future<String> _downloadAndSaveMediaFile(
   String? recordId,
   String? roomKey,
 }) =>
-    HomeAssistantService.downloadAndSaveMediaFile(
+    BotWebhookService.downloadAndSaveMediaFile(
       rawMedia,
       roomId: roomId,
       recordId: recordId,

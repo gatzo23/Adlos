@@ -15,7 +15,6 @@ import '../../core/services/time_tracking_service.dart';
 import '../../core/session/user_session.dart';
 import '../../core/theme/color_utils.dart';
 import '../../data/repositories/contact_repository.dart';
-import '../../data/services/home_assistant_service.dart';
 import '../../data/services/sync_service.dart';
 import '../../data/datasources/local/database_helper.dart';
 import '../../domain/models/contact.dart';
@@ -541,7 +540,7 @@ void showChatSettingsModal({
                     if (localContact != null && localContact.id.isNotEmpty) localContact.id,
                   };
                   for (final id in activeIds) {
-                    if (id == 'homeassistant_bot' || id.startsWith('ha_') || isHomeAssistantRoomId(id)) {
+                    if (id == 'homeassistant_bot' || id.startsWith('ha_')) {
                       removedHaIds.add(id);
                     }
                   }
@@ -566,8 +565,7 @@ void showChatSettingsModal({
 
                   // 3. Remove all HA contacts from contacts_list and local messages
                   final contacts = await getContacts();
-                  contacts.removeWhere((c) =>
-                      removedHaIds.contains(c.id) || isHomeAssistantContact(c, prefs));
+                  contacts.removeWhere((c) => removedHaIds.contains(c.id));
                   await saveContacts(contacts);
 
                   for (final id in removedHaIds) {

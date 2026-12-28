@@ -15,11 +15,11 @@ import '../../domain/models/contact.dart';
 import '../network/pocketbase_manager.dart';
 import '../notifications/notification_service.dart';
 import 'time_tracking_service.dart';
+import 'bot_command_registry.dart';
 import 'work_lockscreen_service.dart';
 import '../../presentation/widgets/cards/translated_message_widget.dart';
 import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
-import '../../data/services/home_assistant_service.dart';
 import '../config/relay_config.dart';
 import '../crypto/encryption_helper.dart';
 import 'audio_autoplay_service.dart';
@@ -77,7 +77,7 @@ Future<void> handleIncomingPushRecord({
   final type = record.getStringValue('type');
 
   // Silent control events (time tracking & web login) must never trigger push notifications.
-  if (type == 'time_event' || type == 'web_login') {
+  if (type == 'time_event' || type == 'web_login' || type == 'bot_commands') {
     return;
   }
 
@@ -191,14 +191,13 @@ Future<void> handleIncomingPushRecord({
       if (c is! Map) continue;
       final cId = c['id']?.toString() ?? '';
       final isGroup = c['is_group'] == true;
-      final isBot = c['is_bot'] == true;
-      final isHa = isHomeAssistantContact(Contact.fromJson(Map<String, dynamic>.from(c)), prefs);
-      if (isHaDeleted && isHa) continue;
+      final isBot = c['is_bot'] == true || cId == 'homeassistant_bot';
+      if (isHaDeleted && cId == 'homeassistant_bot') continue;
 
-      if (isBot || isHa) {
+      if (isBot) {
         final expectedRoomId = EncryptionHelper.deriveRoomId(bgMyContactId, cId);
         final expectedRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(bgMyContactId, cId);
-        if (cId == roomId || expectedRoomId == roomId || expectedRoomIdAlt == roomId || (isHa && isHomeAssistantRoomId(roomId))) {
+        if (cId == roomId || expectedRoomId == roomId || expectedRoomIdAlt == roomId) {
           matched = c;
           break;
         }
@@ -224,8 +223,7 @@ Future<void> handleIncomingPushRecord({
       return;
     }
 
-    final isHaBot = isHomeAssistantContact(Contact.fromJson(Map<String, dynamic>.from(matched)), prefs);
-    final roomName = matched['name']?.toString() ?? (isHaBot ? 'Home Assistant' : sender);
+    final roomName = matched['name']?.toString() ?? sender;
     final contactId = matched['id']?.toString();
     if (contactId != null && contactId.isNotEmpty) {
       final activeIds = prefs.getStringList('active_chats') ?? [];
@@ -238,6 +236,27 @@ Future<void> handleIncomingPushRecord({
     final typeVal = record.getStringValue('type');
 
     if (typeVal == 'call_answer' || typeVal == 'call_candidate' || typeVal == 'time_event') {
+      return;
+    }
+    if (typeVal == 'bot_commands') {
+      final rawText = record.getStringValue('text');
+      final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
+      if (rawText.isNotEmpty) {
+        try {
+          final decrypted = (roomKey.isNotEmpty && !rawText.trim().startsWith('{'))
+              ? EncryptionHelper.decryptText(
+                  rawText,
+                  roomKey,
+                  roomId: roomId,
+                  contactId: contactId ?? currentBgContactId,
+                )
+              : rawText;
+          final parsed = jsonDecode(decrypted);
+          if (parsed is Map<String, dynamic>) {
+            await BotCommandRegistry.instance.handleIncomingPayload(roomId, parsed);
+          }
+        } catch (_) {}
+      }
       return;
     }
     if (typeVal == 'work_schedule') {
@@ -388,7 +407,7 @@ Future<void> handleIncomingPushRecord({
       content = decryptedText.isNotEmpty
           ? (audioMeta.urgent ? '🚨 $decryptedText' : '🎤 $decryptedText')
           : '🎤 Sprachnachricht';
-    } else if (isHaBot) {
+    } else if (matched['is_bot'] == true || contactId == 'homeassistant_bot') {
       if (typeVal == 'image' || record.getStringValue('file').isNotEmpty) {
         content = decryptedText.isNotEmpty ? '📷 $decryptedText' : '📷 Foto';
       } else {
@@ -765,7 +784,7 @@ Future<void> syncFcmTopics() async {
 
     final contacts = await getContacts();
     for (final c in contacts) {
-      if (isHomeAssistantContact(c, prefs)) {
+      if (c.id == 'homeassistant_bot') {
         await FirebaseMessaging.instance.subscribeToTopic('room_homeassistant_bot');
         debugPrint("DEBUG_FCM: Subscribed to topic room_homeassistant_bot");
         if (c.id != 'homeassistant_bot' && c.id.isNotEmpty) {

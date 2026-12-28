@@ -8,7 +8,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/models/contact.dart';
 import '../../domain/models/bot_scan_result.dart';
 import '../../data/repositories/contact_repository.dart';
-import '../../data/services/home_assistant_service.dart';
 import '../../core/network/pocketbase_manager.dart';
 import '../../core/crypto/encryption_helper.dart';
 import '../../core/l10n/app_localizations.dart';
@@ -296,24 +295,6 @@ Future<void> _showBotSetupModal(
                 await EncryptionHelper.saveRoomKey(botId, finalKey);
               } else if (currentScanResult.encryptionKey != null && currentScanResult.encryptionKey!.trim().isNotEmpty) {
                 await EncryptionHelper.saveRoomKey(botId, currentScanResult.encryptionKey!.trim());
-              }
-
-              if (botId == 'homeassistant_bot' || isHomeAssistantContact(Contact(id: botId, name: finalName, serverUrl: cleanUrl))) {
-                await prefs.setBool('ha_bot_deleted', false);
-                await prefs.setString('ha_url', cleanUrl);
-                await prefs.setString('ha_token', finalToken);
-                if (currentScanResult.webhookId != null && currentScanResult.webhookId!.isNotEmpty) {
-                  await prefs.setString('ha_webhook_id', currentScanResult.webhookId!);
-                } else {
-                  await prefs.remove('ha_webhook_id');
-                }
-                await prefs.setBool('ha_chat_enabled', true);
-
-                registerUserWithHomeAssistant(
-                  haUrl: cleanUrl,
-                  haToken: finalToken,
-                  webhookId: currentScanResult.webhookId,
-                );
               }
 
               await addContact(

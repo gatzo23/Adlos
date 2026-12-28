@@ -20,7 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../domain/models/contact.dart';
 import '../../../domain/models/bot_scan_result.dart';
 import '../../../data/repositories/contact_repository.dart';
-import '../../../data/services/home_assistant_service.dart';
+import '../../../data/services/bot_webhook_service.dart';
 import '../../../data/services/sync_service.dart';
 import '../../../core/network/pocketbase_manager.dart';
 import '../../../core/session/user_session.dart';
@@ -33,6 +33,7 @@ import '../../../core/services/background_message_service.dart';
 import '../../../core/services/call_lockscreen_service.dart';
 import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/services/audio_autoplay_service.dart';
+import '../../../core/services/bot_command_registry.dart';
 import '../../../core/services/group_admin_service.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/time_tracking_service.dart';
@@ -54,19 +55,19 @@ import '../chat/chat_room_screen.dart';
 import '../auth/app_lock_screen.dart';
 import '../auth/username_screen.dart';
 
-// Helper aliases for backwards compatibility
+// Helper aliases for generic bot payload & media handling
 bool _matchesLocalRecipient(dynamic payload, String myId, String myName) =>
-    HomeAssistantService.matchesLocalRecipient(payload, myId, myName);
-String _extractTextFromHaJson(dynamic item) => extractTextFromHaJson(item);
-String _extractMediaFromHaJson(dynamic item) => extractMediaFromHaJson(item);
-bool _isMediaOrCrypticString(String s) => isMediaOrCrypticString(s);
+    BotWebhookService.matchesLocalRecipient(payload, myId, myName);
+String _extractTextFromHaJson(dynamic item) => BotWebhookService.extractTextFromJson(item);
+String _extractMediaFromHaJson(dynamic item) => BotWebhookService.extractMediaFromJson(item);
+bool _isMediaOrCrypticString(String s) => BotWebhookService.isMediaOrUriString(s);
 Future<String> _downloadAndSaveMediaFile(
   String rawMedia, {
   String? roomId,
   String? recordId,
   String? roomKey,
 }) =>
-    HomeAssistantService.downloadAndSaveMediaFile(
+    BotWebhookService.downloadAndSaveMediaFile(
       rawMedia,
       roomId: roomId,
       recordId: recordId,
@@ -183,9 +184,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList('active_chats', activeIds);
     }
     
-    final isHa = isHomeAssistantContact(contact);
-    final derivedRoomId = (isHa || contact.isGroup) 
-        ? contact.id 
+    final derivedRoomId = (contact.isGroup || contact.id == 'homeassistant_bot')
+        ? contact.id
         : (contact.isSelf ? 'self_$myContactId' : EncryptionHelper.deriveRoomId(myContactId, contact.id));
     
     if (mounted) {
@@ -197,33 +197,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _loadUnreadCounts() async {
     final Map<String, int> newCounts = {};
     for (final contact in _contacts) {
-      if (contact.isBot || isHomeAssistantContact(contact)) {
+      if (contact.isBot || contact.id == 'homeassistant_bot') {
         final derivedRoom = (myContactId.isNotEmpty && contact.id.isNotEmpty) 
             ? EncryptionHelper.deriveRoomId(myContactId, contact.id) 
             : '';
         final botRooms = {
           contact.id,
           if (derivedRoom.isNotEmpty) derivedRoom,
-          if (isHomeAssistantContact(contact)) ...[
-            'homeassistant_bot',
-            'home_assistant_local',
-            '322590c86f38827',
-            '2bca4626a423e82',
-            'aa4abf373424cbc',
-          ],
         }.toList();
         final botSenders = {
           contact.name,
-          'Home Assistant',
-        }.toList();
+        }.where((s) => s.isNotEmpty).toList();
         final count = await ChatDatabaseHelper.instance.getUnreadCountForRoomsAndSenders(
           botRooms,
           senders: botSenders,
         );
         newCounts[contact.id] = count;
         if (derivedRoom.isNotEmpty) newCounts[derivedRoom] = count;
-        if (contact.isBot) newCounts[contact.id] = count;
-        newCounts['homeassistant_bot'] = count;
       } else {
         final roomId = contact.isGroup 
             ? contact.id 
@@ -240,7 +230,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Timer? _globalHaPollingTimer;
   Timer? _unreadPollTimer;
   Timer? _pendingMessagesPollTimer;
 
@@ -264,7 +253,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _pendingMessagesPollTimer?.cancel();
     _handshakePollTimer?.cancel();
     _unreadPollTimer?.cancel();
-    _globalHaPollingTimer?.cancel();
     _roomStreamSubscription?.cancel();
     _closePocketBaseConnection();
     super.dispose();
@@ -277,61 +265,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       debugPrint("App wieder im Vordergrund. Aktualisiere Verbindung & Relay...");
       _initPocketBaseConnection();
       _fetchAndBurnPendingMessages();
-      _startGlobalHomeAssistantListener();
-    _checkFullScreenCallPermission();
+      _checkFullScreenCallPermission();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.inactive) {
       isAppInForeground = false;
       debugPrint("App im Hintergrund (State: $state). Benachrichtigungen aktiv.");
     }
   }
 
-  void _startGlobalHomeAssistantListener() async {
-    _globalHaPollingTimer?.cancel();
-    final prefs = await SharedPreferences.getInstance();
-    final haUrl = (prefs.getString('ha_url') ?? '').trim();
-    final haToken = (prefs.getString('ha_token') ?? '').trim();
-    final haWebhookId = (prefs.getString('ha_webhook_id') ?? haToken).trim();
-
-    if (haUrl.isEmpty || haWebhookId.isEmpty) return;
-
-    // Fetch backlog immediately on launch / resume
-    await fetchHomeAssistantBacklog(
-      haUrl: haUrl,
-      haToken: haToken,
-      haWebhookId: haWebhookId,
-      markAsRead: false,
-    );
-    if (mounted) {
-      _loadContactsAndChats();
-      _loadUnreadCounts();
-    }
-
-    // Periodic poll every 15 seconds
-    _globalHaPollingTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
-      final p = await SharedPreferences.getInstance();
-      final u = (p.getString('ha_url') ?? '').trim();
-      final t = (p.getString('ha_token') ?? '').trim();
-      final w = (p.getString('ha_webhook_id') ?? t).trim();
-      if (u.isEmpty || w.isEmpty) return;
-
-      await fetchHomeAssistantBacklog(
-        haUrl: u,
-        haToken: t,
-        haWebhookId: w,
-        markAsRead: false,
-      );
-      if (mounted) {
-        _loadContactsAndChats();
-        _loadUnreadCounts();
-      }
-    });
-  }
-
   void _initPocketBaseConnection() async {
     await _loadContactsAndChats();
     await _fetchAndBurnPendingMessages();
     await _closePocketBaseConnection();
-    _startGlobalHomeAssistantListener();
     _checkFullScreenCallPermission();
 
     try {
@@ -402,13 +346,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           myRooms.add(EncryptionHelper.deriveRoomIdAlt(myUsername, contact.id));
         }
       }
-      final savedHaId = (gHaContactId ?? prefs.getString('ha_contact_id') ?? '').trim();
-      if (savedHaId.isNotEmpty) {
-        myRooms.add(savedHaId);
-        myRooms.add(EncryptionHelper.deriveRoomId(curContactId, savedHaId));
-        myRooms.add(EncryptionHelper.deriveRoomIdAlt(curContactId, savedHaId));
-      }
-
       // Build compact PocketBase filter chunks (max 8 clauses per query) to avoid URL/filter limits
       final allClauses = <String>[
         ...myRooms
@@ -679,6 +616,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         rawText: record.getStringValue('text'),
       );
       _loadContactsAndChats();
+      return;
+    }
+
+    if (msgType == 'bot_commands') {
+      final rawText = record.getStringValue('text');
+      if (rawText.isNotEmpty) {
+        try {
+          final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+          final decoded = (key.isNotEmpty && !rawText.trim().startsWith('{'))
+              ? EncryptionHelper.decryptText(rawText, key, roomId: incomingRoomId)
+              : rawText;
+          final parsed = jsonDecode(decoded);
+          if (parsed is Map<String, dynamic>) {
+            await BotCommandRegistry.instance.handleIncomingPayload(incomingRoomId, parsed);
+          }
+        } catch (e) {
+          debugPrint('Error processing bot_commands for $incomingRoomId: $e');
+        }
+      }
+      if (!isMe) {
+        try {
+          final createdTime = DateTime.tryParse(record.created)?.toUtc();
+          if (createdTime != null && DateTime.now().toUtc().difference(createdTime).inHours >= 24) {
+            await client.collection('messages').delete(recordId);
+          }
+        } catch (_) {}
+      }
       return;
     }
 
@@ -1070,13 +1034,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (localDeleted.remove(inc.id)) {
                   deletedListChanged = true;
                 }
-                if (isHomeAssistantContact(inc, prefs)) {
-                  if (localDeleted.remove('homeassistant_bot')) deletedListChanged = true;
-                  final int beforeLen = localDeleted.length;
-                  localDeleted.removeWhere((d) => d.startsWith('ha_'));
-                  if (localDeleted.length != beforeLen) deletedListChanged = true;
-                  await prefs.setBool('ha_bot_deleted', false);
-                }
               }
 
               // Process incoming deleted that are NOT in incomingContacts
@@ -1087,26 +1044,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 }
               }
 
-              final bool incomingHaDeleted = (decoded['ha_bot_deleted'] == true);
-              if (incomingHaDeleted && !incomingContacts.any((c) => isHomeAssistantContact(c, prefs))) {
-                if (!localDeleted.contains('homeassistant_bot')) {
-                  localDeleted.add('homeassistant_bot');
-                  deletedListChanged = true;
-                }
-                await prefs.setBool('ha_bot_deleted', true);
-                await prefs.remove('ha_url');
-                await prefs.remove('ha_token');
-                await prefs.remove('ha_webhook_id');
-                await prefs.remove('ha_chat_enabled');
-                await prefs.remove('ha_contact_id');
-              } else if (!incomingHaDeleted || incomingContacts.any((c) => isHomeAssistantContact(c, prefs))) {
-                await prefs.setBool('ha_bot_deleted', false);
-              }
               if (deletedListChanged) {
                 await prefs.setStringList('deleted_contact_ids', localDeleted);
               }
-
-              final isLocalHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
 
               // Purge messages for deleted rooms
               for (final delId in incomingDeleted) {
@@ -1136,17 +1076,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                 // Remove any deleted contacts from current local lists
                 final origCount = currentContacts.length;
-                currentContacts.removeWhere((c) =>
-                    localDeleted.contains(c.id) ||
-                    (isLocalHaDeleted && isHomeAssistantContact(c, prefs)));
+                currentContacts.removeWhere((c) => localDeleted.contains(c.id));
                 if (currentContacts.length != origCount) {
                   changed = true;
                 }
 
                 final origActiveCount = currentActive.length;
-                currentActive.removeWhere((id) =>
-                    localDeleted.contains(id) ||
-                    (isLocalHaDeleted && (id == 'homeassistant_bot' || id.startsWith('ha_'))));
+                currentActive.removeWhere((id) => localDeleted.contains(id));
                 if (currentActive.length != origActiveCount) {
                   activeChanged = true;
                 }
@@ -1154,7 +1090,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 for (final inc in incomingContacts) {
                   if (inc.isSelf) continue;
                   if (localDeleted.contains(inc.id)) continue;
-                  if (isLocalHaDeleted && isHomeAssistantContact(inc, prefs)) continue;
 
                   if (inc.isGroupOnly) {
                     if (currentActive.remove(inc.id)) {
@@ -1211,15 +1146,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final origActiveCount = currentActive.length;
                 currentActive.removeWhere((id) =>
                     groupOnlyIds.contains(id) ||
-                    localDeleted.contains(id) ||
-                    (isLocalHaDeleted && (id == 'homeassistant_bot' || id.startsWith('ha_'))));
+                    localDeleted.contains(id));
                 if (currentActive.length != origActiveCount) {
                   changed = true;
                 }
                 for (final a in incomingActive) {
                   if (groupOnlyIds.contains(a)) continue;
                   if (localDeleted.contains(a)) continue;
-                  if (isLocalHaDeleted && (a == 'homeassistant_bot' || a.startsWith('ha_'))) continue;
                   if (!currentActive.contains(a)) {
                     currentActive.add(a);
                     changed = true;
@@ -1443,7 +1376,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     for (final c in contactsList) {
       if (c.isSelf) continue;
 
-      if (c.isBot || isHomeAssistantContact(c, prefs)) {
+      if (c.isBot || c.id == 'homeassistant_bot') {
         final expectedRoomId = EncryptionHelper.deriveRoomId(curContactId, c.id);
         final expectedRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(curContactId, c.id);
         final expectedUserRoomId = (myUsername.isNotEmpty) ? EncryptionHelper.deriveRoomId(myUsername, c.id) : '';
@@ -1452,17 +1385,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             expectedRoomId == incomingRoomId ||
             expectedRoomIdAlt == incomingRoomId ||
             (expectedUserRoomId.isNotEmpty && expectedUserRoomId == incomingRoomId) ||
-            (expectedUserRoomIdAlt.isNotEmpty && expectedUserRoomIdAlt == incomingRoomId) ||
-            (isHomeAssistantContact(c, prefs) && isHomeAssistantRoomId(incomingRoomId))) {
+            (expectedUserRoomIdAlt.isNotEmpty && expectedUserRoomIdAlt == incomingRoomId)) {
           matchedContact = c;
-          if (isHomeAssistantContact(c, prefs)) {
-            await prefs.setBool('ha_bot_deleted', false);
-            final del = prefs.getStringList('deleted_contact_ids') ?? [];
-            if (del.remove(c.id) || del.remove('homeassistant_bot') || del.any((d) => d.startsWith('ha_'))) {
-              del.removeWhere((d) => d.startsWith('ha_'));
-              await prefs.setStringList('deleted_contact_ids', del);
-            }
-          }
           break;
         }
         continue;
@@ -1473,22 +1397,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (expectedRoomId == incomingRoomId || expectedRoomIdAlt == incomingRoomId || c.id == incomingRoomId) {
         matchedContact = c;
         break;
-      }
-    }
-
-    if (matchedContact == null && isHomeAssistantRoomId(incomingRoomId)) {
-      final existingHa = contactsList.where((c) => isHomeAssistantContact(c, prefs)).toList();
-      if (existingHa.isNotEmpty) {
-        matchedContact = existingHa.first;
-      } else {
-        final haId = gHaContactId ?? prefs.getString('ha_contact_id') ?? 'ha_540aa0a54f1b';
-        matchedContact = Contact(
-          id: haId,
-          name: 'Home Assistant',
-          serverUrl: serverUrl,
-          isBot: true,
-        );
-        await addContact(matchedContact.id, matchedContact.name, matchedContact.serverUrl, isBot: true);
       }
     }
 
@@ -1505,13 +1413,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final isHaBot = isHomeAssistantContact(matchedContact, prefs);
-    final canonicalRoomId = (matchedContact.isBot)
-        ? matchedContact.id
-        : (isHaBot ? 'homeassistant_bot' : incomingRoomId);
-    if (isHaBot || matchedContact.isBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot') {
+    final canonicalRoomId = matchedContact.isBot ? matchedContact.id : incomingRoomId;
+    if (matchedContact.isBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot') {
       if (!_matchesLocalRecipient(record.data, curContactId, myUsername)) {
-        debugPrint("EPHEMERAL_RELAY: HA message ignored because recipient does not match local user '$myUsername' ($curContactId)");
+        debugPrint("EPHEMERAL_RELAY: Bot message ignored because recipient does not match local user '$myUsername' ($curContactId)");
         return;
       }
     }
@@ -1530,14 +1435,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       EncryptionHelper.deriveRoomIdAlt(curContactId, matchedContact.id),
       if (myUsername.isNotEmpty) EncryptionHelper.deriveRoomId(myUsername, matchedContact.id),
       if (myUsername.isNotEmpty) EncryptionHelper.deriveRoomIdAlt(myUsername, matchedContact.id),
-      if (isHomeAssistantContact(matchedContact, prefs)) ...[
-        if ((prefs.getString('ha_contact_id') ?? '').trim().isNotEmpty)
-          prefs.getString('ha_contact_id')!.trim(),
-        'homeassistant_bot',
-        'ha_b1dcf8d89e4c',
-        '322590c86f38827',
-        '2bca4626a423e82',
-      ],
     ];
     final candidateKeys = <String>[];
     for (final id in candidateKeyIds) {
@@ -1674,7 +1571,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     // If text was empty or caption-only, check if rawMedia wasn't already assigned
-    if (!audioMeta.hasMeta && (isHaBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot')) {
+    if (!audioMeta.hasMeta && (matchedContact.isBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot')) {
       try {
         dynamic parsed;
         final trimmedText = decryptedText.trim();
@@ -1689,7 +1586,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (haMedia.isNotEmpty && localFilePath.isEmpty) {
             localFilePath = await _downloadAndSaveMediaFile(
               haMedia,
-              roomId: 'homeassistant_bot',
+              roomId: canonicalRoomId,
               recordId: recordId,
             );
           }
@@ -1701,7 +1598,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (cleanDecrypted == rawMedia.trim() || cleanDecrypted == localFilePath.trim() || _isMediaOrCrypticString(cleanDecrypted)) {
         decryptedText = '';
       }
-    } else if (localFilePath.isEmpty && decryptedText.isNotEmpty && isHaBot) {
+    } else if (localFilePath.isEmpty && decryptedText.isNotEmpty && matchedContact.isBot) {
       final possibleMedia = _extractMediaFromHaJson(decryptedText);
       if (possibleMedia.isNotEmpty) {
         try {
@@ -3006,7 +2903,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
-              backgroundColor: isHomeAssistantContact(contact)
+              backgroundColor: contact.isBot
                   ? cs.primary.withValues(alpha: 0.2)
                   : (contact.isSelf
                       ? ac.accent.withValues(alpha: 0.2)
@@ -3017,12 +2914,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: getAvatarProvider(contact) != null
                   ? null
                   : Icon(
-                      isHomeAssistantContact(contact)
-                          ? Icons.home_outlined
+                      contact.isBot
+                          ? Icons.smart_toy_outlined
                           : (contact.isSelf
                               ? Icons.bookmark_rounded
                               : (contact.isGroup ? Icons.group : Icons.person)),
-                      color: isHomeAssistantContact(contact)
+                      color: contact.isBot
                           ? ac.accent
                           : (contact.isSelf
                               ? ac.accent
@@ -3162,8 +3059,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final isHa = isHomeAssistantContact(contact);
-    final derivedRoomId = isHa
+    final isBot = contact.isBot || contact.id == 'homeassistant_bot';
+    final derivedRoomId = isBot
         ? contact.id
         : EncryptionHelper.deriveRoomId(myContactId, contact.id);
 
@@ -3183,7 +3080,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Navigator.pop(ctx);
               final targetServers = { serverUrl, contact.serverUrl }.where((s) => s.isNotEmpty).toSet();
 
-              if (!isHa) {
+              if (!isBot) {
                 for (final s in targetServers) {
                   try {
                     final client = PocketBaseManager.getClient(s);
@@ -3204,14 +3101,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final prefs = await SharedPreferences.getInstance();
               final activeIds = List<String>.from(prefs.getStringList('active_chats') ?? const <String>[]);
               final removedIds = <String>{contact.id, derivedRoomId};
-              if (isHa) {
-                removedIds.add('homeassistant_bot');
-                for (final id in activeIds) {
-                  if (id == 'homeassistant_bot' || id.startsWith('ha_') || isHomeAssistantRoomId(id)) {
-                    removedIds.add(id);
-                  }
-                }
-              }
               activeIds.removeWhere(removedIds.contains);
               await prefs.setStringList('active_chats', activeIds);
 
@@ -3223,18 +3112,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               await prefs.setStringList('deleted_contact_ids', deleted);
 
-              if (isHa) {
-                await prefs.setBool('ha_bot_deleted', true);
-                await prefs.remove('ha_url');
-                await prefs.remove('ha_token');
-                await prefs.remove('ha_webhook_id');
-                await prefs.remove('ha_chat_enabled');
-                await prefs.remove('ha_contact_id');
-                await prefs.remove('ha_chat_messages_homeassistant_bot');
-              }
-
               final contacts = await getContacts();
-              contacts.removeWhere((c) => removedIds.contains(c.id) || (isHa && isHomeAssistantContact(c, prefs)));
+              contacts.removeWhere((c) => removedIds.contains(c.id));
               await saveContacts(contacts);
 
               syncCloudVault();

@@ -9,6 +9,7 @@ import '../../data/services/sync_service.dart';
 import '../crypto/encryption_helper.dart';
 import '../crypto/secure_key_store.dart';
 import '../network/pocketbase_manager.dart';
+import 'bot_command_registry.dart';
 import 'time_tracking_service.dart';
 
 enum GroupDeleteMode {
@@ -154,6 +155,7 @@ class GroupAdminService {
 
     await ChatDatabaseHelper.instance.deleteMessagesForRoom(roomId);
     await TimeTrackingService.unregisterDropBotRoom(roomId);
+    await BotCommandRegistry.instance.clearForRoom(roomId);
     await SecureKeyStore.deleteRoomKey(roomId);
     syncCloudVault();
   }

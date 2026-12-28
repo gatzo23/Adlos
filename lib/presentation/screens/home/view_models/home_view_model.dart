@@ -12,7 +12,6 @@ import '../../../../core/session/user_session.dart';
 import '../../../../core/network/pocketbase_manager.dart';
 import '../../../../core/events/app_events.dart';
 import '../../../../core/crypto/encryption_helper.dart';
-import '../../../../data/services/home_assistant_service.dart';
 
 /// ViewModel für den HomeScreen zur Verwaltung von Kontakten, Chats und Badges (MVVM).
 class HomeViewModel extends ChangeNotifier {
@@ -73,21 +72,6 @@ class HomeViewModel extends ChangeNotifier {
         activeIds.insert(0, myId);
       }
 
-      final savedHaId = prefs.getString('ha_contact_id');
-      if (savedHaId != null && savedHaId.isNotEmpty && !list.any((c) => c.id == savedHaId)) {
-        final isHaDeleted = prefs.getBool('ha_bot_deleted') ?? false;
-        if (!isHaDeleted || activeIds.contains(savedHaId)) {
-          final haContact = Contact(
-            id: savedHaId,
-            name: 'Home Assistant',
-            serverUrl: _userSession.serverUrl.isNotEmpty ? _userSession.serverUrl : serverUrl,
-            isBot: true,
-          );
-          list.add(haContact);
-          await _contactRepository.addContact(haContact.id, haContact.name, haContact.serverUrl, isBot: true);
-        }
-      }
-
       // Veraltete Kontakt-IDs und group-only Connectoren bereinigen
       final initialLength = activeIds.length;
       final contactIds = list.map((c) => c.id).toSet();
@@ -122,37 +106,27 @@ class HomeViewModel extends ChangeNotifier {
     }
   }
 
-  /// Berechnet ungelesene Nachrichten für jeden Kontakt inkl. Bots und HA
+  /// Berechnet ungelesene Nachrichten für jeden Kontakt inkl. Bots
   Future<void> loadUnreadCounts() async {
     final Map<String, int> newCounts = {};
     for (final contact in _contacts) {
-      if (contact.isBot || isHomeAssistantContact(contact)) {
+      if (contact.isBot || contact.id == 'homeassistant_bot') {
         final derivedRoom = contact.serverUrl.isNotEmpty
             ? EncryptionHelper.deriveRoomId(_userSession.contactId, contact.id)
             : '';
         final botRooms = {
           contact.id,
           if (derivedRoom.isNotEmpty) derivedRoom,
-          if (isHomeAssistantContact(contact)) ...[
-            'homeassistant_bot',
-            'home_assistant_local',
-            '322590c86f38827',
-            '2bca4626a423e82',
-            'aa4abf373424cbc',
-          ],
         }.toList();
         final botSenders = {
           contact.name,
-          'Home Assistant',
-        }.toList();
+        }.where((s) => s.isNotEmpty).toList();
         final count = await _dbHelper.getUnreadCountForRoomsAndSenders(
           botRooms,
           senders: botSenders,
         );
         newCounts[contact.id] = count;
         if (derivedRoom.isNotEmpty) newCounts[derivedRoom] = count;
-        if (contact.isBot) newCounts[contact.id] = count;
-        newCounts['homeassistant_bot'] = count;
       } else {
         final roomId = getRoomIdForContact(contact);
         final count = await _dbHelper.getUnreadCount(roomId);
@@ -166,9 +140,8 @@ class HomeViewModel extends ChangeNotifier {
 
   /// Bestimmt die konsistente Raum-ID für einen Kontakt
   String getRoomIdForContact(Contact contact) {
-    final isHa = isHomeAssistantContact(contact);
     final myId = _userSession.contactId;
-    if (isHa || contact.isGroup) {
+    if (contact.isGroup || contact.id == 'homeassistant_bot') {
       return contact.id;
     }
     if (contact.isSelf) {

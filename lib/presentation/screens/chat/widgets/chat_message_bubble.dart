@@ -9,7 +9,7 @@ import '../../../../core/crypto/encryption_helper.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/services/audio_autoplay_service.dart';
 import '../../../../core/theme/app_theme.dart';
-import '../../../../data/services/home_assistant_service.dart';
+import '../../../../data/services/bot_webhook_service.dart';
 import '../../../widgets/audio_bubble.dart';
 import '../../../widgets/encrypted_image.dart';
 import '../../../widgets/video_preview_widget.dart';
@@ -161,7 +161,7 @@ class ChatMessageBubble extends StatelessWidget {
           rawData['image'] ??
           rawData['file_url'] ??
           rawData['url'] ??
-          extractMediaFromHaJson(rawData);
+          BotWebhookService.extractMediaFromJson(rawData);
       if (attach is String && attach.isNotEmpty) {
         if (attach.startsWith('http://') || attach.startsWith('https://') || attach.startsWith('data:') || (!kIsWeb && File(attach).existsSync())) {
           fileUrl = attach;
@@ -183,7 +183,7 @@ class ChatMessageBubble extends StatelessWidget {
     final isRedundantMediaText = text.trim() == fileUrl.trim() ||
         text.trim() == fileLocalPath.trim() ||
         text.trim() == fileField.trim() ||
-        isMediaOrCrypticString(text);
+        BotWebhookService.isMediaOrUriString(text);
 
     if (isFileAttachment && fileUrl.isNotEmpty) {
       final displayName = (text.trim().isNotEmpty && !isRedundantMediaText)
@@ -276,7 +276,7 @@ class ChatMessageBubble extends StatelessWidget {
       } else {
         messageWidget = imageWidget;
       }
-    } else if (isMediaOrCrypticString(text) && (text.startsWith('data:image/') || text.startsWith('/api/camera_proxy/') || text.startsWith('/local/'))) {
+    } else if (BotWebhookService.isMediaOrUriString(text) && text.startsWith('data:image/')) {
       messageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: EncryptedImage(
