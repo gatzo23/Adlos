@@ -24,7 +24,7 @@ Adlos benötigt nur **eine einzige Tabelle (Collection)** namens `messages`:
 * **Name:** `messages` (Typ: *Base collection*).
 * Füge im Reiter **Fields** diese **5 Felder** hinzu:
   1. 📝 **Plain text** ➔ Name: `room`
-  2. 📝 **Plain text** ➔ Name: `text`
+  2. 📝 **Plain text** ➔ Name: `text` *(unter Optionen rechts bei **Max length** `2097152` für 2 MB eintragen – passend zu `sync_data` / `pairing_data` & großen WebRTC-SDPs; bei `0` greift sonst das PocketBase-Standardlimit von nur 5.000 Zeichen! `pb_hooks/security.pb.js` begrenzt reguläre Nachrichten zusätzlich auf 64 KB und hebt das Feldlimit beim Start automatisch an.)*
   3. 📝 **Plain text** ➔ Name: `type`
   4. 📝 **Plain text** ➔ Name: `sender`
   5. 📁 **File** ➔ Name: `file` *(unter Optionen rechts bei **Max file size** `125829120` für 120 MB eintragen – passend zum 90-MB-Upload-Limit der App inkl. AES-GCM-Verschlüsselung & Multipart-Overhead; bei `0` greift sonst das PocketBase-Standardlimit von nur 5 MB!)*

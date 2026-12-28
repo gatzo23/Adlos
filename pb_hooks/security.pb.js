@@ -11,6 +11,24 @@
 //   4. Optional shared relay token (`ADLOS_RELAY_SECRET` env var -> `X-Adlos-Relay-Token` header)
 //   5. Automatic server-side ephemeral TTL cleanup (1h for signaling/sync/pairing, 24h for messages)
 
+// 0. Ensure `messages.text` field allows payloads up to 2 MB (PocketBase defaults to 5000 chars when max=0)
+//    so large encrypted sync_data/pairing_data and WebRTC SDP payloads are governed by the hook limits below.
+onBootstrap((e) => {
+    e.next();
+    try {
+        const MIN_TEXT_MAX_LEN = 2097152;
+        const col = e.app.findCollectionByNameOrId("messages");
+        const textField = col ? col.fields.getByName("text") : null;
+        if (textField && (!textField.max || textField.max < MIN_TEXT_MAX_LEN)) {
+            textField.max = MIN_TEXT_MAX_LEN;
+            e.app.save(col);
+            console.log("[Adlos Security] Raised messages.text max length to " + MIN_TEXT_MAX_LEN + ".");
+        }
+    } catch (ex) {
+        console.log("[Adlos Security] messages.text max-length check skipped: " + ex);
+    }
+});
+
 // 1. Validate & rate-limit incoming message creation
 onRecordCreateRequest((e) => {
     const ROOM_ID_RE = /^[a-zA-Z0-9_-]{3,64}$/;
@@ -135,7 +153,7 @@ cronAdd("adlos_ttl_cleanup", "*/15 * * * *", () => {
         // Purge stale signaling, sync & pairing payloads older than 1 hour
         const staleEphemeral = $app.findRecordsByFilter(
             "messages",
-            "(type = 'sync_data' || type = 'pairing_data' || type = 'call_offer' || type = 'call_answer' || type = 'ice_candidate' || type = 'call_end') && created < {:cutoff}",
+            "(type = 'sync_data' || type = 'pairing_data' || type = 'call_offer' || type = 'call_answer' || type = 'call_candidate' || type = 'call_hangup' || type = 'call_reject' || type = 'ice_candidate' || type = 'call_end') && created < {:cutoff}",
             "-created",
             500,
             0,

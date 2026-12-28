@@ -551,7 +551,7 @@ HTML = f"""<!doctype html>
 
 <div class="callout">
   <strong>🛡️ Robustes Anruf-Signaling (neu in v1.0.22)</strong>
-  Eingehende Anrufe beenden das Klingeln automatisch nach <strong>50 Sekunden</strong>, schließen den Anrufdialog selbstständig und protokollieren einen verpassten Anruf – so bleibt das Gerät auch bei verpasstem <code>call_hangup</code> nie im „Besetzt“-Zustand hängen. Veraltete Anrufsignale (&gt; 55 Sek.) werden automatisch verworfen, Signale chronologisch verarbeitet und ein zentraler Single-Dialog-Guard verhindert gestapelte Anrufdialoge.
+  Eingehende Anrufe beenden das Klingeln automatisch nach <strong>50 Sekunden</strong>, schließen den Anrufdialog selbstständig und protokollieren einen verpassten Anruf – so bleibt das Gerät auch bei verpasstem <code>call_hangup</code> nie im „Besetzt“-Zustand hängen. Veraltete Anrufsignale (&gt; 55 Sek.) werden automatisch verworfen, Signale chronologisch verarbeitet, ein zentraler Single-Dialog-Guard verhindert gestapelte Anrufdialoge und plattformübergreifende GZip-SDP-Komprimierung (inkl. Adlos Web-App) sorgt für zuverlässige Browser-zu-Android-Anrufe.
 </div>
 
 <h2>Eigener TURN-Server (für strikte Firewalls / 5G-Netze)</h2>

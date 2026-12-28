@@ -27,12 +27,117 @@ void main() {
   group('WebRTC Signaling & Glare Tests', () {
     test('compressSdp and decompressSdp roundtrip preserves content', () {
       const dummySdp = "v=0\r\no=- 123456 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=sendrecv\r\nm=audio 5004 UDP/TLS/RTP/SAVPF 111\r\n";
-      final compressed = compressSdp(dummySdp);
-      expect(compressed, isNotEmpty);
-      expect(compressed, isNot(equals(dummySdp)));
+      final result = compressSdpWithStatus(dummySdp);
+      expect(result.compressed, isTrue);
+      expect(result.data, isNotEmpty);
+      expect(result.data, isNot(equals(dummySdp)));
 
-      final decompressed = decompressSdp(compressed);
+      final decompressed = decompressSdp(result.data);
       expect(decompressed, equals(dummySdp));
+
+      final emptyResult = compressSdpWithStatus('');
+      expect(emptyResult.compressed, isFalse);
+      expect(emptyResult.data, isEmpty);
+    });
+
+    test('compressSdp compresses large browser video SDP well below 3000 chars with lossless roundtrip', () {
+      final buf = StringBuffer()
+        ..write('v=0\r\n')
+        ..write('o=- 7614219823412341234 2 IN IP4 127.0.0.1\r\n')
+        ..write('s=-\r\n')
+        ..write('t=0 0\r\n')
+        ..write('a=group:BUNDLE 0 1\r\n')
+        ..write('a=extmap-allow-mixed\r\n')
+        ..write('a=msid-semantic: WMS stream-adlos-web-video-call-1234567890\r\n')
+        ..write('m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126\r\n')
+        ..write('c=IN IP4 0.0.0.0\r\n')
+        ..write('a=rtcp:9 IN IP4 0.0.0.0\r\n')
+        ..write('a=ice-ufrag:webUfrag12345678\r\n')
+        ..write('a=ice-pwd:webIcePasswordLongRandomString1234567890\r\n')
+        ..write('a=ice-options:trickle\r\n')
+        ..write('a=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\n')
+        ..write('a=setup:actpass\r\n')
+        ..write('a=mid:0\r\n')
+        ..write('a=sendrecv\r\n')
+        ..write('a=rtcp-mux\r\n')
+        ..write('a=rtpmap:111 opus/48000/2\r\n')
+        ..write('a=fmtp:111 minptime=10;useinbandfec=1;maxaveragebitrate=64000\r\n')
+        ..write('m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100 101 102 103 104 105 106 107 108 109 127 125 39 40 45 46 49 50 112 113 114 115 116 117 118 119\r\n')
+        ..write('c=IN IP4 0.0.0.0\r\n')
+        ..write('a=rtcp:9 IN IP4 0.0.0.0\r\n')
+        ..write('a=ice-ufrag:webUfrag12345678\r\n')
+        ..write('a=ice-pwd:webIcePasswordLongRandomString1234567890\r\n')
+        ..write('a=ice-options:trickle\r\n')
+        ..write('a=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\n')
+        ..write('a=setup:actpass\r\n')
+        ..write('a=mid:1\r\n')
+        ..write('a=sendrecv\r\n')
+        ..write('a=rtcp-mux\r\n')
+        ..write('a=rtcp-rsize\r\n');
+
+      // Simulate realistic Chrome/Firefox multi-codec video SDP (~7,000+ chars)
+      for (int pt = 96; pt <= 118; pt += 2) {
+        buf
+          ..write('a=extmap:${(pt - 95)} urn:ietf:params:rtp-hdrext:toffset\r\n')
+          ..write('a=rtpmap:$pt H264/90000\r\n')
+          ..write('a=rtcp-fb:$pt goog-remb\r\n')
+          ..write('a=rtcp-fb:$pt transport-cc\r\n')
+          ..write('a=rtcp-fb:$pt ccm fir\r\n')
+          ..write('a=rtcp-fb:$pt nack\r\n')
+          ..write('a=rtcp-fb:$pt nack pli\r\n')
+          ..write('a=fmtp:$pt level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n')
+          ..write('a=rtpmap:${pt + 1} rtx/90000\r\n')
+          ..write('a=fmtp:${pt + 1} apt=$pt\r\n');
+      }
+      for (int i = 0; i < 12; i++) {
+        buf
+          ..write('a=rtpmap:${40 + i} VP9/90000\r\n')
+          ..write('a=fmtp:${40 + i} profile-id=${i % 3};max-fs=12288;max-fr=60\r\n')
+          ..write('a=ssrc:${1000000000 + i * 1337} cname:adlos-web-client-cname-0123456789abcdef\r\n')
+          ..write('a=ssrc:${1000000000 + i * 1337} msid:stream-adlos-web-video-call-1234567890 track-video-$i\r\n');
+      }
+
+      final largeBrowserSdp = buf.toString();
+      expect(largeBrowserSdp.length, greaterThan(5500));
+
+      final result = compressSdpWithStatus(largeBrowserSdp);
+      expect(result.compressed, isTrue);
+      expect(result.data.length, lessThan(2000));
+      expect(decompressSdp(result.data), equals(largeBrowserSdp));
+    });
+
+    test('sendSignalingMessage returns true on success and false on failure', () async {
+      final manager = WebRTCCallManager();
+
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async => true;
+
+      final ok = await manager.sendSignalingMessage(
+        roomId: 'room_sig',
+        targetServerUrl: 'https://relay.example.com',
+        type: 'call_offer',
+        payload: {'callId': 'c1'},
+      );
+      expect(ok, isTrue);
+
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async => throw Exception('HTTP 400 validation_max_text_constraint');
+
+      final failed = await manager.sendSignalingMessage(
+        roomId: 'room_sig',
+        targetServerUrl: 'https://relay.example.com',
+        type: 'call_offer',
+        payload: {'callId': 'c2'},
+      );
+      expect(failed, isFalse);
     });
 
     test('Candidate batch payload formatting supports array of candidates', () {
@@ -141,6 +246,7 @@ void main() {
         required Map<String, dynamic> payload,
       }) async {
         sentSignals.add({'type': type, 'payload': payload});
+        return true;
       };
 
       final staleCreated = DateTime.now()
@@ -176,6 +282,7 @@ void main() {
         required Map<String, dynamic> payload,
       }) async {
         sentSignals.add({'type': type, 'payload': payload});
+        return true;
       };
       manager.cancelCallNotificationOverride = () async {};
 
@@ -210,6 +317,7 @@ void main() {
         required Map<String, dynamic> payload,
       }) async {
         sentSignals.add({'type': type, 'payload': payload});
+        return true;
       };
 
       await manager.handleRemoteReject(callId: 'call_ooo_reject');
@@ -239,6 +347,7 @@ void main() {
         required Map<String, dynamic> payload,
       }) async {
         sentSignals.add({'type': type, 'payload': payload});
+        return true;
       };
 
       final first = await manager.handleIncomingOffer(
@@ -310,6 +419,7 @@ void main() {
         required Map<String, dynamic> payload,
       }) async {
         sentSignals.add({'type': type, 'payload': payload});
+        return true;
       };
       manager.cancelCallNotificationOverride = () async {
         notificationCancelled = true;

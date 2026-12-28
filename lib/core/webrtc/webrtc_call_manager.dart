@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show gzip;
+import 'package:archive/archive.dart' show GZipDecoder, GZipEncoder;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -35,21 +35,39 @@ bool isCallOfferStale(
   return current.difference(parsed) > maxAge;
 }
 
-String compressSdp(String sdp) {
+/// Result of compressing an SDP or ICE candidate batch string.
+class SdpCompressionResult {
+  final String data;
+  final bool compressed;
+  const SdpCompressionResult({required this.data, required this.compressed});
+}
+
+/// Compresses [sdp] with cross-platform RFC 1952 GZip + Base64URL (works on Web & Native).
+/// Sets [SdpCompressionResult.compressed] to `true` only when compression succeeded.
+SdpCompressionResult compressSdpWithStatus(String sdp) {
+  if (sdp.isEmpty) {
+    return SdpCompressionResult(data: sdp, compressed: false);
+  }
   try {
     final bytes = utf8.encode(sdp);
-    final zipped = gzip.encode(bytes);
-    return base64Url.encode(zipped);
+    final zipped = GZipEncoder().encode(bytes);
+    return SdpCompressionResult(
+      data: base64Url.encode(zipped),
+      compressed: true,
+    );
   } catch (e) {
     debugPrint("compressSdp error: $e");
-    return sdp;
+    return SdpCompressionResult(data: sdp, compressed: false);
   }
 }
 
+String compressSdp(String sdp) => compressSdpWithStatus(sdp).data;
+
 String decompressSdp(String compressed) {
+  if (compressed.isEmpty) return compressed;
   try {
     final bytes = base64Url.decode(compressed);
-    final unzipped = gzip.decode(bytes);
+    final unzipped = GZipDecoder().decodeBytes(bytes);
     return utf8.decode(unzipped);
   } catch (e) {
     return compressed;
@@ -185,7 +203,7 @@ class WebRTCCallManager {
   Duration incomingRingTimeout = kIncomingCallRingTimeout;
 
   @visibleForTesting
-  Future<void> Function({
+  Future<bool> Function({
     required String roomId,
     required String targetServerUrl,
     required String type,
@@ -402,6 +420,7 @@ class WebRTCCallManager {
   }
 
   Future<bool> _requestPermissions({required bool isVideo}) async {
+    if (kIsWeb) return true;
     try {
       final mic = await Permission.microphone.request();
       if (!mic.isGranted) {
@@ -467,10 +486,13 @@ class WebRTCCallManager {
       );
       await _peerConnection!.setLocalDescription(offer);
 
-      final compressedSdp = compressSdp(offer.sdp ?? '');
-      debugPrint("WebRTC: Sending call_offer (raw: ${offer.sdp?.length} chars, compressed: ${compressedSdp.length} chars) to room $roomId...");
+      final sdpResult = compressSdpWithStatus(offer.sdp ?? '');
+      debugPrint(
+        "WebRTC: Sending call_offer (raw: ${offer.sdp?.length} chars, "
+        "compressed: ${sdpResult.data.length} chars, sdp_z: ${sdpResult.compressed}) to room $roomId...",
+      );
 
-      await sendSignalingMessage(
+      final sent = await sendSignalingMessage(
         roomId: _currentRoomId!,
         targetServerUrl: _currentTargetServerUrl!,
         type: 'call_offer',
@@ -478,11 +500,18 @@ class WebRTCCallManager {
           'callId': _currentCallId,
           'callerName': myUsername,
           'isVideo': isVideo,
-          'sdp': compressedSdp,
-          'sdp_z': true,
+          'sdp': sdpResult.data,
+          'sdp_z': sdpResult.compressed,
           'type': offer.type,
         },
       );
+      if (!sent) {
+        debugPrint("WebRTC: Failed to send call_offer signaling message; aborting startCall.");
+        markCallEnded(_currentCallId);
+        _setCallState(CallState.ended);
+        await cleanup(resetStateToIdle: false);
+        return false;
+      }
 
       // Now enable sending of ICE candidates
       _canSendIceCandidates = true;
@@ -620,20 +649,26 @@ class WebRTCCallManager {
       );
       await _peerConnection!.setLocalDescription(answer);
 
-      final compressedSdp = compressSdp(answer.sdp ?? '');
-      debugPrint("WebRTC: Sending call_answer (raw: ${answer.sdp?.length} chars, compressed: ${compressedSdp.length} chars) to room $_currentRoomId");
+      final sdpResult = compressSdpWithStatus(answer.sdp ?? '');
+      debugPrint(
+        "WebRTC: Sending call_answer (raw: ${answer.sdp?.length} chars, "
+        "compressed: ${sdpResult.data.length} chars, sdp_z: ${sdpResult.compressed}) to room $_currentRoomId",
+      );
 
-      await sendSignalingMessage(
+      final sent = await sendSignalingMessage(
         roomId: _currentRoomId!,
         targetServerUrl: _currentTargetServerUrl!,
         type: 'call_answer',
         payload: {
           'callId': _currentCallId,
-          'sdp': compressedSdp,
-          'sdp_z': true,
+          'sdp': sdpResult.data,
+          'sdp_z': sdpResult.compressed,
           'type': answer.type,
         },
       );
+      if (!sent) {
+        throw StateError('Failed to send call_answer signaling message');
+      }
 
       _canSendIceCandidates = true;
       _flushQueuedIceCandidates();
@@ -913,11 +948,11 @@ class WebRTCCallManager {
     final allCandidates = List<Map<String, dynamic>>.from(_queuedIceCandidatesToSend);
     _queuedIceCandidatesToSend.clear();
 
-    // Chunk candidates into small batches (max 3) and compress to stay far below PocketBase 5000 character limit
+    // Chunk candidates into small batches (max 3) and compress to stay far below PocketBase field limits
     for (int i = 0; i < allCandidates.length; i += 3) {
       final batch = allCandidates.sublist(i, (i + 3 > allCandidates.length) ? allCandidates.length : i + 3);
       final jsonBatch = jsonEncode(batch);
-      final compressed = compressSdp(jsonBatch);
+      final batchResult = compressSdpWithStatus(jsonBatch);
 
       sendSignalingMessage(
         roomId: _currentRoomId!,
@@ -925,8 +960,8 @@ class WebRTCCallManager {
         type: 'call_candidate',
         payload: {
           'callId': _currentCallId,
-          'candidates_z': compressed,
-          'candidates': batch,
+          if (batchResult.compressed) 'candidates_z': batchResult.data,
+          if (!batchResult.compressed) 'candidates': batch,
         },
       );
     }
@@ -1110,21 +1145,26 @@ class WebRTCCallManager {
     }
   }
 
-  /// Encrypted Ephemeral Signaling Dispatch
-  Future<void> sendSignalingMessage({
+  /// Encrypted Ephemeral Signaling Dispatch.
+  /// Returns `true` when the signaling record was accepted by PocketBase, `false` on error.
+  Future<bool> sendSignalingMessage({
     required String roomId,
     required String targetServerUrl,
     required String type,
     required Map<String, dynamic> payload,
   }) async {
     if (sendSignalingOverride != null) {
-      await sendSignalingOverride!(
-        roomId: roomId,
-        targetServerUrl: targetServerUrl,
-        type: type,
-        payload: payload,
-      );
-      return;
+      try {
+        return await sendSignalingOverride!(
+          roomId: roomId,
+          targetServerUrl: targetServerUrl,
+          type: type,
+          payload: payload,
+        );
+      } catch (e, st) {
+        debugPrint("WebRTC sendSignalingMessage override ERROR ($type): $e\n$st");
+        return false;
+      }
     }
     try {
       final roomKey = await EncryptionHelper.getRoomKey(roomId);
@@ -1143,8 +1183,10 @@ class WebRTCCallManager {
         'text': encryptedText,
       });
       debugPrint("WebRTC: Signaling SUCCESS ($type) in room $roomId");
+      return true;
     } catch (e, st) {
       debugPrint("WebRTC sendSignalingMessage ERROR ($type): $e\n$st");
+      return false;
     }
   }
 
