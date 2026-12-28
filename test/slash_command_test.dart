@@ -3,19 +3,23 @@ import 'package:adlos/core/l10n/app_localizations.dart';
 import 'package:adlos/presentation/screens/chat/widgets/slash_command_overlay.dart';
 
 void main() {
-  group('Multilingual App Parity (de, en, tr, sq, ar)', () {
-    test('supports all 5 Adlos Work languages', () {
+  group('Multilingual App Parity (18 languages)', () {
+    test('supports all 18 Adlos Work languages', () {
       final codes = AppLanguage.supportedLanguages.map((l) => l.code).toList();
-      expect(codes, containsAll(['de', 'en', 'tr', 'sq', 'ar']));
+      expect(codes, containsAll([
+        'de', 'en', 'tr', 'sq', 'ar',
+        'fr', 'es', 'it', 'pl', 'cs', 'sk', 'nl', 'pt', 'ro', 'hr', 'hu', 'bg', 'uk',
+      ]));
+      expect(codes.length, 18);
     });
 
-    test('translates slash command UI labels in all 5 languages', () {
-      for (final lang in ['de', 'en', 'tr', 'sq', 'ar']) {
+    test('translates UI labels in all 18 languages', () {
+      for (final lang in AppLanguage.supportedLanguages.map((l) => l.code)) {
         appLanguageNotifier.value = lang;
-        final label = tr('Adlos Work Befehle', 'Adlos Work Commands');
+        final label = tr('Einstellungen', 'Settings');
         expect(label, isNotEmpty);
         if (lang != 'de') {
-          expect(label, isNot('Adlos Work Befehle'));
+          expect(label, isNot('Einstellungen'));
         }
       }
       appLanguageNotifier.value = 'de';
