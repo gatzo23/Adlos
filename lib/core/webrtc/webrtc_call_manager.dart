@@ -11,6 +11,29 @@ import '../network/pocketbase_manager.dart';
 import '../session/user_session.dart';
 import '../events/app_events.dart';
 import '../config/turn_config.dart';
+import '../notifications/notification_constants.dart';
+import '../services/call_lockscreen_service.dart';
+
+/// Maximum age of an incoming `call_offer` before it is considered stale and discarded.
+const Duration kCallOfferMaxAge = Duration(seconds: 55);
+
+/// Automatic receiver ring timeout while waiting in [CallState.incoming].
+const Duration kIncomingCallRingTimeout = Duration(seconds: 50);
+
+/// Returns `true` if [createdStr] (UTC timestamp, e.g. PocketBase `record.created`)
+/// is older than [maxAge] relative to [now].
+/// Returns `false` if [createdStr] is null, empty, or unparseable.
+bool isCallOfferStale(
+  String? createdStr, {
+  DateTime? now,
+  Duration maxAge = kCallOfferMaxAge,
+}) {
+  if (createdStr == null || createdStr.trim().isEmpty) return false;
+  final parsed = DateTime.tryParse(createdStr.trim())?.toUtc();
+  if (parsed == null) return false;
+  final current = (now ?? DateTime.now()).toUtc();
+  return current.difference(parsed) > maxAge;
+}
 
 String compressSdp(String sdp) {
   try {
@@ -152,6 +175,70 @@ class WebRTCCallManager {
   int _callDurationSeconds = 0;
   int get callDurationSeconds => _callDurationSeconds;
 
+  Timer? _incomingRingTimer;
+
+  static const int _maxEndedCallIds = 50;
+  static const Duration _endedCallIdTtl = Duration(minutes: 15);
+  final Map<String, DateTime> _endedCallIds = {};
+
+  @visibleForTesting
+  Duration incomingRingTimeout = kIncomingCallRingTimeout;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String roomId,
+    required String targetServerUrl,
+    required String type,
+    required Map<String, dynamic> payload,
+  })? sendSignalingOverride;
+
+  @visibleForTesting
+  Future<void> Function()? cancelCallNotificationOverride;
+
+  @visibleForTesting
+  Future<void> Function(bool enabled)? setLockScreenModeOverride;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String roomId,
+    required String callerName,
+    required bool isVideo,
+    required bool isMissed,
+    required bool isIncoming,
+    String? callId,
+    String? createdAt,
+  })? recordCallHistoryOverride;
+
+  void _pruneEndedCallIds({DateTime? now}) {
+    final current = (now ?? DateTime.now()).toUtc();
+    _endedCallIds.removeWhere((_, ts) => current.difference(ts) > _endedCallIdTtl);
+  }
+
+  /// Marks [callId] as ended/rejected/timed-out so late or out-of-order `call_offer`
+  /// signals for the same call are ignored without sending `call_reject`.
+  void markCallEnded(String? callId, {DateTime? now}) {
+    final trimmed = callId?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    final current = (now ?? DateTime.now()).toUtc();
+    _pruneEndedCallIds(now: current);
+    _endedCallIds.remove(trimmed);
+    _endedCallIds[trimmed] = current;
+    while (_endedCallIds.length > _maxEndedCallIds) {
+      _endedCallIds.remove(_endedCallIds.keys.first);
+    }
+  }
+
+  /// Returns whether [callId] has already ended/rejected/timed out within the TTL window.
+  bool isCallEnded(String? callId, {DateTime? now}) {
+    final trimmed = callId?.trim() ?? '';
+    if (trimmed.isEmpty) return false;
+    _pruneEndedCallIds(now: now);
+    return _endedCallIds.containsKey(trimmed);
+  }
+
+  @visibleForTesting
+  int get endedCallIdsCount => _endedCallIds.length;
+
   final StreamController<CallState> _stateController = StreamController<CallState>.broadcast();
   Stream<CallState> get onCallStateChanged => _stateController.stream;
 
@@ -240,12 +327,62 @@ class WebRTCCallManager {
   void _setCallState(CallState newState) {
     debugPrint("WebRTC [STATE]: $_callState -> $newState");
     _callState = newState;
+    if (newState != CallState.incoming) {
+      _stopIncomingRingTimer();
+    }
     _stateController.add(newState);
     if (newState == CallState.connected) {
       _startDurationTimer();
     } else if (newState == CallState.ended || newState == CallState.rejected || newState == CallState.idle) {
       _stopDurationTimer();
     }
+  }
+
+  void _startIncomingRingTimer(String callId) {
+    _stopIncomingRingTimer();
+    _incomingRingTimer = Timer(incomingRingTimeout, () {
+      unawaited(_handleIncomingRingTimeout(callId));
+    });
+  }
+
+  void _stopIncomingRingTimer() {
+    _incomingRingTimer?.cancel();
+    _incomingRingTimer = null;
+  }
+
+  Future<void> _cancelCallNotification() async {
+    try {
+      if (cancelCallNotificationOverride != null) {
+        await cancelCallNotificationOverride!();
+      } else {
+        await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setLockScreenMode(bool enabled) async {
+    try {
+      if (setLockScreenModeOverride != null) {
+        await setLockScreenModeOverride!(enabled);
+      } else {
+        await CallLockScreenService.setLockScreenMode(enabled);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleIncomingRingTimeout(String timedOutCallId) async {
+    if (_callState != CallState.incoming || _currentCallId != timedOutCallId) {
+      return;
+    }
+    debugPrint(
+      "WebRTC: Incoming call $timedOutCallId timed out after ${incomingRingTimeout.inSeconds}s. Resetting state.",
+    );
+    markCallEnded(timedOutCallId);
+    await _cancelCallNotification();
+    await _setLockScreenMode(false);
+    await _recordCallHistory(isMissed: true, isIncoming: true);
+    _setCallState(CallState.ended);
+    await cleanup(resetStateToIdle: true);
   }
 
   void _startDurationTimer() {
@@ -368,8 +505,31 @@ class WebRTCCallManager {
     required bool isVideo,
     required String sdp,
     required String sdpType,
+    String? createdAt,
   }) async {
     debugPrint("WebRTC: handleIncomingOffer from $callerName, callId: $callId, isVideo: $isVideo");
+
+    final trimmedCallId = callId.trim();
+    if (trimmedCallId.isEmpty) {
+      debugPrint("WebRTC: Ignoring call_offer with empty callId.");
+      return false;
+    }
+
+    if (createdAt != null && isCallOfferStale(createdAt)) {
+      debugPrint("WebRTC: Ignoring stale call_offer ($trimmedCallId, created=$createdAt) without call_reject.");
+      markCallEnded(trimmedCallId);
+      return false;
+    }
+
+    if (isCallEnded(trimmedCallId)) {
+      debugPrint("WebRTC: Ignoring already ended/rejected call_offer ($trimmedCallId) without call_reject.");
+      return false;
+    }
+
+    if (_currentCallId == trimmedCallId) {
+      debugPrint("WebRTC: Duplicate call_offer for active callId ($trimmedCallId), ignoring without call_reject.");
+      return false;
+    }
 
     // Glare resolution: We called them simultaneously in the same room
     final bool isGlare = _callState == CallState.calling && _currentRoomId == roomId;
@@ -384,14 +544,14 @@ class WebRTCCallManager {
         targetServerUrl: targetServerUrl,
         type: 'call_reject',
         payload: {
-          'callId': callId,
+          'callId': trimmedCallId,
           'reason': 'busy',
         },
       );
       return false;
     }
 
-    _currentCallId = callId;
+    _currentCallId = trimmedCallId;
     _currentRoomId = roomId;
     _currentTargetServerUrl = targetServerUrl;
     _currentPeerName = callerName;
@@ -406,13 +566,14 @@ class WebRTCCallManager {
     _processedCandidateStrings.clear();
 
     // Restore any candidates that arrived before the call offer
-    final earlyCandidates = _earlyCandidatesByCallId[callId];
+    final earlyCandidates = _earlyCandidatesByCallId[trimmedCallId];
     if (earlyCandidates != null && earlyCandidates.isNotEmpty) {
-      debugPrint("WebRTC: Restoring ${earlyCandidates.length} pre-offer candidates for callId $callId");
+      debugPrint("WebRTC: Restoring ${earlyCandidates.length} pre-offer candidates for callId $trimmedCallId");
       _pendingIceCandidates.addAll(earlyCandidates);
     }
 
     _setCallState(CallState.incoming);
+    _startIncomingRingTimer(trimmedCallId);
     return true;
   }
 
@@ -482,42 +643,104 @@ class WebRTCCallManager {
     }
   }
 
+  Future<void> recordMissedIncomingCall({
+    required String roomId,
+    required String callerName,
+    required bool isVideo,
+    String? callId,
+    String? createdAt,
+  }) async {
+    if (roomId.isEmpty) return;
+    await _persistCallHistoryEntry(
+      roomId: roomId,
+      peerName: callerName,
+      isVideo: isVideo,
+      isMissed: true,
+      isIncoming: true,
+      durationSeconds: 0,
+      callId: callId,
+      createdAt: createdAt,
+    );
+  }
+
   Future<void> _recordCallHistory({
     required bool isMissed,
     required bool isIncoming,
   }) async {
     if (_currentRoomId == null || _currentRoomId!.isEmpty) return;
+    await _persistCallHistoryEntry(
+      roomId: _currentRoomId!,
+      peerName: _currentPeerName ?? 'Kontakt',
+      isVideo: _isVideoCall,
+      isMissed: isMissed,
+      isIncoming: isIncoming,
+      durationSeconds: _callDurationSeconds,
+      callId: _currentCallId,
+    );
+  }
+
+  Future<void> _persistCallHistoryEntry({
+    required String roomId,
+    required String peerName,
+    required bool isVideo,
+    required bool isMissed,
+    required bool isIncoming,
+    required int durationSeconds,
+    String? callId,
+    String? createdAt,
+  }) async {
+    if (recordCallHistoryOverride != null) {
+      await recordCallHistoryOverride!(
+        roomId: roomId,
+        callerName: peerName,
+        isVideo: isVideo,
+        isMissed: isMissed,
+        isIncoming: isIncoming,
+        callId: callId,
+        createdAt: createdAt,
+      );
+      return;
+    }
     try {
-      final nowStr = DateTime.now().toUtc().toIso8601String();
+      final parsedCreated = (createdAt != null && createdAt.trim().isNotEmpty)
+          ? DateTime.tryParse(createdAt.trim())?.toUtc()
+          : null;
+      final timestampStr = (parsedCreated ?? DateTime.now().toUtc()).toIso8601String();
       String text;
-      final peer = _currentPeerName ?? 'Kontakt';
+      final peer = peerName.isNotEmpty ? peerName : 'Kontakt';
       if (isMissed) {
         if (isIncoming) {
-          text = _isVideoCall ? '📹 Anruf in Abwesenheit (Video) von $peer' : '📞 Anruf in Abwesenheit von $peer';
+          text = isVideo ? '📹 Anruf in Abwesenheit (Video) von $peer' : '📞 Anruf in Abwesenheit von $peer';
         } else {
-          text = _isVideoCall ? '📹 Ausgehender Videoanruf (nicht erreicht)' : '📞 Ausgehender Anruf (nicht erreicht)';
+          text = isVideo ? '📹 Ausgehender Videoanruf (nicht erreicht)' : '📞 Ausgehender Anruf (nicht erreicht)';
         }
       } else {
-        final m = (_callDurationSeconds ~/ 60).toString().padLeft(2, '0');
-        final s = (_callDurationSeconds % 60).toString().padLeft(2, '0');
+        final m = (durationSeconds ~/ 60).toString().padLeft(2, '0');
+        final s = (durationSeconds % 60).toString().padLeft(2, '0');
         final durationText = '$m:$s';
-        text = _isVideoCall ? '📹 Videoanruf ($durationText)' : '📞 Sprachanruf ($durationText)';
+        text = isVideo ? '📹 Videoanruf ($durationText)' : '📞 Sprachanruf ($durationText)';
       }
 
+      final trimmedCallId = callId?.trim() ?? '';
+      final msgId = (isMissed && trimmedCallId.isNotEmpty)
+          ? 'missed_call_$trimmedCallId'
+          : 'call_${DateTime.now().millisecondsSinceEpoch}';
+
       final localMsg = LocalChatMessage(
-        id: 'call_${DateTime.now().millisecondsSinceEpoch}',
-        roomId: _currentRoomId!,
+        id: msgId,
+        roomId: roomId,
         sender: isIncoming ? peer : myUsername,
         type: isMissed ? 'missed_call' : 'call_event',
         text: text,
-        created: nowStr,
-        updated: nowStr,
+        created: timestampStr,
+        updated: timestampStr,
         isMe: isIncoming ? 0 : 1,
         isRead: isIncoming && isMissed ? 0 : 1,
         extraJson: jsonEncode({
-          'isVideo': _isVideoCall,
-          'duration': _callDurationSeconds,
+          'isVideo': isVideo,
+          'duration': durationSeconds,
           'callerName': peer,
+          if (trimmedCallId.isNotEmpty) 'callId': trimmedCallId,
         }),
       );
 
@@ -531,6 +754,8 @@ class WebRTCCallManager {
   /// Receiver rejects the call
   Future<void> rejectCall() async {
     debugPrint("WebRTC: rejectCall triggered for $_currentCallId in room $_currentRoomId");
+    _stopIncomingRingTimer();
+    markCallEnded(_currentCallId);
     if (_currentRoomId != null && _currentCallId != null) {
       await _recordCallHistory(isMissed: true, isIncoming: true);
       await sendSignalingMessage(
@@ -549,6 +774,8 @@ class WebRTCCallManager {
   /// End / Hang up call
   Future<void> endCall() async {
     debugPrint("WebRTC: endCall triggered for $_currentCallId in room $_currentRoomId");
+    _stopIncomingRingTimer();
+    markCallEnded(_currentCallId);
     if (_currentRoomId != null && _currentCallId != null) {
       if (_callState == CallState.connected) {
         await _recordCallHistory(isMissed: false, isIncoming: false);
@@ -708,21 +935,34 @@ class WebRTCCallManager {
   /// Process remote hangup
   Future<void> handleRemoteHangup({required String callId}) async {
     debugPrint("WebRTC: handleRemoteHangup for $callId");
-    if (_currentCallId == callId || _currentCallId == null) {
-      if (_callState == CallState.connected) {
-        await _recordCallHistory(isMissed: false, isIncoming: true);
-      } else if (_callState == CallState.incoming) {
+    markCallEnded(callId);
+    final matchesCurrent = (callId.isNotEmpty && _currentCallId == callId) ||
+        (callId.isEmpty && _currentCallId != null);
+    if (matchesCurrent) {
+      _stopIncomingRingTimer();
+      await _cancelCallNotification();
+      if (_callState == CallState.incoming) {
+        await _setLockScreenMode(false);
         await _recordCallHistory(isMissed: true, isIncoming: true);
+      } else if (_callState == CallState.connected) {
+        await _recordCallHistory(isMissed: false, isIncoming: true);
       }
       _setCallState(CallState.ended);
       await cleanup(resetStateToIdle: false);
+    } else if (_currentCallId == null) {
+      await _cancelCallNotification();
     }
   }
 
   /// Process remote rejection
   Future<void> handleRemoteReject({required String callId}) async {
     debugPrint("WebRTC: handleRemoteReject for $callId");
-    if (_currentCallId == callId || _currentCallId == null) {
+    markCallEnded(callId);
+    final matchesCurrent = (callId.isNotEmpty && _currentCallId == callId) ||
+        (callId.isEmpty && _currentCallId != null);
+    if (matchesCurrent) {
+      _stopIncomingRingTimer();
+      await _cancelCallNotification();
       await _recordCallHistory(isMissed: true, isIncoming: false);
       _setCallState(CallState.rejected);
       await cleanup(resetStateToIdle: false);
@@ -877,6 +1117,15 @@ class WebRTCCallManager {
     required String type,
     required Map<String, dynamic> payload,
   }) async {
+    if (sendSignalingOverride != null) {
+      await sendSignalingOverride!(
+        roomId: roomId,
+        targetServerUrl: targetServerUrl,
+        type: type,
+        payload: payload,
+      );
+      return;
+    }
     try {
       final roomKey = await EncryptionHelper.getRoomKey(roomId);
       final jsonPayload = jsonEncode(payload);
@@ -901,6 +1150,7 @@ class WebRTCCallManager {
 
   /// Teardown hardware and connections
   Future<void> cleanup({bool resetStateToIdle = true}) async {
+    _stopIncomingRingTimer();
     _stopDurationTimer();
     _iceCandidateFlushTimer?.cancel();
     _iceCandidateFlushTimer = null;
@@ -949,5 +1199,17 @@ class WebRTCCallManager {
       _callState = CallState.idle;
       _stateController.add(CallState.idle);
     }
+  }
+
+  @visibleForTesting
+  Future<void> resetForTesting() async {
+    _endedCallIds.clear();
+    _earlyCandidatesByCallId.clear();
+    incomingRingTimeout = kIncomingCallRingTimeout;
+    sendSignalingOverride = null;
+    cancelCallNotificationOverride = null;
+    setLockScreenModeOverride = null;
+    recordCallHistoryOverride = null;
+    await cleanup(resetStateToIdle: true);
   }
 }

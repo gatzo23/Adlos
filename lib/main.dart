@@ -110,7 +110,7 @@ void _handleNotificationTap(String payload) async {
   try {
     final data = jsonDecode(payload);
     if (data is Map && (data['type'] == 'incoming_call' || data['callId'] != null)) {
-      _showIncomingCallFromNotification(Map<String, dynamic>.from(data));
+      await _showIncomingCallFromNotification(Map<String, dynamic>.from(data));
       return;
     }
     final roomId = data['roomId'];
@@ -158,58 +158,131 @@ void _handleNotificationTap(String payload) async {
 }
 
 
-void _showIncomingCallFromNotification(Map<String, dynamic> data, [int attempts = 0]) {
-  final navCtx = navigatorKey.currentContext;
-  if (navCtx == null) {
-    if (attempts < 15) {
-      Future.delayed(const Duration(milliseconds: 200), () => _showIncomingCallFromNotification(data, attempts + 1));
-    }
-    return;
-  }
+/// Validates age and ensures [WebRTCCallManager] is initialized for a call opened
+/// from a notification (including cold starts where `_currentCallId` / `_currentRoomId`
+/// are still null). Returns `true` if the incoming call is fresh and ready to show/accept.
+Future<bool> prepareIncomingCallFromNotification(Map<String, dynamic> data) async {
+  final callId = data['callId']?.toString().trim() ?? '';
+  final roomId = data['roomId']?.toString().trim() ?? '';
+  final targetServerUrl = data['serverUrl']?.toString().trim() ?? '';
   final callerName = data['callerName']?.toString() ?? data['roomName']?.toString() ?? 'Anrufer';
   final isVideo = data['isVideo'] == true;
   final sdp = data['sdp']?.toString() ?? '';
-  CallLockScreenService.setLockScreenMode(true);
-  showDialog(
-    context: navCtx,
-    barrierDismissible: false,
-    builder: (dialogCtx) => IncomingCallDialog(
+  final created = data['created']?.toString();
+
+  if (isCallOfferStale(created)) {
+    debugPrint("WebRTC: Ignoring stale call notification (callId=$callId, created=$created).");
+    try {
+      await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+    } catch (_) {}
+    await CallLockScreenService.setLockScreenMode(false);
+    if (callId.isNotEmpty) {
+      WebRTCCallManager().markCallEnded(callId);
+    }
+    if (roomId.isNotEmpty) {
+      await WebRTCCallManager().recordMissedIncomingCall(
+        roomId: roomId,
+        callerName: callerName,
+        isVideo: isVideo,
+        callId: callId,
+        createdAt: created,
+      );
+    }
+    return false;
+  }
+
+  final manager = WebRTCCallManager();
+  if (callId.isNotEmpty && manager.isCallEnded(callId)) {
+    debugPrint("WebRTC: Ignoring notification for already ended call (callId=$callId).");
+    try {
+      await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+    } catch (_) {}
+    await CallLockScreenService.setLockScreenMode(false);
+    return false;
+  }
+
+  if (callId.isNotEmpty && manager.currentCallId != callId) {
+    if (roomId.isEmpty || sdp.isEmpty) {
+      debugPrint("WebRTC: Cannot initialize cold-start call $callId (missing roomId or sdp).");
+      try {
+        await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+      } catch (_) {}
+      await CallLockScreenService.setLockScreenMode(false);
+      return false;
+    }
+    final accepted = await manager.handleIncomingOffer(
+      roomId: roomId,
+      targetServerUrl: targetServerUrl.isNotEmpty ? targetServerUrl : serverUrl,
+      callId: callId,
       callerName: callerName,
       isVideo: isVideo,
-      onAccept: () {
-        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
-        Navigator.of(dialogCtx).pop();
-        navigatorKey.currentState?.push(
-          MaterialPageRoute(
-            builder: (context) => CallScreen(
-              isCaller: false,
-              isVideo: isVideo,
-              peerName: callerName,
-              sdpOffer: sdp,
-            ),
-          ),
-        );
-      },
-      onReject: () {
-        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
-        CallLockScreenService.setLockScreenMode(false);
-        Navigator.of(dialogCtx).pop();
-        WebRTCCallManager().rejectCall();
-      },
-    ),
+      sdp: sdp,
+      sdpType: 'offer',
+      createdAt: created,
+    );
+    if (!accepted) {
+      return false;
+    }
+  } else if (callId.isNotEmpty && manager.currentCallId == callId) {
+    if (manager.callState != CallState.incoming) {
+      debugPrint("WebRTC: Call $callId is already in state ${manager.callState}, skipping duplicate UI.");
+      return false;
+    }
+  }
+
+  return true;
+}
+
+Future<void> _showIncomingCallFromNotification(Map<String, dynamic> data) async {
+  final ready = await prepareIncomingCallFromNotification(data);
+  if (!ready) return;
+
+  final callId = data['callId']?.toString().trim() ?? '';
+  final callerName = data['callerName']?.toString() ?? data['roomName']?.toString() ?? 'Anrufer';
+  final isVideo = data['isVideo'] == true;
+  final sdp = data['sdp']?.toString() ?? '';
+
+  IncomingCallDialogCoordinator.showIncomingCallDialog(
+    callId: callId,
+    callerName: callerName,
+    isVideo: isVideo,
+    sdp: sdp,
   );
 }
 
-void _handleCallAcceptFromNotification(String? payload) async {
-  flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
-  CallLockScreenService.setLockScreenMode(true);
+void _handleCallAcceptFromNotification(String? payload, [int attempts = 0]) async {
+  try {
+    await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  } catch (_) {}
   if (payload == null || payload.isEmpty) return;
   try {
-    final data = jsonDecode(payload);
+    final decoded = jsonDecode(payload);
+    if (decoded is! Map) return;
+    final data = Map<String, dynamic>.from(decoded);
+    if (attempts == 0) {
+      final ready = await prepareIncomingCallFromNotification(data);
+      if (!ready) {
+        await CallLockScreenService.setLockScreenMode(false);
+        return;
+      }
+    }
+    final navState = navigatorKey.currentState;
+    if (navState == null) {
+      if (attempts < 15) {
+        Future.delayed(
+          const Duration(milliseconds: 200),
+          () => _handleCallAcceptFromNotification(payload, attempts + 1),
+        );
+      }
+      return;
+    }
+    final callId = data['callId']?.toString().trim() ?? '';
     final isVideo = data['isVideo'] == true;
-    final callerName = data['callerName']?.toString() ?? 'Anrufer';
+    final callerName = data['callerName']?.toString() ?? data['roomName']?.toString() ?? 'Anrufer';
     final sdp = data['sdp']?.toString() ?? '';
-    navigatorKey.currentState?.push(
+    CallLockScreenService.setLockScreenMode(true);
+    IncomingCallDialogCoordinator.dismissIncomingCallDialog(callId: callId);
+    navState.push(
       MaterialPageRoute(
         builder: (context) => CallScreen(
           isCaller: false,
@@ -225,9 +298,50 @@ void _handleCallAcceptFromNotification(String? payload) async {
 }
 
 void _handleCallRejectFromNotification(String? payload) async {
-  flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  try {
+    await flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+  } catch (_) {}
   CallLockScreenService.setLockScreenMode(false);
-  WebRTCCallManager().rejectCall();
+  String callId = '';
+  if (payload != null && payload.isNotEmpty) {
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map) {
+        final data = Map<String, dynamic>.from(decoded);
+        callId = data['callId']?.toString().trim() ?? '';
+        final created = data['created']?.toString();
+        if (isCallOfferStale(created)) {
+          if (callId.isNotEmpty) {
+            WebRTCCallManager().markCallEnded(callId);
+          }
+          IncomingCallDialogCoordinator.dismissIncomingCallDialog(callId: callId);
+          return;
+        }
+        final manager = WebRTCCallManager();
+        if (callId.isNotEmpty && manager.currentCallId != callId && !manager.isCallEnded(callId)) {
+          final roomId = data['roomId']?.toString().trim() ?? '';
+          final targetServerUrl = data['serverUrl']?.toString().trim() ?? '';
+          final callerName = data['callerName']?.toString() ?? data['roomName']?.toString() ?? 'Anrufer';
+          final isVideo = data['isVideo'] == true;
+          final sdp = data['sdp']?.toString() ?? '';
+          if (roomId.isNotEmpty && sdp.isNotEmpty) {
+            await manager.handleIncomingOffer(
+              roomId: roomId,
+              targetServerUrl: targetServerUrl.isNotEmpty ? targetServerUrl : serverUrl,
+              callId: callId,
+              callerName: callerName,
+              isVideo: isVideo,
+              sdp: sdp,
+              sdpType: 'offer',
+              createdAt: created,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  IncomingCallDialogCoordinator.dismissIncomingCallDialog(callId: callId);
+  await WebRTCCallManager().rejectCall();
 }
 
 void main() async {
@@ -252,6 +366,7 @@ void main() async {
 
   final isAndroid = !kIsWeb && Platform.isAndroid;
   String? initialRoutePayload;
+  String? initialRouteActionId;
 
   if (isAndroid) {
     try {
@@ -294,6 +409,7 @@ void main() async {
           
       if (notificationAppLaunchDetails?.didNotificationLaunchApp ?? false) {
         initialRoutePayload = notificationAppLaunchDetails?.notificationResponse?.payload;
+        initialRouteActionId = notificationAppLaunchDetails?.notificationResponse?.actionId;
       }
 
       final AndroidNotificationChannel chatChannel = AndroidNotificationChannel(
@@ -395,7 +511,12 @@ void main() async {
     }
   };
 
-  runApp(FamilyChatApp(initialRoutePayload: initialRoutePayload));
+  runApp(
+    FamilyChatApp(
+      initialRoutePayload: initialRoutePayload,
+      initialRouteActionId: initialRouteActionId,
+    ),
+  );
 }
 
 Future<void> _showBotSetupModal(
@@ -426,7 +547,12 @@ Future<String> _downloadAndSaveMediaFile(
 
 class FamilyChatApp extends StatefulWidget {
   final String? initialRoutePayload;
-  const FamilyChatApp({super.key, this.initialRoutePayload});
+  final String? initialRouteActionId;
+  const FamilyChatApp({
+    super.key,
+    this.initialRoutePayload,
+    this.initialRouteActionId,
+  });
 
   @override
   State<FamilyChatApp> createState() => _FamilyChatAppState();
@@ -451,7 +577,13 @@ class _FamilyChatAppState extends State<FamilyChatApp> with WidgetsBindingObserv
     if (widget.initialRoutePayload != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (myUsername.isNotEmpty) {
-          _handleNotificationTap(widget.initialRoutePayload!);
+          if (widget.initialRouteActionId == 'action_call_accept') {
+            _handleCallAcceptFromNotification(widget.initialRoutePayload);
+          } else if (widget.initialRouteActionId == 'action_call_reject') {
+            _handleCallRejectFromNotification(widget.initialRoutePayload);
+          } else {
+            _handleNotificationTap(widget.initialRoutePayload!);
+          }
         }
       });
     }

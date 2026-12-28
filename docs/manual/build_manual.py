@@ -17,7 +17,7 @@ OUT_HTML = MANUAL_DIR / "manual.html"
 OUT_PDF = DOCS_DIR / "Adlos_Anleitung.pdf"
 CHROME_BIN = "/usr/bin/google-chrome"
 
-VERSION = "v1.0.21"
+VERSION = "v1.0.22"
 DATE_STR = "Dezember 2026"
 
 
@@ -541,12 +541,17 @@ HTML = f"""<!doctype html>
 <div class="card-grid">
   <div class="mini-card">
     <h4>📱 Vollbild-Anrufe über Sperrbildschirm</h4>
-    <p>Seit <strong>v1.0.9</strong> erscheinen eingehende Anrufe auf Android im gewohnten Vollbild-Design direkt über dem Sperrbildschirm – inklusive Klingelton und sofortiger Annahme/Ablehnung.</p>
+    <p>Seit <strong>v1.0.9</strong> erscheinen eingehende Anrufe auf Android im gewohnten Vollbild-Design direkt über dem Sperrbildschirm – inklusive Klingelton und sofortiger Annahme/Ablehnung. Seit <strong>v1.0.22</strong> funktioniert die direkte Annahme aus der Benachrichtigung auch zuverlässig nach einem App-Kaltstart.</p>
   </div>
   <div class="mini-card">
     <h4>🎧 Mobilfunk- &amp; 5G-optimiertes Opus HD</h4>
     <p>Adlos nutzt ein optimiertes Opus-HD-Audioprofil (64 kbps mit In-Band FEC gegen Paketverlust), gebündeltes ICE-Signaling und automatische Glare-Auflösung für stabile Gespräche unterwegs.</p>
   </div>
+</div>
+
+<div class="callout">
+  <strong>🛡️ Robustes Anruf-Signaling (neu in v1.0.22)</strong>
+  Eingehende Anrufe beenden das Klingeln automatisch nach <strong>50 Sekunden</strong>, schließen den Anrufdialog selbstständig und protokollieren einen verpassten Anruf – so bleibt das Gerät auch bei verpasstem <code>call_hangup</code> nie im „Besetzt“-Zustand hängen. Veraltete Anrufsignale (&gt; 55 Sek.) werden automatisch verworfen, Signale chronologisch verarbeitet und ein zentraler Single-Dialog-Guard verhindert gestapelte Anrufdialoge.
 </div>
 
 <h2>Eigener TURN-Server (für strikte Firewalls / 5G-Netze)</h2>
@@ -675,6 +680,7 @@ HTML = f"""<!doctype html>
     <tr><td><strong>Keine Push-Benachrichtigungen im Hintergrund (Android)</strong></td><td>Prüfe in den Android-App-Einstellungen, ob Benachrichtigungen erlaubt sind und die Akku-Optimierung für Adlos auf <em>Uneingeschränkt</em> steht.</td></tr>
     <tr><td><strong>Zurück-Wischen nach Öffnen einer Benachrichtigung</strong></td><td>Seit <strong>v1.0.10</strong> führt die Zurück-Geste aus einem per Push geöffneten Chat direkt und zuverlässig auf den Adlos-Startbildschirm zurück.</td></tr>
     <tr><td><strong>Anrufe klingeln nicht über den Sperrbildschirm</strong></td><td>Erlaube in Android unter <em>App-Info → Benachrichtigungen</em> Vollbild-Benachrichtigungen für eingehende Anrufe (verfügbar ab v1.0.9).</td></tr>
+    <tr><td><strong>Anruf direkt aus Benachrichtigung annehmen (Kaltstart)</strong></td><td>Seit <strong>v1.0.22</strong> initialisiert Adlos den Anruf beim Tippen auf <em>Annehmen</em> auch im Kaltstart sauber; abgelaufene Klingel-Benachrichtigungen (&gt; 55 Sek.) werden automatisch verworfen und als verpasster Anruf verbucht.</td></tr>
     <tr><td><strong>QR-Code wird nicht erkannt</strong></td><td>Stelle sicher, dass der Kamera-Zugriff für Adlos erteilt ist und das Display des Gegenübers ausreichend hell ist. Einweg-Codes nach Fehlschlag neu öffnen.</td></tr>
     <tr><td><strong>Nachrichten auf eigenem PocketBase-Server kommen nicht an</strong></td><td>Prüfe, ob die Collection <code>messages</code> exakt die 5 Felder enthält und alle 5 API Rules (List, View, Create, Update, Delete) entsperrt (leer) sind.</td></tr>
     <tr><td><strong>Videoanruf bricht im Mobilfunknetz ab</strong></td><td>Hinterlege unter <em>⚙️ Einstellungen → Eigener TURN-Server</em> einen erreichbaren TURN-Server (TLS/UDP) für strikte Carrier-Grade-NAT-Netze.</td></tr>

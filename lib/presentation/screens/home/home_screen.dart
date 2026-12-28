@@ -372,7 +372,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final result = await client.collection('messages').getList(
               page: 1,
               perPage: 50,
-              sort: '-created',
+              sort: '+created',
               filter: filterQuery,
             );
             for (final record in result.items) {
@@ -388,8 +388,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _isCheckingPendingMessages = false;
     }
   }
-
-  BuildContext? _activeIncomingCallDialogContext;
 
   Future<void> processAndBurnIncomingRecord(PocketBase client, RecordModel record) async {
     final recordId = record.id;
@@ -710,124 +708,100 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final isZipped = payload['sdp_z'] == true;
             final sdp = isZipped ? decompressSdp(rawSdp) : rawSdp;
             final sdpType = payload['type']?.toString() ?? 'offer';
+            final recordCreated = record.get<String>('created');
 
-            if (callId.isNotEmpty && sdp.isNotEmpty) {
+            if (isCallOfferStale(recordCreated)) {
+              debugPrint(
+                "WebRTC: Ignoring stale call_offer ($callId, created=$recordCreated); burning record.",
+              );
+              WebRTCCallManager().markCallEnded(callId);
+              await WebRTCCallManager().recordMissedIncomingCall(
+                roomId: incomingRoomId,
+                callerName: callerName,
+                isVideo: isVideo,
+                callId: callId,
+                createdAt: recordCreated,
+              );
+            } else if (callId.isNotEmpty && sdp.isNotEmpty) {
               final bool accepted = await WebRTCCallManager().handleIncomingOffer(
                 roomId: incomingRoomId,
-                targetServerUrl: client.baseUrl,
+                targetServerUrl: client.baseURL,
                 callId: callId,
                 callerName: callerName,
                 isVideo: isVideo,
                 sdp: sdp,
                 sdpType: sdpType,
+                createdAt: recordCreated,
               );
 
               if (!accepted) {
-                debugPrint("WebRTC: Incoming offer was rejected (busy or collision), suppressing call UI.");
-                return;
-              }
-
-              // Show Ringing & Vibration Notification with Action Buttons
-              CallLockScreenService.setLockScreenMode(true);
-              final callPayload = jsonEncode({
-                'type': 'incoming_call',
-                'callId': callId,
-                'callerName': callerName,
-                'isVideo': isVideo,
-                'sdp': sdp,
-              });
-
-              final androidDetails = AndroidNotificationDetails(
-                'adlos_calls_channel_v2',
-                tr('Adlos Anrufe', 'Adlos Calls'),
-                channelDescription: tr('Eingehende Sprach- und Videoanrufe', 'Incoming voice and video calls'),
-                importance: Importance.max,
-                priority: Priority.max,
-                fullScreenIntent: true,
-                category: AndroidNotificationCategory.call,
-                visibility: NotificationVisibility.public,
-                ongoing: true,
-                autoCancel: true,
-                playSound: true,
-                enableVibration: true,
-                vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
-                audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
-                actions: <AndroidNotificationAction>[
-                  AndroidNotificationAction(
-                    'action_call_reject',
-                    tr('Ablehnen', 'Decline'),
-                    showsUserInterface: true,
-                    cancelNotification: true,
-                  ),
-                  AndroidNotificationAction(
-                    'action_call_accept',
-                    tr('Annehmen', 'Accept'),
-                    showsUserInterface: true,
-                    cancelNotification: true,
-                  ),
-                ],
-              );
-
-              try {
-                await flutterLocalNotificationsPlugin.show(
-                  CALL_NOTIFICATION_ID,
-                  isVideo ? tr('📹 Eingehender Videoanruf', '📹 Incoming Video Call') : tr('📞 Eingehender Anruf', '📞 Incoming Call'),
-                  tr('$callerName ruft an...', '$callerName is calling...'),
-                  NotificationDetails(android: androidDetails),
-                  payload: callPayload,
+                debugPrint(
+                  "WebRTC: Incoming offer ($callId) was suppressed (busy, duplicate, or already ended); burning record.",
                 );
-              } catch (e) {
-                debugPrint("Error showing call notification: $e");
-              }
-
-              void showIncomingDialog([int attempts = 0]) {
-                final navCtx = navigatorKey.currentContext;
-                if (navCtx == null) {
-                  if (attempts < 10) {
-                    debugPrint("WebRTC: navigatorKey.currentContext is null, retry $attempts in 200ms...");
-                    Future.delayed(const Duration(milliseconds: 200), () => showIncomingDialog(attempts + 1));
-                  }
-                  return;
-                }
-                debugPrint("WebRTC: Showing IncomingCallDialog for $callerName");
-                showDialog(
-                  context: navCtx,
-                  barrierDismissible: false,
-                  builder: (dialogCtx) {
-                    _activeIncomingCallDialogContext = dialogCtx;
-                    return IncomingCallDialog(
-                      callerName: callerName,
-                      isVideo: isVideo,
-                      onAccept: () {
-                        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
-                        _activeIncomingCallDialogContext = null;
-                        Navigator.of(dialogCtx).pop();
-                        navigatorKey.currentState?.push(
-                          MaterialPageRoute(
-                            builder: (context) => CallScreen(
-                              isCaller: false,
-                              isVideo: isVideo,
-                              peerName: callerName,
-                              sdpOffer: sdp,
-                            ),
-                          ),
-                        );
-                      },
-                      onReject: () {
-                        flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
-                        CallLockScreenService.setLockScreenMode(false);
-                        _activeIncomingCallDialogContext = null;
-                        Navigator.of(dialogCtx).pop();
-                        WebRTCCallManager().rejectCall();
-                      },
-                    );
-                  },
-                ).whenComplete(() {
-                  _activeIncomingCallDialogContext = null;
+              } else {
+                // Show Ringing & Vibration Notification with Action Buttons
+                CallLockScreenService.setLockScreenMode(true);
+                final callPayload = jsonEncode({
+                  'type': 'incoming_call',
+                  'callId': callId,
+                  'callerName': callerName,
+                  'isVideo': isVideo,
+                  'sdp': sdp,
+                  'roomId': incomingRoomId,
+                  'serverUrl': client.baseURL,
+                  'created': recordCreated,
                 });
-              }
 
-              showIncomingDialog();
+                final androidDetails = AndroidNotificationDetails(
+                  'adlos_calls_channel_v2',
+                  tr('Adlos Anrufe', 'Adlos Calls'),
+                  channelDescription: tr('Eingehende Sprach- und Videoanrufe', 'Incoming voice and video calls'),
+                  importance: Importance.max,
+                  priority: Priority.max,
+                  fullScreenIntent: true,
+                  category: AndroidNotificationCategory.call,
+                  visibility: NotificationVisibility.public,
+                  ongoing: true,
+                  autoCancel: true,
+                  playSound: true,
+                  enableVibration: true,
+                  vibrationPattern: Int64List.fromList([0, 1000, 1000, 1000, 1000, 1000]),
+                  audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+                  actions: <AndroidNotificationAction>[
+                    AndroidNotificationAction(
+                      'action_call_reject',
+                      tr('Ablehnen', 'Decline'),
+                      showsUserInterface: true,
+                      cancelNotification: true,
+                    ),
+                    AndroidNotificationAction(
+                      'action_call_accept',
+                      tr('Annehmen', 'Accept'),
+                      showsUserInterface: true,
+                      cancelNotification: true,
+                    ),
+                  ],
+                );
+
+                try {
+                  await flutterLocalNotificationsPlugin.show(
+                    CALL_NOTIFICATION_ID,
+                    isVideo ? tr('📹 Eingehender Videoanruf', '📹 Incoming Video Call') : tr('📞 Eingehender Anruf', '📞 Incoming Call'),
+                    tr('$callerName ruft an...', '$callerName is calling...'),
+                    NotificationDetails(android: androidDetails),
+                    payload: callPayload,
+                  );
+                } catch (e) {
+                  debugPrint("Error showing call notification: $e");
+                }
+
+                IncomingCallDialogCoordinator.showIncomingCallDialog(
+                  callId: callId,
+                  callerName: callerName,
+                  isVideo: isVideo,
+                  sdp: sdp,
+                );
+              }
             }
           } else if (msgType == 'call_answer') {
             final callId = payload['callId']?.toString() ?? '';
@@ -893,24 +867,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } else if (msgType == 'call_hangup') {
             flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
             final callId = payload['callId']?.toString() ?? '';
-            if (_activeIncomingCallDialogContext != null) {
-              CallLockScreenService.setLockScreenMode(false);
-              try {
-                Navigator.of(_activeIncomingCallDialogContext!).pop();
-              } catch (_) {}
-              _activeIncomingCallDialogContext = null;
-            }
+            IncomingCallDialogCoordinator.dismissIncomingCallDialog(callId: callId);
             await WebRTCCallManager().handleRemoteHangup(callId: callId);
           } else if (msgType == 'call_reject') {
             flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
             final callId = payload['callId']?.toString() ?? '';
-            if (_activeIncomingCallDialogContext != null) {
-              CallLockScreenService.setLockScreenMode(false);
-              try {
-                Navigator.of(_activeIncomingCallDialogContext!).pop();
-              } catch (_) {}
-              _activeIncomingCallDialogContext = null;
-            }
+            IncomingCallDialogCoordinator.dismissIncomingCallDialog(callId: callId);
             await WebRTCCallManager().handleRemoteReject(callId: callId);
           }
           handledSuccessfully = true;

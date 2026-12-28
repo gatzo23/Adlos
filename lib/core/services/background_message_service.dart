@@ -22,6 +22,7 @@ import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../config/relay_config.dart';
 import '../crypto/encryption_helper.dart';
+import '../webrtc/webrtc_call_manager.dart';
 import 'audio_autoplay_service.dart';
 
 /// Resolves the room encryption key in a background isolate by checking the exact
@@ -304,17 +305,34 @@ Future<void> handleIncomingPushRecord({
             callId = payload['callId']?.toString() ?? '';
             final rawSdp = payload['sdp']?.toString() ?? '';
             if (payload['sdp_z'] == true && rawSdp.isNotEmpty) {
-              try {
-                sdp = utf8.decode(gzip.decode(base64Decode(rawSdp)));
-              } catch (_) {
-                sdp = rawSdp;
-              }
+              sdp = decompressSdp(rawSdp);
             } else {
               sdp = rawSdp;
             }
           }
         } catch (_) {}
       }
+
+      final recordCreated = record.get<String>('created');
+      if (isCallOfferStale(recordCreated)) {
+        debugPrint(
+          "DEBUG_NOTIF: Stale call_offer (${record.id}, callId=$callId, created=$recordCreated) ignoriert und verbrannt.",
+        );
+        try {
+          await client.collection('messages').delete(record.id);
+        } catch (_) {}
+        try {
+          await WebRTCCallManager().recordMissedIncomingCall(
+            roomId: roomId,
+            callerName: callerName,
+            isVideo: isVideo,
+            callId: callId,
+            createdAt: recordCreated,
+          );
+        } catch (_) {}
+        return;
+      }
+
       try {
         final notifier = notificationsPlugin ?? flutterLocalNotificationsPlugin;
         final callDetails = AndroidNotificationDetails(
@@ -361,6 +379,8 @@ Future<void> handleIncomingPushRecord({
             'sdp': sdp,
             'roomId': roomId,
             'roomName': roomName,
+            'serverUrl': sourceUrl,
+            'created': recordCreated,
           }),
         );
       } catch (e) {

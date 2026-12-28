@@ -4,6 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../../../core/services/call_lockscreen_service.dart';
 import '../../../core/notifications/notification_constants.dart';
+import '../../../core/navigation/navigation_service.dart';
 import '../../../core/l10n/app_localizations.dart';
 
 class CallScreen extends StatefulWidget {
@@ -433,8 +434,213 @@ class _CallScreenState extends State<CallScreen> {
   }
 }
 
+/// Central single-dialog guard ensuring that at most one [IncomingCallDialog]
+/// can be displayed at a time across both foreground signaling (`HomeScreen`)
+/// and notification taps (`main.dart`).
+class IncomingCallDialogCoordinator {
+  static String? _activeIncomingCallId;
+  static BuildContext? _activeDialogContext;
+  static bool _isDialogOpen = false;
+  static bool _isPendingShow = false;
+  static int _dialogToken = 0;
+
+  static String? get activeIncomingCallId => _activeIncomingCallId;
+  static bool get isDialogOpen => _isDialogOpen;
+
+  /// Shows an [IncomingCallDialog] if no incoming call dialog is currently open
+  /// or pending, and [WebRTCCallManager] is still in [CallState.incoming] for [callId].
+  static void showIncomingCallDialog({
+    required String callId,
+    required String callerName,
+    required bool isVideo,
+    required String sdp,
+  }) {
+    final trimmedCallId = callId.trim();
+
+    if (_isDialogOpen) {
+      debugPrint(
+        "WebRTC: IncomingCallDialog already open (activeCallId=$_activeIncomingCallId), "
+        "suppressing duplicate dialog for $trimmedCallId.",
+      );
+      return;
+    }
+
+    if (_isPendingShow) {
+      debugPrint(
+        "WebRTC: IncomingCallDialog show already pending (activeCallId=$_activeIncomingCallId), "
+        "suppressing duplicate request for $trimmedCallId.",
+      );
+      return;
+    }
+
+    if (trimmedCallId.isNotEmpty && _activeIncomingCallId == trimmedCallId) {
+      debugPrint(
+        "WebRTC: IncomingCallDialog already tracked for $trimmedCallId, suppressing duplicate.",
+      );
+      return;
+    }
+
+    _isPendingShow = true;
+    _activeIncomingCallId = trimmedCallId.isNotEmpty ? trimmedCallId : null;
+
+    _attemptShow(
+      callId: trimmedCallId,
+      callerName: callerName,
+      isVideo: isVideo,
+      sdp: sdp,
+      attempts: 0,
+    );
+  }
+
+  static void _attemptShow({
+    required String callId,
+    required String callerName,
+    required bool isVideo,
+    required String sdp,
+    required int attempts,
+  }) {
+    if (!_isPendingShow || _isDialogOpen) return;
+    if (callId.isNotEmpty && _activeIncomingCallId != callId) return;
+
+    final manager = WebRTCCallManager();
+    if (manager.callState != CallState.incoming ||
+        (callId.isNotEmpty && manager.currentCallId != callId)) {
+      debugPrint(
+        "WebRTC: Aborting IncomingCallDialog for $callId "
+        "(state=${manager.callState}, currentCallId=${manager.currentCallId}).",
+      );
+      _clearState(expectedCallId: callId);
+      return;
+    }
+
+    final navCtx = navigatorKey.currentContext;
+    if (navCtx == null) {
+      if (attempts < 15) {
+        debugPrint("WebRTC: navigatorKey.currentContext is null, retry $attempts in 200ms...");
+        Future.delayed(
+          const Duration(milliseconds: 200),
+          () => _attemptShow(
+            callId: callId,
+            callerName: callerName,
+            isVideo: isVideo,
+            sdp: sdp,
+            attempts: attempts + 1,
+          ),
+        );
+      } else {
+        _clearState(expectedCallId: callId);
+      }
+      return;
+    }
+
+    _isPendingShow = false;
+    _isDialogOpen = true;
+    _activeIncomingCallId = callId.isNotEmpty ? callId : null;
+    final int token = ++_dialogToken;
+    CallLockScreenService.setLockScreenMode(true);
+    debugPrint("WebRTC: Showing IncomingCallDialog for $callerName (callId=$callId)");
+
+    showDialog(
+      context: navCtx,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        _activeDialogContext = dialogCtx;
+        return IncomingCallDialog(
+          callId: callId.isNotEmpty ? callId : null,
+          callerName: callerName,
+          isVideo: isVideo,
+          onAccept: () {
+            try {
+              flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+            } catch (_) {}
+            _clearState(expectedCallId: callId, expectedToken: token);
+            if (Navigator.of(dialogCtx).canPop()) {
+              Navigator.of(dialogCtx).pop();
+            }
+            navigatorKey.currentState?.push(
+              MaterialPageRoute(
+                builder: (context) => CallScreen(
+                  isCaller: false,
+                  isVideo: isVideo,
+                  peerName: callerName,
+                  sdpOffer: sdp,
+                ),
+              ),
+            );
+          },
+          onReject: () {
+            try {
+              flutterLocalNotificationsPlugin.cancel(CALL_NOTIFICATION_ID);
+            } catch (_) {}
+            CallLockScreenService.setLockScreenMode(false);
+            _clearState(expectedCallId: callId, expectedToken: token);
+            if (Navigator.of(dialogCtx).canPop()) {
+              Navigator.of(dialogCtx).pop();
+            }
+            WebRTCCallManager().rejectCall();
+          },
+        );
+      },
+    ).whenComplete(() {
+      _clearState(expectedCallId: callId, expectedToken: token);
+    });
+  }
+
+  /// Dismisses the currently open [IncomingCallDialog] (optionally scoped to [callId]).
+  static void dismissIncomingCallDialog({String? callId}) {
+    final trimmedCallId = callId?.trim() ?? '';
+    if (trimmedCallId.isNotEmpty &&
+        _activeIncomingCallId != null &&
+        _activeIncomingCallId != trimmedCallId) {
+      return;
+    }
+
+    final ctx = _activeDialogContext;
+    _clearState();
+
+    final state = WebRTCCallManager().callState;
+    if (state != CallState.connecting && state != CallState.connected) {
+      CallLockScreenService.setLockScreenMode(false);
+    }
+
+    if (ctx != null && ctx.mounted) {
+      try {
+        if (Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+        }
+      } catch (_) {}
+    }
+  }
+
+  static void _clearState({String? expectedCallId, int? expectedToken}) {
+    if (expectedToken != null && _dialogToken != expectedToken) {
+      return;
+    }
+    if (expectedCallId != null &&
+        expectedCallId.isNotEmpty &&
+        _activeIncomingCallId != null &&
+        _activeIncomingCallId != expectedCallId) {
+      return;
+    }
+    _isDialogOpen = false;
+    _isPendingShow = false;
+    _activeIncomingCallId = null;
+    _activeDialogContext = null;
+  }
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _isDialogOpen = false;
+    _isPendingShow = false;
+    _activeIncomingCallId = null;
+    _activeDialogContext = null;
+    _dialogToken = 0;
+  }
+}
+
 /// Full-Screen WhatsApp-Style Incoming Call Screen (also shown over Android lock screen)
 class IncomingCallDialog extends StatefulWidget {
+  final String? callId;
   final String callerName;
   final bool isVideo;
   final VoidCallback onAccept;
@@ -442,6 +648,7 @@ class IncomingCallDialog extends StatefulWidget {
 
   const IncomingCallDialog({
     super.key,
+    this.callId,
     required this.callerName,
     required this.isVideo,
     required this.onAccept,
@@ -455,6 +662,8 @@ class IncomingCallDialog extends StatefulWidget {
 class _IncomingCallDialogState extends State<IncomingCallDialog>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulseCtrl;
+  StreamSubscription<CallState>? _callStateSub;
+  bool _isDismissed = false;
 
   @override
   void initState() {
@@ -464,10 +673,42 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat(reverse: true);
+
+    _callStateSub = WebRTCCallManager().onCallStateChanged.listen((state) {
+      if (state != CallState.incoming) {
+        _autoDismiss();
+      }
+    });
+
+    if (widget.callId != null && widget.callId!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final manager = WebRTCCallManager();
+        if (manager.callState != CallState.incoming ||
+            manager.currentCallId != widget.callId) {
+          _autoDismiss();
+        }
+      });
+    }
+  }
+
+  void _autoDismiss() {
+    if (_isDismissed || !mounted) return;
+    _isDismissed = true;
+    final state = WebRTCCallManager().callState;
+    if (state != CallState.connecting && state != CallState.connected) {
+      CallLockScreenService.setLockScreenMode(false);
+    }
+    try {
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _callStateSub?.cancel();
     _pulseCtrl.dispose();
     super.dispose();
   }
@@ -610,6 +851,8 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
                           child: InkWell(
                             customBorder: const CircleBorder(),
                             onTap: () {
+                              if (_isDismissed) return;
+                              _isDismissed = true;
                               CallLockScreenService.setLockScreenMode(false);
                               widget.onReject();
                             },
@@ -638,7 +881,11 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
                           shadowColor: const Color(0xFF10B981).withValues(alpha: 0.5),
                           child: InkWell(
                             customBorder: const CircleBorder(),
-                            onTap: widget.onAccept,
+                            onTap: () {
+                              if (_isDismissed) return;
+                              _isDismissed = true;
+                              widget.onAccept();
+                            },
                             child: SizedBox(
                               width: 76,
                               height: 76,

@@ -1,7 +1,11 @@
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:adlos/core/navigation/navigation_service.dart';
 import 'package:adlos/core/webrtc/webrtc_call_manager.dart';
+import 'package:adlos/main.dart' show prepareIncomingCallFromNotification;
+import 'package:adlos/presentation/screens/call/call_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -11,6 +15,13 @@ void main() {
       'server_url': 'https://your-pocketbase.example.com',
       'username': 'Alice',
     });
+    await WebRTCCallManager().resetForTesting();
+    IncomingCallDialogCoordinator.resetForTesting();
+  });
+
+  tearDown(() async {
+    await WebRTCCallManager().resetForTesting();
+    IncomingCallDialogCoordinator.resetForTesting();
   });
 
   group('WebRTC Signaling & Glare Tests', () {
@@ -98,6 +109,404 @@ void main() {
       expect(optimized, contains('a=fmtp:111'));
       expect(optimized, contains('useinbandfec=1'));
       expect(optimized, contains('maxaveragebitrate=64000'));
+    });
+  });
+
+  group('WebRTC Signaling Bugfixes (Stale, Out-of-Order, Timeout, Dialog Guard, Cold-Start)', () {
+    test('isCallOfferStale detects stale UTC timestamps and accepts fresh ones', () {
+      final now = DateTime.utc(2026, 12, 28, 18, 0, 0);
+
+      // Fresh offers (0s, 30s, 55s)
+      expect(isCallOfferStale('2026-12-28 18:00:00.000Z', now: now), isFalse);
+      expect(isCallOfferStale('2026-12-28T17:59:30.000Z', now: now), isFalse);
+      expect(isCallOfferStale('2026-12-28 17:59:05.000Z', now: now), isFalse);
+
+      // Stale offers (56s, 5 minutes)
+      expect(isCallOfferStale('2026-12-28 17:59:04.000Z', now: now), isTrue);
+      expect(isCallOfferStale('2026-12-28 17:55:00.000Z', now: now), isTrue);
+
+      // Missing/invalid timestamp safely returns false
+      expect(isCallOfferStale(null, now: now), isFalse);
+      expect(isCallOfferStale('', now: now), isFalse);
+      expect(isCallOfferStale('not-a-date', now: now), isFalse);
+    });
+
+    test('handleIncomingOffer rejects stale offer without sending call_reject', () async {
+      final manager = WebRTCCallManager();
+      final sentSignals = <Map<String, dynamic>>[];
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async {
+        sentSignals.add({'type': type, 'payload': payload});
+      };
+
+      final staleCreated = DateTime.now()
+          .toUtc()
+          .subtract(const Duration(minutes: 3))
+          .toIso8601String();
+
+      final accepted = await manager.handleIncomingOffer(
+        roomId: 'room_stale',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_stale_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+        createdAt: staleCreated,
+      );
+
+      expect(accepted, isFalse);
+      expect(manager.callState, equals(CallState.idle));
+      expect(manager.currentCallId, isNull);
+      expect(manager.isCallEnded('call_stale_1'), isTrue);
+      expect(sentSignals, isEmpty);
+    });
+
+    test('Out-of-order call_hangup before call_offer suppresses offer without sending call_reject', () async {
+      final manager = WebRTCCallManager();
+      final sentSignals = <Map<String, dynamic>>[];
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async {
+        sentSignals.add({'type': type, 'payload': payload});
+      };
+      manager.cancelCallNotificationOverride = () async {};
+
+      // 1. Hangup arrives FIRST (out of order)
+      await manager.handleRemoteHangup(callId: 'call_ooo_hangup');
+      expect(manager.isCallEnded('call_ooo_hangup'), isTrue);
+
+      // 2. Offer arrives SECOND
+      final accepted = await manager.handleIncomingOffer(
+        roomId: 'room_1',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_ooo_hangup',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+
+      expect(accepted, isFalse);
+      expect(manager.callState, equals(CallState.idle));
+      expect(manager.currentCallId, isNull);
+      expect(sentSignals, isEmpty);
+    });
+
+    test('Out-of-order call_reject before call_offer suppresses offer without sending call_reject', () async {
+      final manager = WebRTCCallManager();
+      final sentSignals = <Map<String, dynamic>>[];
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async {
+        sentSignals.add({'type': type, 'payload': payload});
+      };
+
+      await manager.handleRemoteReject(callId: 'call_ooo_reject');
+      expect(manager.isCallEnded('call_ooo_reject'), isTrue);
+
+      final accepted = await manager.handleIncomingOffer(
+        roomId: 'room_1',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_ooo_reject',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+
+      expect(accepted, isFalse);
+      expect(sentSignals, isEmpty);
+    });
+
+    test('Duplicate call_offer for active callId returns false without sending busy call_reject', () async {
+      final manager = WebRTCCallManager();
+      final sentSignals = <Map<String, dynamic>>[];
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async {
+        sentSignals.add({'type': type, 'payload': payload});
+      };
+
+      final first = await manager.handleIncomingOffer(
+        roomId: 'room_1',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_dup_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(first, isTrue);
+
+      // Same callId arrives again (e.g. pending poll + SSE + notification tap)
+      final duplicate = await manager.handleIncomingOffer(
+        roomId: 'room_1',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_dup_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(duplicate, isFalse);
+      expect(sentSignals, isEmpty);
+
+      // Different callId while actively ringing DOES send busy reject
+      final secondCall = await manager.handleIncomingOffer(
+        roomId: 'room_2',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_other_2',
+        callerName: 'OtherCaller',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(secondCall, isFalse);
+      expect(sentSignals.length, equals(1));
+      expect(sentSignals.first['type'], equals('call_reject'));
+      expect(sentSignals.first['payload']['reason'], equals('busy'));
+    });
+
+    test('_endedCallIds caps stored IDs at 50 and evicts oldest', () {
+      final manager = WebRTCCallManager();
+      for (int i = 0; i < 60; i++) {
+        manager.markCallEnded('call_cap_$i');
+      }
+      expect(manager.endedCallIdsCount, equals(50));
+      expect(manager.isCallEnded('call_cap_0'), isFalse);
+      expect(manager.isCallEnded('call_cap_9'), isFalse);
+      expect(manager.isCallEnded('call_cap_10'), isTrue);
+      expect(manager.isCallEnded('call_cap_59'), isTrue);
+    });
+
+    test('Incoming ring timeout resets state, cancels notification/lockscreen, logs missed call, and allows next call without busy reject', () async {
+      final manager = WebRTCCallManager();
+      manager.incomingRingTimeout = const Duration(milliseconds: 60);
+
+      final sentSignals = <Map<String, dynamic>>[];
+      bool notificationCancelled = false;
+      bool? lastLockScreenMode;
+      final recordedHistory = <Map<String, dynamic>>[];
+      final observedStates = <CallState>[];
+
+      manager.sendSignalingOverride = ({
+        required String roomId,
+        required String targetServerUrl,
+        required String type,
+        required Map<String, dynamic> payload,
+      }) async {
+        sentSignals.add({'type': type, 'payload': payload});
+      };
+      manager.cancelCallNotificationOverride = () async {
+        notificationCancelled = true;
+      };
+      manager.setLockScreenModeOverride = (enabled) async {
+        lastLockScreenMode = enabled;
+      };
+      manager.recordCallHistoryOverride = ({
+        required String roomId,
+        required String callerName,
+        required bool isVideo,
+        required bool isMissed,
+        required bool isIncoming,
+        String? callId,
+        String? createdAt,
+      }) async {
+        recordedHistory.add({
+          'roomId': roomId,
+          'callerName': callerName,
+          'isVideo': isVideo,
+          'isMissed': isMissed,
+          'isIncoming': isIncoming,
+          'callId': callId,
+        });
+      };
+
+      final sub = manager.onCallStateChanged.listen(observedStates.add);
+
+      // Call 1 rings and nobody answers or sends hangup
+      final call1Accepted = await manager.handleIncomingOffer(
+        roomId: 'room_timeout',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_timeout_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(call1Accepted, isTrue);
+      expect(manager.callState, equals(CallState.incoming));
+
+      // Wait for ring timeout to fire
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+
+      expect(notificationCancelled, isTrue);
+      expect(lastLockScreenMode, isFalse);
+      expect(recordedHistory.length, equals(1));
+      expect(recordedHistory.first['isMissed'], isTrue);
+      expect(recordedHistory.first['isIncoming'], isTrue);
+      expect(recordedHistory.first['callId'], equals('call_timeout_1'));
+      expect(observedStates, contains(CallState.ended));
+      expect(manager.callState, equals(CallState.idle));
+      expect(manager.currentCallId, isNull);
+      expect(manager.isCallEnded('call_timeout_1'), isTrue);
+
+      // Call 2 arrives afterwards -> must succeed with NO false busy reject
+      final call2Accepted = await manager.handleIncomingOffer(
+        roomId: 'room_timeout',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_timeout_2',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(call2Accepted, isTrue);
+      expect(manager.callState, equals(CallState.incoming));
+      expect(manager.currentCallId, equals('call_timeout_2'));
+      expect(sentSignals, isEmpty);
+
+      await sub.cancel();
+    });
+
+    test('prepareIncomingCallFromNotification initializes cold-start state and rejects stale payloads', () async {
+      final manager = WebRTCCallManager();
+      final recordedHistory = <Map<String, dynamic>>[];
+      manager.recordCallHistoryOverride = ({
+        required String roomId,
+        required String callerName,
+        required bool isVideo,
+        required bool isMissed,
+        required bool isIncoming,
+        String? callId,
+        String? createdAt,
+      }) async {
+        recordedHistory.add({
+          'roomId': roomId,
+          'callerName': callerName,
+          'isMissed': isMissed,
+          'callId': callId,
+        });
+      };
+
+      // 1. Stale notification payload (5 minutes old) -> rejected & logged as missed
+      final stalePayload = {
+        'type': 'incoming_call',
+        'callId': 'call_cold_stale',
+        'roomId': 'room_cold',
+        'serverUrl': 'https://relay.example.com',
+        'callerName': 'Pixel9',
+        'isVideo': true,
+        'sdp': 'v=0...',
+        'created': DateTime.now().toUtc().subtract(const Duration(minutes: 5)).toIso8601String(),
+      };
+      final staleReady = await prepareIncomingCallFromNotification(stalePayload);
+      expect(staleReady, isFalse);
+      expect(manager.currentCallId, isNull);
+      expect(manager.currentRoomId, isNull);
+      expect(recordedHistory.length, equals(1));
+      expect(recordedHistory.first['callId'], equals('call_cold_stale'));
+
+      // 2. Fresh cold-start notification payload -> initializes WebRTCCallManager
+      final freshPayload = {
+        'type': 'incoming_call',
+        'callId': 'call_cold_fresh',
+        'roomId': 'room_cold',
+        'serverUrl': 'https://relay.example.com',
+        'callerName': 'Pixel9',
+        'isVideo': true,
+        'sdp': 'v=0...',
+        'created': DateTime.now().toUtc().toIso8601String(),
+      };
+      final freshReady = await prepareIncomingCallFromNotification(freshPayload);
+      expect(freshReady, isTrue);
+      expect(manager.callState, equals(CallState.incoming));
+      expect(manager.currentCallId, equals('call_cold_fresh'));
+      expect(manager.currentRoomId, equals('room_cold'));
+      expect(manager.currentTargetServerUrl, equals('https://relay.example.com'));
+    });
+
+    testWidgets('IncomingCallDialogCoordinator prevents stacked dialogs and IncomingCallDialog auto-closes when state leaves incoming', (tester) async {
+      final manager = WebRTCCallManager();
+      manager.cancelCallNotificationOverride = () async {};
+      manager.setLockScreenModeOverride = (_) async {};
+      manager.recordCallHistoryOverride = ({
+        required String roomId,
+        required String callerName,
+        required bool isVideo,
+        required bool isMissed,
+        required bool isIncoming,
+        String? callId,
+        String? createdAt,
+      }) async {};
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          home: const Scaffold(body: Text('Home')),
+        ),
+      );
+
+      final accepted = await manager.handleIncomingOffer(
+        roomId: 'room_dialog',
+        targetServerUrl: 'https://relay.example.com',
+        callId: 'call_dialog_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+        sdpType: 'offer',
+      );
+      expect(accepted, isTrue);
+
+      // Attempt to stack 3 IncomingCallDialogs (same and different callIds)
+      IncomingCallDialogCoordinator.showIncomingCallDialog(
+        callId: 'call_dialog_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+      );
+      IncomingCallDialogCoordinator.showIncomingCallDialog(
+        callId: 'call_dialog_1',
+        callerName: 'Pixel9',
+        isVideo: true,
+        sdp: 'v=0...',
+      );
+      IncomingCallDialogCoordinator.showIncomingCallDialog(
+        callId: 'call_dialog_2',
+        callerName: 'Other',
+        isVideo: true,
+        sdp: 'v=0...',
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byType(IncomingCallDialog), findsOneWidget);
+      expect(IncomingCallDialogCoordinator.isDialogOpen, isTrue);
+      expect(IncomingCallDialogCoordinator.activeIncomingCallId, equals('call_dialog_1'));
+
+      // Remote hangup transitions state away from CallState.incoming -> dialog auto-closes
+      await manager.handleRemoteHangup(callId: 'call_dialog_1');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(IncomingCallDialog), findsNothing);
+      expect(IncomingCallDialogCoordinator.isDialogOpen, isFalse);
+      expect(IncomingCallDialogCoordinator.activeIncomingCallId, isNull);
     });
   });
 }
