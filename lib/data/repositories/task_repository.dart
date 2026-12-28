@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/crypto/encryption_helper.dart';
 import '../../domain/models/task_model.dart';
@@ -9,10 +8,8 @@ import '../../domain/repositories/i_task_repository.dart';
 
 class TaskRepository implements ITaskRepository {
   static const String _scheduledTasksKey = 'scheduled_tasks';
-  final MethodChannel _interlockingChannel;
 
-  TaskRepository({MethodChannel? interlockingChannel})
-      : _interlockingChannel = interlockingChannel ?? const MethodChannel('com.kaitech.adlos/interlocking');
+  TaskRepository();
 
   /// Singleton-Instanz für die einfache Verwendung und Abwärtskompatibilität
   static final TaskRepository instance = TaskRepository();
@@ -50,7 +47,6 @@ class TaskRepository implements ITaskRepository {
       }
 
       await prefs.setString(_scheduledTasksKey, jsonEncode(list));
-      await insertTaskToAdlosCalProvider(task.toMap());
     } catch (e) {
       debugPrint("Fehler beim Speichern von saveTask: $e");
     }
@@ -74,21 +70,7 @@ class TaskRepository implements ITaskRepository {
     }
   }
 
-  /// Direkte Übertragung an den Android ContentProvider von AdlosCal
-  @override
-  Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap) async {
-    if (kIsWeb || !Platform.isAndroid) return false;
-    try {
-      final result = await _interlockingChannel.invokeMethod<bool>('insertTaskToCalendar', taskMap);
-      debugPrint("DEBUG_INTERLOCKING: Task ${taskMap['id']} to AdlosCal Provider result: $result");
-      return result ?? false;
-    } catch (e) {
-      debugPrint("DEBUG_INTERLOCKING: Error inserting task into AdlosCal Provider: $e");
-      return false;
-    }
-  }
-
-  /// Kapselt das Speichern eingehender Task-Payloads für den Kalender
+  /// Kapselt das Speichern eingehender Task-Payloads
   @override
   Future<void> saveIncomingTaskForCalendar(
     Map<String, dynamic> taskMap,
@@ -195,9 +177,6 @@ class TaskRepository implements ITaskRepository {
         scheduledTasks.add(newTaskMap);
         await prefs.setString(_scheduledTasksKey, jsonEncode(scheduledTasks));
       }
-
-      // Direct insertion into AdlosCal ContentProvider
-      await insertTaskToAdlosCalProvider(newTaskMap);
     } catch (e) {
       debugPrint("Fehler beim Speichern der Aufgabe in scheduled_tasks: $e");
     }
@@ -207,7 +186,6 @@ class TaskRepository implements ITaskRepository {
   static Future<List<TaskModel>> getScheduledTasksStatic() => instance.getScheduledTasks();
   static Future<void> saveTaskStatic(TaskModel task) => instance.saveTask(task);
   static Future<void> deleteTaskStatic(String taskId) => instance.deleteTask(taskId);
-  static Future<bool> insertTaskToAdlosCalProviderStatic(Map<String, dynamic> taskMap) => instance.insertTaskToAdlosCalProvider(taskMap);
   static Future<void> saveIncomingTaskForCalendarStatic(
     Map<String, dynamic> taskMap,
     String recordId,
@@ -236,8 +214,6 @@ class TaskRepository implements ITaskRepository {
 Future<List<TaskModel>> getScheduledTasks() => TaskRepository.instance.getScheduledTasks();
 Future<void> saveTask(TaskModel task) => TaskRepository.instance.saveTask(task);
 Future<void> deleteTask(String taskId) => TaskRepository.instance.deleteTask(taskId);
-Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap) =>
-    TaskRepository.instance.insertTaskToAdlosCalProvider(taskMap);
 Future<void> saveIncomingTaskForCalendar(
   Map<String, dynamic> taskMap,
   String recordId,

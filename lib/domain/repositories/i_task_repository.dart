@@ -11,10 +11,7 @@ abstract class ITaskRepository {
   /// Löscht eine Aufgabe anhand ihrer ID
   Future<void> deleteTask(String taskId);
 
-  /// Synchronisiert eine Aufgabe mit dem AdlosCal Provider via MethodChannel
-  Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap);
-
-  /// Speichert eine eingehende Aufgabe aus einem Chat für den Kalender
+  /// Speichert eine eingehende Aufgabe aus einem Chat lokal
   Future<void> saveIncomingTaskForCalendar(
     Map<String, dynamic> taskMap,
     String recordId,

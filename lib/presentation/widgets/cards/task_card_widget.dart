@@ -316,59 +316,6 @@ class TaskCardWidget extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF00E5FF),
-                side: const BorderSide(color: Color(0xFF00E5FF)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-              ),
-              icon: const Icon(Icons.calendar_month, size: 16),
-              label: Text(tr('In AdlosCal öffnen', 'Open in AdlosCal'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-              onPressed: () async {
-                String? pBase64 = taskData['photoBase64']?.toString() ?? taskData['photo_base64']?.toString() ?? taskData['image']?.toString() ?? taskData['photo']?.toString();
-                if ((pBase64 == null || pBase64.isEmpty) && effectivePhotoUrl.isNotEmpty) {
-                  try {
-                    String cleanPath = effectivePhotoUrl.startsWith('file://') ? effectivePhotoUrl.replaceFirst('file://', '') : effectivePhotoUrl;
-                    if (cleanPath.startsWith('/') && !kIsWeb && File(cleanPath).existsSync()) {
-                      final raw = await File(cleanPath).readAsBytes();
-                      final decrypted = (effectiveRoomKey.isNotEmpty) ? EncryptionHelper.decryptBytes(raw, effectiveRoomKey) : raw;
-                      pBase64 = base64Encode(decrypted);
-                    }
-                  } catch (e) {
-                    debugPrint("Fehler beim Extrahieren von photoBase64 in TaskCardWidget: $e");
-                  }
-                }
-                final pBase64Param = (pBase64 != null && pBase64.isNotEmpty) ? '&photoBase64=${Uri.encodeComponent(pBase64)}' : '';
-                final durParam = '&durationMode=${Uri.encodeComponent(durationMode)}&durationMinutes=${durationMinutes ?? ''}&endTime=${Uri.encodeComponent(endTime)}&isAllDay=$isAllDay&recurrence=${Uri.encodeComponent(recurrence)}&recurrenceEndDate=${Uri.encodeComponent(recurrenceEndDate)}';
-                final taskIdParam = (taskData['id'] != null && taskData['id'].toString().isNotEmpty) ? '&id=${Uri.encodeComponent(taskData['id'].toString())}' : '';
-                final dueParam = (due.isNotEmpty) ? '&due=${Uri.encodeComponent(due)}' : '';
-                final String uriStr = 'adloscal://add_task?title=${Uri.encodeComponent(title)}&date=${Uri.encodeComponent(date)}&time=${Uri.encodeComponent(time)}&persons=${Uri.encodeComponent(assignedTo.join(','))}&fileUrl=${Uri.encodeComponent(effectivePhotoUrl)}&roomKey=${Uri.encodeComponent(effectiveRoomKey)}&roomId=${Uri.encodeComponent(roomId ?? '')}$pBase64Param$durParam$taskIdParam$dueParam';
-                final uri = Uri.parse(uriStr);
-                try {
-                  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  if (!launched) {
-                    Clipboard.setData(ClipboardData(text: uriStr));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(tr('AdlosCal Link in Zwischenablage kopiert', 'AdlosCal link copied to clipboard'))),
-                      );
-                    }
-                  }
-                } catch (_) {
-                  Clipboard.setData(ClipboardData(text: uriStr));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(tr('AdlosCal Link in Zwischenablage kopiert', 'AdlosCal link copied to clipboard'))),
-                    );
-                  }
-                }
-              },
-            ),
-          ),
         ],
       ),
     );

@@ -51,7 +51,6 @@ class _UsernameScreenState extends State<UsernameScreen> {
   @override
   void initState() {
     super.initState();
-    _checkSiblingProfile();
     if (!_showManualCreate) {
       _initWebPairingSession();
     }
@@ -217,84 +216,6 @@ class _UsernameScreenState extends State<UsernameScreen> {
     );
   }
 
-  void _checkSiblingProfile() async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.kaitech.adlos/interlocking');
-      final result = await channel.invokeMethod('getSiblingProfile');
-      if (result is Map) {
-        final siblingName = result['username']?.toString().trim() ?? '';
-        final siblingId = result['my_contact_id']?.toString().trim() ?? '';
-        if (siblingName.isNotEmpty && mounted) {
-          showDialog(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              backgroundColor: const Color(0xFF12202C),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: const Color(0xFF00B4D8).withValues(alpha: 0.2)),
-              ),
-              title: Row(
-                children: [
-                  const Icon(Icons.link, color: Color(0xFF00E5FF)),
-                  const SizedBox(width: 10),
-                  Text(tr('AdlosCal-Profil gefunden', 'AdlosCal profile found'), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    tr(
-                      'Im Adlos Kalender wurde der Name "$siblingName" gefunden.',
-                      'The name "$siblingName" was found in Adlos Calendar.',
-                    ),
-                    style: const TextStyle(color: Colors.white70, fontSize: 14),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    tr(
-                      'Möchtest du diesen Namen für die Adlos App übernehmen?',
-                      'Would you like to use this name for the Adlos app?',
-                    ),
-                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text(tr('Nein, anderer Name', 'No, different name'), style: const TextStyle(color: Colors.white54)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF00B4D8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: () async {
-                    _nameController.text = siblingName;
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setString('username', siblingName);
-                    await prefs.setString('my_username', siblingName);
-                    myUsername = siblingName;
-                    if (siblingId.isNotEmpty) {
-                      await prefs.setString('my_contact_id', siblingId);
-                      myContactId = siblingId;
-                    }
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    _saveName();
-                  },
-                  child: Text(tr('Namen übernehmen', 'Use name'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
-          );
-        }
-      }
-    } catch (_) {}
-  }
-
   void _saveName() async {
     final name = _nameController.text.trim();
     if (name.isEmpty) return;
@@ -316,16 +237,6 @@ class _UsernameScreenState extends State<UsernameScreen> {
         myContactId = contactId;
       }
     }
-
-    try {
-      if (!kIsWeb && Platform.isAndroid) {
-        const channel = MethodChannel('com.kaitech.adlos/interlocking');
-        await channel.invokeMethod('updateSiblingProfile', {
-          'username': name,
-          'my_contact_id': myContactId,
-        });
-      }
-    } catch (_) {}
 
     if (mounted) {
       Navigator.pushReplacement(

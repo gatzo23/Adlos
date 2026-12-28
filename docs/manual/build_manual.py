@@ -516,7 +516,7 @@ HTML = f"""<!doctype html>
   (auch in Bot- und Home-Assistant-Räumen).
 </p>
 
-{phone_pair("04_attachment_menu.png", "Abb. 5: Chat-Ansicht mit geöffnetem Anhangsmenü (Foto, Video, Kamera, Cam-Video, Aufgabe, Standort, Datei/PDF-Scan).", "05_task_dialog.png", "Abb. 6: Interaktive Aufgaben-Karte mit Titel, Fälligkeitsdatum, Notizen und direkter Synchronisation mit AdlosCal.", "104mm")}
+{phone_pair("04_attachment_menu.png", "Abb. 5: Chat-Ansicht mit geöffnetem Anhangsmenü (Foto, Video, Kamera, Cam-Video, Aufgabe, Standort, Datei/PDF-Scan).", "05_task_dialog.png", "Abb. 6: Interaktive Aufgaben-Karte mit Titel, Fälligkeitsdatum, Notizen und Zuweisung direkt im Chat.", "104mm")}
 
 <h2>Alle Nachrichten- &amp; Medienformate</h2>
 <table>
@@ -525,7 +525,7 @@ HTML = f"""<!doctype html>
     <tr><td><strong>📄 On-Device PDF-Scanner</strong></td><td>Scanne ein- oder mehrseitige Belege, Verträge oder Lieferscheine direkt mit der Kamera auf dem Gerät zu einem kompakten PDF und versende es verschlüsselt (ideal für Adlos Work &amp; Paperless-ngx).</td></tr>
     <tr><td><strong>📸 Fotos &amp; 🎥 Videos</strong></td><td>Direkt aus Galerie oder Kamera (Upload-Limit bis <strong>90 MB</strong>). Videos werden platzsparend mit Vorschau-Thumbnail komprimiert (erst <em>Medium</em>, ab &gt; 50 MB Fallback auf <em>Low</em>); in Adlos Web lassen sich Medien per echtem Browser-Download sichern.</td></tr>
     <tr><td><strong>🎙️ Sprachnachrichten</strong></td><td>Verschlüsselte Sprachaufnahmen inkl. Unterstützung für Autoplay &amp; dringende Durchsagen (z. B. aus Home Assistant).</td></tr>
-    <tr><td><strong>✅ Aufgaben-Karten</strong></td><td>Erstelle teilbare Aufgaben mit Datum und Beschreibung direkt im Chat; über Deep-Link/ContentProvider nahtlos mit <strong>AdlosCal</strong> synchronisierbar.</td></tr>
+    <tr><td><strong>✅ Aufgaben-Karten</strong></td><td>Erstelle teilbare Aufgaben mit Datum, Beschreibung und Zuweisung direkt im verschlüsselten Chat.</td></tr>
     <tr><td><strong>📍 Standort &amp; Share Sheet</strong></td><td>Teile deine aktuelle Position auf Basis von OpenStreetMap oder sende Dateien/Fotos aus anderen Android-Apps direkt über das <em>Teilen</em>-Menü an Adlos.</td></tr>
   </tbody>
 </table>

@@ -516,9 +516,6 @@ class ContactRepository implements IContactRepository {
     }
   }
 
-  static Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap) =>
-      TaskRepository.instance.insertTaskToAdlosCalProvider(taskMap);
-
   static Future<void> saveIncomingTaskForCalendar(
     Map<String, dynamic> taskMap,
     String recordId,
@@ -718,8 +715,6 @@ Future<bool> isHandshakeProcessed(String messageId) =>
     ContactRepository.instance.isHandshakeProcessed(messageId);
 Future<void> markHandshakeProcessed(String messageId) =>
     ContactRepository.instance.markHandshakeProcessed(messageId);
-Future<bool> insertTaskToAdlosCalProvider(Map<String, dynamic> taskMap) =>
-    TaskRepository.instance.insertTaskToAdlosCalProvider(taskMap);
 Future<void> saveIncomingTaskForCalendar(
   Map<String, dynamic> taskMap,
   String recordId,
