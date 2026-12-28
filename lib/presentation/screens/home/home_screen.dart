@@ -1594,6 +1594,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
+    String? invitedGroupId;
+    String? invitedGroupName;
+
     if (msgType == 'task') {
       try {
         final taskMap = jsonDecode(decryptedText);
@@ -1625,6 +1628,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               activeList.add(groupId);
               await prefs.setStringList('active_chats', activeList);
             }
+            invitedGroupId = groupId;
+            invitedGroupName = groupName;
             await broadcastSyncData(includeHistory: false);
             _loadContactsAndChats();
           }
@@ -1764,7 +1769,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ? '📄 ${decryptedText.trim()}'
             : tr('📄 Dokument', '📄 Document');
       }
-      if (msgType == 'group_invite') notifContent = tr('👥 Gruppeneinladung', '👥 Group invitation');
+      if (msgType == 'group_invite') {
+        notifContent = (invitedGroupName != null && invitedGroupName.isNotEmpty)
+            ? tr('👥 Du wurdest zur Gruppe "$invitedGroupName" hinzugefügt!', '👥 You were added to group "$invitedGroupName"!')
+            : tr('👥 Gruppeneinladung', '👥 Group invitation');
+      }
       if (msgType == 'translated_text') {
         if (TranslatedMessagePayload.shouldHideForLanguage(decryptedText, appLanguageNotifier.value)) {
           return;
@@ -1772,7 +1781,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         notifContent = '🌐 ${TranslatedMessagePayload.previewForLanguage(decryptedText, appLanguageNotifier.value)}';
       }
 
-      showAppNotification(canonicalRoomId, displayTitle, notifContent);
+      final notifTargetRoomId = (msgType == 'group_invite' && invitedGroupId != null && invitedGroupId.isNotEmpty)
+          ? invitedGroupId
+          : canonicalRoomId;
+      final notifTargetTitle = (msgType == 'group_invite' && invitedGroupName != null && invitedGroupName.isNotEmpty)
+          ? invitedGroupName
+          : displayTitle;
+      showAppNotification(notifTargetRoomId, notifTargetTitle, notifContent);
     }
   }
 

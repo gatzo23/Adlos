@@ -390,6 +390,8 @@ Future<void> handleIncomingPushRecord({
     }
 
     String content = 'Neue Nachricht';
+    String notifTargetRoomId = roomId;
+    String notifTargetRoomName = roomName;
     final rawText = record.getStringValue('text');
     final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
     String decryptedText = rawText;
@@ -471,6 +473,8 @@ Future<void> handleIncomingPushRecord({
                 activeIds.add(groupId);
                 await prefs.setStringList('active_chats', activeIds);
               }
+              notifTargetRoomId = groupId;
+              notifTargetRoomName = groupName;
               unawaited(syncFcmTopics());
             }
           }
@@ -601,15 +605,15 @@ Future<void> handleIncomingPushRecord({
       final NotificationDetails bgPlatformChannelSpecifics =
           NotificationDetails(android: bgAndroidSpecifics);
 
-      final bgNotifId = chatNotificationIdForRoom(roomId);
+      final bgNotifId = chatNotificationIdForRoom(notifTargetRoomId);
       await notifier.show(
         bgNotifId,
         roomName,
         content,
         bgPlatformChannelSpecifics,
-        payload: jsonEncode({'roomId': roomId, 'roomName': roomName}),
+        payload: jsonEncode({'roomId': notifTargetRoomId, 'roomName': notifTargetRoomName}),
       );
-      await AppNotificationService.trackActiveChatNotification(roomId, bgNotifId, prefs);
+      await AppNotificationService.trackActiveChatNotification(notifTargetRoomId, bgNotifId, prefs);
       debugPrint("DEBUG_NOTIF: Benachrichtigung erfolgreich angezeigt für $msgId.");
     } catch (e, stack) {
       debugPrint("DEBUG_NOTIF ERROR: Fehler beim Anzeigen der Benachrichtigung: $e");

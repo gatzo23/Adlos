@@ -406,7 +406,7 @@ class ChatMessageBubble extends StatelessWidget {
         roomKey: roomKey,
         roomId: roomId,
         onOpenGroup: (id, name, server) {
-          Navigator.push(
+          Navigator.pushReplacement(
             context,
             MaterialPageRoute(
               builder: (context) => ChatRoomScreen(
