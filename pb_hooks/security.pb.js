@@ -97,8 +97,9 @@ onRecordsListRequest((e) => {
     const info = e.requestInfo();
     const filter = ((info && info.query && info.query["filter"]) ? String(info.query["filter"]) : "").trim();
     const hasExactRoom = /\broom\s*=\s*["'][a-zA-Z0-9_-]{3,64}["']/.test(filter);
+    const hasAllowedControlType = /\btype\s*=\s*["'](handshake|group_invite|server_migration|call_offer)["']/.test(filter);
     const hasWildcardRoom = /\broom\s*(!=|~|!~)/.test(filter);
-    if (!filter || !hasExactRoom || hasWildcardRoom) {
+    if (!filter || (!hasExactRoom && !hasAllowedControlType) || hasWildcardRoom) {
         throw new ForbiddenError("Listing messages requires an explicit room equality filter.");
     }
 
