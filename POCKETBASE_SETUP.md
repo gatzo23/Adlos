@@ -27,7 +27,7 @@ Adlos benötigt nur **eine einzige Tabelle (Collection)** namens `messages`:
   2. 📝 **Plain text** ➔ Name: `text`
   3. 📝 **Plain text** ➔ Name: `type`
   4. 📝 **Plain text** ➔ Name: `sender`
-  5. 📁 **File** ➔ Name: `file` *(unter Optionen rechts bei **Max file size** z. B. `52428800` für 50 MB eintragen)*
+  5. 📁 **File** ➔ Name: `file` *(unter Optionen rechts bei **Max file size** `125829120` für 120 MB eintragen – passend zum 90-MB-Upload-Limit der App inkl. AES-GCM-Verschlüsselung & Multipart-Overhead; bei `0` greift sonst das PocketBase-Standardlimit von nur 5 MB!)*
 
 ---
 
@@ -52,6 +52,30 @@ Damit die Adlos-Apps verschlüsselte Pakete ablegen, abrufen und nach dem Lesen 
   * Im Heimnetz / VPN z. B.: `http://192.168.178.50:8090`
   * Mit eigener Domain (Reverse Proxy / HTTPS) z. B.: `https://pb.meinedomain.de`
 * Tippe auf **Speichern** – fertig! *(Adlos informiert deine bestehenden Kontakte automatisch und verschlüsselt über deinen Server-Umzug).*
+
+---
+
+## 4b. Reverse Proxy mit Nginx (wichtig für Uploads bis 90 MB)
+Nginx begrenzt Uploads standardmäßig auf **1 MB** (`HTTP 413 Request Entity Too Large`). Setze in deiner Nginx-Konfiguration vor PocketBase mindestens:
+
+```nginx
+client_max_body_size 120M;
+client_body_timeout 300s;
+
+location / {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+> 💡 **Hinweis zu Cloudflare:** Bei aktiver Cloudflare-Proxy-Wolke (Free/Pro) gilt ein hartes Request-Limit von **100 MB**. Mit dem App-Limit von **90 MB** bleibt inkl. AES-256-GCM-Verschlüsselung & Multipart-Overhead genügend Puffer.
 
 ---
 

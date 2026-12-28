@@ -523,7 +523,7 @@ HTML = f"""<!doctype html>
   <thead><tr><th style="width:28%;">Funktion</th><th>Bedienung &amp; Besonderheiten</th></tr></thead>
   <tbody>
     <tr><td><strong>📄 On-Device PDF-Scanner</strong></td><td>Scanne ein- oder mehrseitige Belege, Verträge oder Lieferscheine direkt mit der Kamera auf dem Gerät zu einem kompakten PDF und versende es verschlüsselt (ideal für Adlos Work &amp; Paperless-ngx).</td></tr>
-    <tr><td><strong>📸 Fotos &amp; 🎥 Videos</strong></td><td>Direkt aus Galerie oder Kamera. Videos werden platzsparend mit Vorschau-Thumbnail komprimiert; in Adlos Web lassen sich Medien per echtem Browser-Download sichern.</td></tr>
+    <tr><td><strong>📸 Fotos &amp; 🎥 Videos</strong></td><td>Direkt aus Galerie oder Kamera (Upload-Limit bis <strong>90 MB</strong>). Videos werden platzsparend mit Vorschau-Thumbnail komprimiert (erst <em>Medium</em>, ab &gt; 50 MB Fallback auf <em>Low</em>); in Adlos Web lassen sich Medien per echtem Browser-Download sichern.</td></tr>
     <tr><td><strong>🎙️ Sprachnachrichten</strong></td><td>Verschlüsselte Sprachaufnahmen inkl. Unterstützung für Autoplay &amp; dringende Durchsagen (z. B. aus Home Assistant).</td></tr>
     <tr><td><strong>✅ Aufgaben-Karten</strong></td><td>Erstelle teilbare Aufgaben mit Datum und Beschreibung direkt im Chat; über Deep-Link/ContentProvider nahtlos mit <strong>AdlosCal</strong> synchronisierbar.</td></tr>
     <tr><td><strong>📍 Standort &amp; Share Sheet</strong></td><td>Teile deine aktuelle Position auf Basis von OpenStreetMap oder sende Dateien/Fotos aus anderen Android-Apps direkt über das <em>Teilen</em>-Menü an Adlos.</td></tr>
@@ -643,7 +643,7 @@ HTML = f"""<!doctype html>
 <p>
   Möchtest du das Relay vollständig auf deinem eigenen VPS, Raspberry Pi oder Heimserver betreiben, starte einfach
   <a href="https://pocketbase.io">PocketBase</a>, lege die Base-Collection <code>messages</code> mit den 5 Feldern
-  (<code>room</code>, <code>text</code>, <code>type</code>, <code>sender</code>, <code>file</code>) an, schalte deren API Rules frei
+  (<code>room</code>, <code>text</code>, <code>type</code>, <code>sender</code>, <code>file</code> – empfohlenes <code>maxSize</code>: <code>125829120</code> für 120 MB, inkl. Nginx <code>client_max_body_size 120M;</code>) an, schalte deren API Rules frei
   und trage die URL unter <strong>⚙️ Einstellungen → PocketBase Server</strong> ein (ausführliche Schritte in <code>POCKETBASE_SETUP.md</code>).
   Beim Speichern informiert Adlos deine bestehenden Kontakte vollautomatisch und verschlüsselt über deine neue Server-Adresse
   (<strong>Zero-Disruption Server-Migration</strong>).

@@ -110,6 +110,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   bool _isUnlocked = true;
   final _pinInputController = TextEditingController();
 
+  static const int _maxUploadBytes = 90 * 1024 * 1024; // 90 MB (Cloudflare-sicher < 100 MB)
+  static const int _videoLowQualityThresholdBytes = 50 * 1024 * 1024; // 50 MB Fallback-Schwelle
+
   bool _isUploading = false;
   double _uploadProgress = 0.0;
   String _uploadStatusText = '';
@@ -1623,6 +1626,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         return;
       }
 
+      if (!kIsWeb && await File(path).length() > _maxUploadBytes) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(tr('Datei ist zu groß (max. 90 MB).', 'File is too large (max. 90 MB).')),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+        return;
+      }
+
       http.MultipartFile multipartFile;
       File? tempFile;
       
@@ -1836,7 +1851,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           debugPrint("DEBUG_MEDIA: Video compression warning: $e");
         }
 
-        if (bytes.length > 5 * 1024 * 1024) {
+        if (bytes.length > _videoLowQualityThresholdBytes) {
           try {
             final MediaInfo? lowInfo = await VideoCompress.compressVideo(
               file.path,
@@ -1851,12 +1866,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           } catch (_) {}
         }
 
-        if (bytes.length > 5 * 1024 * 1024) {
+        if (bytes.length > _maxUploadBytes) {
           if (mounted) {
             setState(() { _isUploading = false; });
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(tr('Video ist zu groß (> 5 MB). Bitte ein kürzeres Video wählen.', 'Video is too large (> 5 MB). Please choose a shorter video.')),
+                content: Text(tr('Video ist zu groß (> 90 MB). Bitte ein kürzeres Video wählen.', 'Video is too large (> 90 MB). Please choose a shorter video.')),
                 backgroundColor: Colors.redAccent,
               ),
             );
@@ -1882,6 +1897,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           }
         } catch (e) {
           debugPrint("DEBUG_MEDIA: Fehler beim Komprimieren des Bildes: $e");
+        }
+        if (bytes.length > _maxUploadBytes) {
+          if (mounted) {
+            setState(() { _isUploading = false; });
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(tr('Datei ist zu groß (max. 90 MB).', 'File is too large (max. 90 MB).')),
+                backgroundColor: Colors.redAccent,
+              ),
+            );
+          }
+          return;
         }
       }
 
@@ -2276,6 +2303,17 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (!await pdfFile.exists()) return;
       final pdfBytes = await pdfFile.readAsBytes();
       if (pdfBytes.isEmpty) return;
+      if (pdfBytes.length > _maxUploadBytes) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(tr('Datei ist zu groß (max. 90 MB).', 'File is too large (max. 90 MB).')),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+        return;
+      }
 
       final now = DateTime.now();
       final ts =

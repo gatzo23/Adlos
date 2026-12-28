@@ -775,7 +775,9 @@ Future<void> _processSharePhoto(
   }
 
   try {
+    const int maxUploadBytes = 90 * 1024 * 1024; // 90 MB (Cloudflare-sicher < 100 MB)
     final List<_PreparedShareItem> preparedItems = [];
+    bool skippedOversized = false;
 
     Future<Uint8List> optimizeImageBytes(Uint8List input) async {
       if (input.length <= 4 * 1024 * 1024) return input;
@@ -812,6 +814,10 @@ Future<void> _processSharePhoto(
           if (!itemIsVideo) {
             raw = await optimizeImageBytes(raw);
           }
+          if (raw.length > maxUploadBytes) {
+            skippedOversized = true;
+            continue;
+          }
           if (raw.isNotEmpty) {
             preparedItems.add(_PreparedShareItem(bytes: raw, isVideo: itemIsVideo, ext: ext));
           }
@@ -819,11 +825,19 @@ Future<void> _processSharePhoto(
       }
     } else if (imageBytes != null && imageBytes.isNotEmpty) {
       final optimized = isVideo ? imageBytes : await optimizeImageBytes(imageBytes);
-      preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+      if (optimized.length > maxUploadBytes) {
+        skippedOversized = true;
+      } else {
+        preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+      }
     } else if (imageFile != null && await imageFile.exists()) {
       final raw = await imageFile.readAsBytes();
       final optimized = isVideo ? raw : await optimizeImageBytes(raw);
-      preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+      if (optimized.length > maxUploadBytes) {
+        skippedOversized = true;
+      } else {
+        preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+      }
     } else if (imageUrl != null && imageUrl.isNotEmpty) {
       final resp = await http.get(Uri.parse(imageUrl));
       if (resp.statusCode == 200) {
@@ -834,7 +848,11 @@ Future<void> _processSharePhoto(
           raw = resp.bodyBytes;
         }
         final optimized = isVideo ? raw : await optimizeImageBytes(raw);
-        preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+        if (optimized.length > maxUploadBytes) {
+          skippedOversized = true;
+        } else {
+          preparedItems.add(_PreparedShareItem(bytes: optimized, isVideo: isVideo, ext: isVideo ? 'mp4' : 'jpg'));
+        }
       }
     }
 
@@ -842,7 +860,14 @@ Future<void> _processSharePhoto(
     if (preparedItems.isEmpty && !hasCaption) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr('Fehler beim Laden der geteilten Datei.', 'Error loading shared file.'))),
+          SnackBar(
+            content: Text(
+              skippedOversized
+                  ? tr('Datei ist zu groß (max. 90 MB).', 'File is too large (max. 90 MB).')
+                  : tr('Fehler beim Laden der geteilten Datei.', 'Error loading shared file.'),
+            ),
+            backgroundColor: skippedOversized ? Colors.redAccent : null,
+          ),
         );
       }
       return;
