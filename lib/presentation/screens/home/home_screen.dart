@@ -1553,7 +1553,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     // If text was empty or caption-only, check if rawMedia wasn't already assigned
-    if (!audioMeta.hasMeta && (matchedContact.isBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot')) {
+    if (!audioMeta.hasMeta && msgType != 'group_invite' && msgType != 'task' && (matchedContact.isBot || canonicalRoomId == 'homeassistant_bot' || incomingRoomId == 'homeassistant_bot')) {
       try {
         dynamic parsed;
         final trimmedText = decryptedText.trim();
@@ -1580,7 +1580,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (cleanDecrypted == rawMedia.trim() || cleanDecrypted == localFilePath.trim() || _isMediaOrCrypticString(cleanDecrypted)) {
         decryptedText = '';
       }
-    } else if (localFilePath.isEmpty && decryptedText.isNotEmpty && matchedContact.isBot) {
+    } else if (localFilePath.isEmpty && decryptedText.isNotEmpty && matchedContact.isBot && msgType != 'group_invite' && msgType != 'task') {
       final possibleMedia = _extractMediaFromHaJson(decryptedText);
       if (possibleMedia.isNotEmpty) {
         try {

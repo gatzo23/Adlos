@@ -427,22 +427,11 @@ Future<void> handleIncomingPushRecord({
       content = decryptedText.isNotEmpty
           ? (audioMeta.urgent ? '🚨 $decryptedText' : '🎤 $decryptedText')
           : '🎤 Sprachnachricht';
-    } else if (matched['is_bot'] == true || contactId == 'homeassistant_bot') {
-      if (typeVal == 'image' || record.getStringValue('file').isNotEmpty) {
-        content = decryptedText.isNotEmpty ? '📷 $decryptedText' : '📷 Foto';
-      } else {
-        content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
-      }
-    } else if (typeVal == 'text' || typeVal == 'link') {
-      content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
     } else if (typeVal == 'task') {
-      final rawText = record.getStringValue('text');
-      final roomKey = await EncryptionHelper.getRoomKey(roomId);
       String taskTitle = 'Aufgabe / Termin';
-      if (rawText.isNotEmpty) {
+      if (decryptedText.isNotEmpty) {
         try {
-          final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
-          final taskMap = jsonDecode(decrypted);
+          final taskMap = jsonDecode(decryptedText);
           taskTitle = taskMap['title'] ?? 'Aufgabe / Termin';
           final fileField = record.getStringValue('file');
           String taskFileUrl = '';
@@ -454,13 +443,10 @@ Future<void> handleIncomingPushRecord({
       }
       content = '📌 Aufgabe: $taskTitle';
     } else if (typeVal == 'group_invite') {
-      final rawText = record.getStringValue('text');
-      final roomKey = await EncryptionHelper.getRoomKey(roomId);
       String groupName = 'Gruppe';
-      if (rawText.isNotEmpty) {
+      if (decryptedText.isNotEmpty) {
         try {
-          final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
-          final parsed = jsonDecode(decrypted);
+          final parsed = jsonDecode(decryptedText);
           if (parsed is Map<String, dynamic>) {
             final groupId = parsed['id']?.toString() ?? '';
             groupName = parsed['name']?.toString() ?? 'Gruppe';
@@ -485,11 +471,20 @@ Future<void> handleIncomingPushRecord({
                 activeIds.add(groupId);
                 await prefs.setStringList('active_chats', activeIds);
               }
+              unawaited(syncFcmTopics());
             }
           }
         } catch (_) {}
       }
       content = '👥 Du wurdest zur Gruppe "$groupName" hinzugefügt!';
+    } else if (matched['is_bot'] == true || contactId == 'homeassistant_bot') {
+      if (typeVal == 'image' || record.getStringValue('file').isNotEmpty) {
+        content = decryptedText.isNotEmpty ? '📷 $decryptedText' : '📷 Foto';
+      } else {
+        content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
+      }
+    } else if (typeVal == 'text' || typeVal == 'link') {
+      content = decryptedText.isNotEmpty ? decryptedText : 'Neue Nachricht';
     } else if (typeVal == 'translated_text') {
       final rawText = record.getStringValue('text');
       final roomKey = await EncryptionHelper.getRoomKey(roomId);
@@ -601,6 +596,7 @@ Future<void> handleIncomingPushRecord({
         category: AndroidNotificationCategory.message,
         audioAttributesUsage: AudioAttributesUsage.notification,
         onlyAlertOnce: false,
+        styleInformation: BigTextStyleInformation(content, contentTitle: roomName),
       );
       final NotificationDetails bgPlatformChannelSpecifics =
           NotificationDetails(android: bgAndroidSpecifics);

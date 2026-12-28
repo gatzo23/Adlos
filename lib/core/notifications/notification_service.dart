@@ -148,6 +148,7 @@ class AppNotificationService {
         HapticFeedback.vibrate();
       } catch (_) {}
 
+      final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
       final AndroidNotificationDetails androidPlatformChannelSpecifics =
           AndroidNotificationDetails(
         'adlos_chat_notifications_v5',
@@ -163,11 +164,11 @@ class AppNotificationService {
         category: AndroidNotificationCategory.message,
         audioAttributesUsage: AudioAttributesUsage.notification,
         onlyAlertOnce: false,
+        styleInformation: BigTextStyleInformation(displayBody, contentTitle: title),
       );
       final NotificationDetails platformChannelSpecifics =
           NotificationDetails(android: androidPlatformChannelSpecifics);
 
-      final displayBody = body.startsWith('[{') ? 'Neue Nachricht erhalten' : body;
       final notifId = chatNotificationIdForRoom(roomId);
 
       debugPrint("DEBUG_NOTIF: Rufe flutterLocalNotificationsPlugin.show auf (notifId=$notifId)...");
