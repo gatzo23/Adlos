@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/config/relay_config.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/network/pocketbase_manager.dart';
+import '../../core/services/phone_directory_service.dart';
 import '../../core/services/time_tracking_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -626,6 +627,106 @@ void showAppSettingsDialog({
                             appLockStateNotifier.value = enable;
                             setDialogState(() {});
                           },
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              Text(
+                tr('Telefonnummer (Erreichbarkeit)', 'Phone Number (Discoverability)'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                tr(
+                  'Optional: Hinterlege deine Nummer, damit Kollegen dich im Telefonbuch als Adlos-Kontakt sehen (nur gehasht, kein Klartext auf dem Server).',
+                  'Optional: Link your number so colleagues see you as an Adlos contact in their phonebook (hashed only, never plaintext on server).',
+                ),
+                style: TextStyle(fontSize: 11.5, color: ac.textSecondary),
+              ),
+              const SizedBox(height: 8),
+              StatefulBuilder(
+                builder: (phoneCtx, setPhoneState) {
+                  return FutureBuilder<String>(
+                    future: PhoneDirectoryService.getSavedPhoneNumber(),
+                    builder: (ctx, snap) {
+                      final savedPhone = snap.data ?? '';
+                      final phoneCtrl = TextEditingController(text: savedPhone);
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: ac.surfaceAlt,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: ac.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: phoneCtrl,
+                              keyboardType: TextInputType.phone,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.phone_rounded, size: 18),
+                                hintText: '+49 170 1234567',
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: FilledButton(
+                                    onPressed: () async {
+                                      try {
+                                        final e164 = await PhoneDirectoryService.registerMyPhoneNumber(phoneCtrl.text);
+                                        if (ctx.mounted) {
+                                          ScaffoldMessenger.of(ctx).showSnackBar(
+                                            SnackBar(
+                                              backgroundColor: const Color(0xFF10B981),
+                                              content: Text('${tr('Nummer gespeichert:', 'Number saved:')} $e164'),
+                                            ),
+                                          );
+                                        }
+                                        setPhoneState(() {});
+                                      } catch (_) {
+                                        if (ctx.mounted) {
+                                          ScaffoldMessenger.of(ctx).showSnackBar(
+                                            SnackBar(
+                                              backgroundColor: Colors.orangeAccent,
+                                              content: Text(tr('Bitte eine gültige Telefonnummer eingeben.', 'Please enter a valid phone number.')),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                                    child: Text(tr('Speichern', 'Save')),
+                                  ),
+                                ),
+                                if (savedPhone.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    onPressed: () async {
+                                      await PhoneDirectoryService.unregisterMyPhoneNumber();
+                                      if (ctx.mounted) {
+                                        ScaffoldMessenger.of(ctx).showSnackBar(
+                                          SnackBar(
+                                            content: Text(tr('Telefonnummer entfernt.', 'Phone number removed.')),
+                                          ),
+                                        );
+                                      }
+                                      setPhoneState(() {});
+                                    },
+                                    child: Text(tr('Entfernen', 'Remove')),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
                         ),
                       );
                     },

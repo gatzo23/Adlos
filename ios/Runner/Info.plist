@@ -68,6 +68,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Adlos benötigt Zugriff auf die Kamera für QR-Codes, Dokumenten-Scans, Fotos und Videoanrufe.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Adlos liest deine Telefonkontakte lokal auf dem Gerät (gehasht), um anzuzeigen, welche Kontakte über Adlos erreichbar sind.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Adlos benötigt Zugriff auf das Mikrofon für Sprachnachrichten sowie Audio- und Videoanrufe.</string>
 	<key>NSFaceIDUsageDescription</key>

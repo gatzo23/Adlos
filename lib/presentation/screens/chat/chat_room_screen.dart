@@ -49,6 +49,7 @@ import '../../widgets/audio_bubble.dart';
 import '../../widgets/encrypted_image.dart';
 import '../../widgets/cards/task_card_widget.dart';
 import '../../widgets/cards/group_invite_card_widget.dart';
+import '../../widgets/cards/translated_message_widget.dart';
 import '../../widgets/time_tracking_bar.dart';
 import '../../dialogs/task_dialogs.dart';
 import '../../dialogs/bot_setup_dialog.dart';
@@ -2909,6 +2910,11 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     roomId: isHa ? 'homeassistant_bot' : widget.roomId,
                     contactId: myContactId,
                   );
+                }
+
+                if (type == 'translated_text' &&
+                    TranslatedMessagePayload.shouldHideForLanguage(text, appLanguageNotifier.value)) {
+                  return const SizedBox.shrink();
                 }
 
                 if (isHa && type != 'task' && type != 'group_invite' && text.trim().startsWith('{') && text.trim().endsWith('}')) {

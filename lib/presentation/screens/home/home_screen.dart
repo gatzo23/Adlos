@@ -40,7 +40,9 @@ import '../../../data/datasources/local/database_helper.dart';
 import '../../../core/webrtc/webrtc_call_manager.dart';
 import '../call/call_screen.dart';
 import '../../../core/network/http_factory/http_factory.dart';
+import '../../widgets/cards/translated_message_widget.dart';
 import '../../widgets/adlos_logo.dart';
+import 'phone_contacts_screen.dart';
 import '../../dialogs/my_qr_dialog.dart';
 import '../../dialogs/export_account_dialog.dart';
 import '../../dialogs/bot_setup_dialog.dart';
@@ -1884,6 +1886,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             : tr('📄 Dokument', '📄 Document');
       }
       if (msgType == 'group_invite') notifContent = tr('👥 Gruppeneinladung', '👥 Group invitation');
+      if (msgType == 'translated_text') {
+        if (TranslatedMessagePayload.shouldHideForLanguage(decryptedText, appLanguageNotifier.value)) {
+          return;
+        }
+        notifContent = '🌐 ${TranslatedMessagePayload.previewForLanguage(decryptedText, appLanguageNotifier.value)}';
+      }
 
       showAppNotification(canonicalRoomId, displayTitle, notifContent);
     }
@@ -3279,30 +3287,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: _buildChatsTab(),
       bottomNavigationBar: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
+          padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
           child: Row(
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: _openScanner,
-                  icon: const Icon(Icons.person_add),
-                  label: Text(tr('Kontakt hinzufügen', 'Add contact'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PhoneContactsScreen(
+                          onStartChat: (roomId, roomName, chatSrv) {
+                            _loadContactsAndChats();
+                            _openRoom(roomId, roomName, chatSrv);
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.contacts_rounded, size: 18),
+                  label: Text(
+                    tr('Kontakte', 'Contacts'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _openScanner,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                  label: Text(
+                    tr('QR koppeln', 'Pair QR'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: FilledButton.icon(
                   onPressed: _showCreateGroupDialog,
-                  icon: const Icon(Icons.group_add),
-                  label: Text(tr('Gruppe hinzufügen', 'Add group'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  icon: const Icon(Icons.group_add, size: 18),
+                  label: Text(
+                    tr('Gruppe', 'Group'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   style: FilledButton.styleFrom(
                     backgroundColor: cs.primary,
                     foregroundColor: cs.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),

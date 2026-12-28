@@ -17,7 +17,7 @@ OUT_HTML = MANUAL_DIR / "manual.html"
 OUT_PDF = DOCS_DIR / "Adlos_Anleitung.pdf"
 CHROME_BIN = "/usr/bin/google-chrome"
 
-VERSION = "v1.0.17"
+VERSION = "v1.0.18"
 DATE_STR = "Dezember 2026"
 
 
@@ -500,7 +500,9 @@ HTML = f"""<!doctype html>
 
 <h2>3.2 Verschlüsselte Gruppen &amp; Multi-Admin (seit v1.0.8)</h2>
 <ul>
-  <li><strong>Gruppe erstellen:</strong> Tippe auf <strong>Gruppe hinzufügen</strong>, vergib einen Gruppennamen und hake alle gewünschten Mitglieder (inkl. optionaler Gruppen-Bots wie <em>Adlos Work</em>) an.</li>
+  <li><strong>📱 Telefonkontakte &amp; Telefonnummer-Suche (neu in v1.0.18):</strong> Tippe unten auf <strong>Kontakte</strong>, um Telefonkontakte mit Adlos-Konto direkt anhand des Badges <em>„Über Adlos chatten“</em> zu erkennen (ohne störende Pop-ups, 100 % Zero-Knowledge per lokalem SHA-256-Hash) oder direkt eine Telefonnummer einzugeben. Die eigene Nummer lässt sich optional in den Einstellungen hinterlegen.</li>
+  <li><strong>🔗 QR koppeln:</strong> Der QR-Button verbindet weiterhin Web-App, Home Assistant, Adlos Work und QR-Kontakte per Einweg-Scan.</li>
+  <li><strong>Gruppe erstellen:</strong> Tippe auf <strong>Gruppe</strong>, vergib einen Gruppennamen und hake alle gewünschten Mitglieder (inkl. optionaler Gruppen-Bots wie <em>Adlos Work</em>) an.</li>
   <li><strong>Multi-Admin-Verwaltung:</strong> In den Raumeinstellungen (⚙️ im Chat oben rechts) können Gruppen-Administratoren weitere Mitglieder zu Admins ernennen, neue Teilnehmer nachladen oder Mitglieder entfernen.</li>
   <li><strong>Saubere Gruppenauflösung:</strong> Wenn eine Gruppe durch einen Admin (oder automatisch durch Archivierung in Adlos Work) aufgelöst wird, entfernt Adlos den Raum sauber bei allen Mitgliedern, ohne dass veraltete Einladungen den Raum wiederbeleben.</li>
 </ul>
@@ -626,8 +628,8 @@ HTML = f"""<!doctype html>
     <p>Zum Einloggen im Adlos-Work-Web-Dashboard scannst du einfach den Login-QR-Code am PC mit der Adlos App – funktioniert sowohl nach 1:1-Kopplung als auch direkt über bestehende Projektgruppen.</p>
   </div>
   <div class="mini-card">
-    <h4>💬 Allgemeiner Raum &amp; Mehrsprachiges <code>/</code>-Befehlsmenü (v1.0.17)</h4>
-    <p>Beim Verbinden mit Adlos Work öffnet sich automatisch der <strong>allgemeine Konversationsraum</strong> (<em>💬 Allgemein</em>) – ohne Baustellen-Stempeluhr. Sobald du <code>/</code> eintippst (oder den <code>/</code>-Button antippst), öffnet sich sofort das <strong>mehrsprachige Befehlsmenü</strong> in deiner App-Sprache (DE/EN/TR/SQ/AR) für <code>/urlaub</code>, <code>/krank</code>, <code>/arzt</code>, <code>/kindkrank</code>, <code>/sonderurlaub</code>, <code>/resturlaub</code>, <code>/ai</code> &amp; <code>/hilfe</code> – alternativ erkennt die Adlos-Work-KI Anträge auch direkt aus normaler Sprache.</p>
+    <h4>💬 Allgemeiner Raum, <code>/</code>-Befehlsmenü &amp; Live-Übersetzung (v1.0.18)</h4>
+    <p>Beim Verbinden mit Adlos Work öffnet sich automatisch der <strong>allgemeine Konversationsraum</strong> (<em>💬 Allgemein</em>) – ohne Baustellen-Stempeluhr. Sobald du <code>/</code> eintippst (oder den <code>/</code>-Button antippst), öffnet sich sofort das <strong>mehrsprachige Befehlsmenü</strong> in deiner App-Sprache (DE/EN/TR/SQ/AR) für <code>/urlaub</code>, <code>/krank</code>, <code>/arzt</code>, <code>/kindkrank</code>, <code>/sonderurlaub</code>, <code>/resturlaub</code>, <code>/ai</code> &amp; <code>/hilfe</code>. Ist in Adlos Work die <strong>Live-Übersetzung</strong> aktiv, erscheinen Nachrichten aus dem Büro oder von anderssprachigen Kollegen automatisch in deiner App-Sprache – inklusive <em>„Original anzeigen“</em>-Umschalter.</p>
   </div>
 </div>
 

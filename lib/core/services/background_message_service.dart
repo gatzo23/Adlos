@@ -16,6 +16,7 @@ import '../network/pocketbase_manager.dart';
 import '../notifications/notification_service.dart';
 import 'time_tracking_service.dart';
 import 'work_lockscreen_service.dart';
+import '../../presentation/widgets/cards/translated_message_widget.dart';
 import '../session/user_session.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../data/services/home_assistant_service.dart';
@@ -450,6 +451,19 @@ Future<void> handleIncomingPushRecord({
         } catch (_) {}
       }
       content = '👥 Du wurdest zur Gruppe "$groupName" hinzugefügt!';
+    } else if (typeVal == 'translated_text') {
+      final rawText = record.getStringValue('text');
+      final roomKey = await EncryptionHelper.getRoomKey(roomId);
+      final lang = prefs.getString('app_language') ?? 'de';
+      if (rawText.isNotEmpty) {
+        final decrypted = EncryptionHelper.decryptText(rawText, roomKey, roomId: roomId);
+        if (TranslatedMessagePayload.shouldHideForLanguage(decrypted, lang)) {
+          return;
+        }
+        content = '🌐 ${TranslatedMessagePayload.previewForLanguage(decrypted, lang)}';
+      } else {
+        content = '🌐 Neue Nachricht';
+      }
     } else if (typeVal == 'avatar_update') {
       final rawText = record.getStringValue('text');
       final roomKey = await EncryptionHelper.getRoomKey(roomId);

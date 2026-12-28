@@ -15,6 +15,7 @@ import '../../../widgets/encrypted_image.dart';
 import '../../../widgets/video_preview_widget.dart';
 import '../../../widgets/cards/task_card_widget.dart';
 import '../../../widgets/cards/group_invite_card_widget.dart';
+import '../../../widgets/cards/translated_message_widget.dart';
 import '../chat_room_screen.dart';
 
 class ChatMessageBubble extends StatelessWidget {
@@ -386,6 +387,11 @@ class ChatMessageBubble extends StatelessWidget {
       } else {
         messageWidget = audioWidget;
       }
+    } else if (type == 'translated_text') {
+      messageWidget = TranslatedMessageWidget(
+        textPayload: text,
+        isMe: isMe,
+      );
     } else if (type == 'task') {
       messageWidget = TaskCardWidget(
         textPayload: text,
