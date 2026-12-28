@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../../core/services/time_tracking_service.dart';
@@ -612,20 +610,6 @@ Future<void> showMonthlyTimesheetDialog(
                                 onPressed: () {
                                   Navigator.pop(dialogCtx);
                                   onRequestSitePdf(month);
-                                },
-                              ),
-                            if (!kIsWeb && shifts.isNotEmpty)
-                              OutlinedButton.icon(
-                                icon: const Icon(Icons.table_chart_outlined, size: 16),
-                                label: Text(tr('Lokale CSV öffnen', 'Open local CSV')),
-                                onPressed: () async {
-                                  final file = await TimeTrackingService.exportMonthCsv(
-                                    month: month,
-                                    employeeName: employeeName,
-                                  );
-                                  if (file != null) {
-                                    await OpenFilex.open(file.path);
-                                  }
                                 },
                               ),
                           ],

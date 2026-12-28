@@ -74,9 +74,15 @@ class ScheduledWorkOrder {
     }
     return ScheduledWorkOrder(
       roomId: json['room_id']?.toString() ?? '',
-      roomName: json['room_name']?.toString() ?? '',
-      customer: json['customer']?.toString() ?? '',
-      address: json['address']?.toString() ?? '',
+      roomName: (json['title']?.toString().trim().isNotEmpty ?? false)
+          ? json['title'].toString().trim()
+          : (json['room_name']?.toString() ?? ''),
+      customer: (json['subtitle']?.toString().trim().isNotEmpty ?? false)
+          ? json['subtitle'].toString().trim()
+          : (json['customer']?.toString() ?? ''),
+      address: (json['location']?.toString().trim().isNotEmpty ?? false)
+          ? json['location'].toString().trim()
+          : (json['address']?.toString() ?? ''),
       scheduledDate: json['scheduled_date']?.toString() ?? '',
       scheduledTime: json['scheduled_time']?.toString() ?? '',
       reminderMinutes: rem,

@@ -35,6 +35,7 @@ import '../../../core/crypto/encryption_helper.dart';
 import '../../../core/services/audio_autoplay_service.dart';
 import '../../../core/services/bot_command_registry.dart';
 import '../../../core/services/group_admin_service.dart';
+import '../../../core/services/work_lockscreen_service.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/time_tracking_service.dart';
 import '../../../data/datasources/local/database_helper.dart';
@@ -642,6 +643,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await client.collection('messages').delete(recordId);
           }
         } catch (_) {}
+      }
+      return;
+    }
+
+    if (msgType == 'work_schedule' || msgType == 'scheduled_action') {
+      final rawText = record.getStringValue('text');
+      if (rawText.isNotEmpty) {
+        try {
+          final key = await EncryptionHelper.getRoomKey(incomingRoomId);
+          final decoded = (key.isNotEmpty && !rawText.trim().startsWith('{'))
+              ? EncryptionHelper.decryptText(rawText, key, roomId: incomingRoomId)
+              : rawText;
+          final parsed = jsonDecode(decoded);
+          if (parsed is Map<String, dynamic>) {
+            await WorkLockscreenService.handleIncomingScheduleEvent(parsed);
+          }
+        } catch (e) {
+          debugPrint('Error processing $msgType for $incomingRoomId: $e');
+        }
       }
       return;
     }

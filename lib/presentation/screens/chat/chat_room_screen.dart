@@ -2680,7 +2680,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 final message = messages[index];
                 final type = message.getStringValue('type');
 
-                if (type == 'time_event' || type == 'web_login' || type == 'work_schedule' || type == 'bot_commands') {
+                if (type == 'time_event' || type == 'web_login' || type == 'work_schedule' || type == 'scheduled_action' || type == 'bot_commands') {
                   return const SizedBox.shrink();
                 }
 

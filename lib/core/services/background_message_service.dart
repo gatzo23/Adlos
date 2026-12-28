@@ -259,7 +259,7 @@ Future<void> handleIncomingPushRecord({
       }
       return;
     }
-    if (typeVal == 'work_schedule') {
+    if (typeVal == 'work_schedule' || typeVal == 'scheduled_action') {
       final rawText = record.getStringValue('text');
       final roomKey = await _resolveBackgroundRoomKey(roomId, contactId, currentBgContactId);
       if (rawText.isNotEmpty) {

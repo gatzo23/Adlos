@@ -1,8 +1,6 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ActiveWorkShift {
@@ -71,7 +69,6 @@ class CompletedWorkShift {
   final double netHours;
   final bool standardBreak;
   final String note;
-  final String arbzgWarning;
 
   const CompletedWorkShift({
     required this.id,
@@ -86,7 +83,6 @@ class CompletedWorkShift {
     required this.netHours,
     this.standardBreak = false,
     this.note = '',
-    this.arbzgWarning = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -102,7 +98,6 @@ class CompletedWorkShift {
         'net_hours': netHours,
         'standard_break': standardBreak,
         'note': note,
-        'arbzg_warning': arbzgWarning,
       };
 
   factory CompletedWorkShift.fromJson(Map<String, dynamic> json) {
@@ -119,7 +114,6 @@ class CompletedWorkShift {
       netHours: (json['net_hours'] as num?)?.toDouble() ?? 0.0,
       standardBreak: json['standard_break'] == true,
       note: json['note']?.toString() ?? '',
-      arbzgWarning: json['arbzg_warning']?.toString() ?? '',
     );
   }
 }
@@ -371,16 +365,6 @@ class TimeTrackingService {
     final netMin = grossMin - breakMin;
     final netHours = ((netMin / 60.0) * 100).round() / 100.0;
 
-    final warnings = <String>[];
-    if (grossMin > 9 * 60 && breakMin < 45) {
-      warnings.add('ArbZG: >9 h mit <45 min Pause');
-    } else if (grossMin > 6 * 60 && breakMin < 30) {
-      warnings.add('ArbZG: >6 h mit <30 min Pause');
-    }
-    if (netMin > 10 * 60) {
-      warnings.add('ArbZG: >10 h Netto-Arbeitszeit');
-    }
-
     final d = active.startTime;
     final dateStr =
         '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -398,7 +382,6 @@ class TimeTrackingService {
       netHours: netHours,
       standardBreak: usedStandard,
       note: note.trim(),
-      arbzgWarning: warnings.join('; '),
     );
   }
 
@@ -407,39 +390,6 @@ class TimeTrackingService {
     final filtered = all.where((s) => s.date.startsWith(month)).toList();
     filtered.sort((a, b) => a.startTime.compareTo(b.startTime));
     return filtered;
-  }
-
-  /// Writes a UTF-8 BOM semicolon CSV for the employee's personal monthly timesheet.
-  static Future<File?> exportMonthCsv({
-    required String month,
-    required String employeeName,
-  }) async {
-    if (kIsWeb) return null;
-    final shifts = await getMonthShifts(month);
-    final sb = StringBuffer();
-    sb.write('\uFEFF');
-    sb.writeln('Datum;Mitarbeiter;Baustelle;Beginn;Ende;Brutto (min);Pause (min);Netto (h);Standardpause;Notiz;ArbZG-Hinweis');
-
-    double totalNet = 0;
-    for (final s in shifts) {
-      totalNet += s.netHours;
-      final st = '${s.startTime.hour.toString().padLeft(2, '0')}:${s.startTime.minute.toString().padLeft(2, '0')}';
-      final en = '${s.endTime.hour.toString().padLeft(2, '0')}:${s.endTime.minute.toString().padLeft(2, '0')}';
-      final hours = s.netHours.toStringAsFixed(2).replaceAll('.', ',');
-      final escRoom = s.roomName.replaceAll(';', ',');
-      final escNote = s.note.replaceAll(';', ',').replaceAll('\n', ' ');
-      final escWarn = s.arbzgWarning.replaceAll(';', ',');
-      sb.writeln('${s.date};$employeeName;$escRoom;$st;$en;${s.grossMinutes};${s.breakMinutes};$hours;${s.standardBreak ? "Ja" : "Nein"};$escNote;$escWarn');
-    }
-    if (shifts.isNotEmpty) {
-      sb.writeln('SUMME;;;;;;;${totalNet.toStringAsFixed(2).replaceAll('.', ',')};;;');
-    }
-
-    final dir = await getApplicationDocumentsDirectory();
-    final safeEmp = employeeName.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final file = File('${dir.path}/Stundenzettel_${safeEmp.isEmpty ? "Mitarbeiter" : safeEmp}_$month.csv');
-    await file.writeAsString(sb.toString(), encoding: utf8);
-    return file;
   }
 
   static String formatDurationHm(int minutes) {

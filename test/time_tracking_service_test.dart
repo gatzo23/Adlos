@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:adlos/core/services/time_tracking_service.dart';
+import 'package:adlos/core/services/work_lockscreen_service.dart';
 
 void main() {
   setUp(() {
@@ -45,9 +46,35 @@ void main() {
     expect(completed!.standardBreak, isTrue);
     expect(completed.breakMinutes, 30);
     expect(completed.netHours, 6.0);
-    expect(completed.arbzgWarning, isEmpty);
 
     final monthShifts = await TimeTrackingService.getMonthShifts('2026-12');
     expect(monthShifts.length, 2);
+  });
+
+  test('ScheduledWorkOrder parses both generic scheduled_action and legacy work_schedule fields', () {
+    final generic = ScheduledWorkOrder.fromJson({
+      'room_id': 'room_ha_1',
+      'title': 'Wartung Heizung',
+      'subtitle': 'Keller EG',
+      'location': 'Musterstraße 1',
+      'scheduled_date': '2026-12-29',
+      'scheduled_time': '09:00',
+      'reminder_minutes': 30,
+    });
+    expect(generic.roomId, 'room_ha_1');
+    expect(generic.roomName, 'Wartung Heizung');
+    expect(generic.customer, 'Keller EG');
+    expect(generic.address, 'Musterstraße 1');
+    expect(generic.reminderMinutes, 30);
+
+    final legacy = ScheduledWorkOrder.fromJson({
+      'room_id': 'room_work_2',
+      'room_name': 'Baustelle Süd',
+      'customer': 'Müller GmbH',
+      'address': 'Hauptstraße 5',
+    });
+    expect(legacy.roomName, 'Baustelle Süd');
+    expect(legacy.customer, 'Müller GmbH');
+    expect(legacy.address, 'Hauptstraße 5');
   });
 }
