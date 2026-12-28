@@ -1,7 +1,7 @@
 name: adlos
 description: "A private family chat application."
 publish_to: 'none'
-version: 1.0.19+38
+version: 1.0.20+39
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
