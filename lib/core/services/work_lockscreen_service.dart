@@ -10,7 +10,6 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/repositories/contact_repository.dart';
-import '../../domain/models/contact.dart';
 import '../config/relay_config.dart';
 import '../crypto/encryption_helper.dart';
 import '../network/pocketbase_manager.dart';
@@ -447,7 +446,8 @@ class WorkLockscreenService {
     );
   }
 
-  /// Sends an encrypted silent `time_event` to Adlos Work (works in both foreground & background isolate).
+  /// Sends an encrypted silent `time_event` directly into the project group room
+  /// (works in both foreground & background isolate).
   static Future<void> _sendSilentWorkEvent({
     required String roomId,
     required String roomName,
@@ -457,58 +457,21 @@ class WorkLockscreenService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
       final myId = prefs.getString('my_contact_id') ?? '';
-      final myName = prefs.getString('my_username') ?? myId;
-      final defaultServer = prefs.getString('server_url') ?? DefaultRelayConfig.defaultRelayUrl;
+      final myName = prefs.getString('username') ?? prefs.getString('my_username') ?? myId;
+      var targetServer = prefs.getString('server_url') ?? DefaultRelayConfig.defaultRelayUrl;
 
       final contacts = await getContacts();
-      Contact? dropBot;
       for (final c in contacts) {
-        if (c.isGroupOnly ||
-            (c.isBot &&
-                (c.name.toLowerCase().contains('work') ||
-                    c.name.toLowerCase().contains('drop')))) {
-          dropBot = c;
+        if (c.id == roomId && c.serverUrl.trim().isNotEmpty) {
+          targetServer = c.serverUrl.trim();
           break;
         }
       }
 
-      if (dropBot != null && myId.isNotEmpty) {
-        final directRoomId = EncryptionHelper.deriveRoomId(myId, dropBot.id);
-        final directRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myId, dropBot.id);
-        var directKey = (await EncryptionHelper.getRoomKey(directRoomId)).trim();
-        if (directKey.isEmpty) {
-          directKey = (await EncryptionHelper.getRoomKey(directRoomIdAlt)).trim();
-        }
-        if (directKey.isEmpty) {
-          directKey = (await EncryptionHelper.getRoomKey(dropBot.id)).trim();
-        }
-        if (directKey.isEmpty && dropBot.botKey != null && dropBot.botKey!.trim().isNotEmpty) {
-          directKey = dropBot.botKey!.trim();
-        }
-        if (directKey.isNotEmpty) {
-          final payload = jsonEncode({
-            'cmd': cmd,
-            'room_id': roomId,
-            'room_name': roomName,
-          });
-          final encrypted = EncryptionHelper.encryptText(payload, directKey);
-          final targetServer = dropBot.serverUrl.isNotEmpty ? dropBot.serverUrl : defaultServer;
-          final pb = PocketBaseManager.getClient(targetServer);
-          await pb.collection('messages').create(body: {
-            'room': directRoomId,
-            'type': 'time_event',
-            'text': encrypted,
-            'sender': myName.isNotEmpty ? myName : myId,
-          });
-          return;
-        }
-      }
-
-      // Fallback: silent time_event directly into project group room
       final groupKey = (await EncryptionHelper.getRoomKey(roomId)).trim();
       if (groupKey.isEmpty) return;
       final encrypted = EncryptionHelper.encryptText(cmd, groupKey);
-      final pb = PocketBaseManager.getClient(defaultServer);
+      final pb = PocketBaseManager.getClient(targetServer);
       await pb.collection('messages').create(body: {
         'room': roomId,
         'type': 'time_event',

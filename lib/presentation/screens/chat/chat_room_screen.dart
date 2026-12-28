@@ -186,49 +186,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
   Future<void> _sendSilentTimeEvent(String cmd) async {
     try {
-      final contacts = await getContacts();
-      Contact? dropBot;
-      for (final c in contacts) {
-        if (c.isGroupOnly || (c.isBot && (c.name.toLowerCase().contains('work') || c.name.toLowerCase().contains('drop')))) {
-          dropBot = c;
-          break;
-        }
-      }
-
-      // 1. Preferred (Option 1): Send E2EE directly to adlos-drop's 1:1 room -> 0 messages in group!
-      if (dropBot != null) {
-        final directRoomId = EncryptionHelper.deriveRoomId(myContactId, dropBot.id);
-        final directRoomIdAlt = EncryptionHelper.deriveRoomIdAlt(myContactId, dropBot.id);
-        var directKey = (await EncryptionHelper.getRoomKey(directRoomId)).trim();
-        if (directKey.isEmpty) {
-          directKey = (await EncryptionHelper.getRoomKey(directRoomIdAlt)).trim();
-        }
-        if (directKey.isEmpty) {
-          directKey = (await EncryptionHelper.getRoomKey(dropBot.id)).trim();
-        }
-        if (directKey.isEmpty && dropBot.botKey != null && dropBot.botKey!.trim().isNotEmpty) {
-          directKey = dropBot.botKey!.trim();
-        }
-        if (directKey.isNotEmpty) {
-          final payload = jsonEncode({
-            'cmd': cmd,
-            'room_id': widget.roomId,
-            'room_name': widget.roomName,
-          });
-          final encrypted = EncryptionHelper.encryptText(payload, directKey);
-          final targetServer = dropBot.serverUrl.isNotEmpty ? dropBot.serverUrl : widget.serverUrl;
-          final targetPb = PocketBaseManager.getClient(targetServer);
-          await targetPb.collection('messages').create(body: {
-            'room': directRoomId,
-            'type': 'time_event',
-            'text': encrypted,
-            'sender': myUsername.isNotEmpty ? myUsername : myContactId,
-          });
-          return;
-        }
-      }
-
-      // 2. Fallback (employee only in group without 1:1 Drop pairing): silent time_event in group (no push, no chat clutter).
+      // Send silent E2EE time_event directly into the project group room so the exact
+      // Adlos Work instance owning this room always receives it (no push, no chat clutter).
       final groupKey = (_roomKey != null && _roomKey!.trim().isNotEmpty)
           ? _roomKey!.trim()
           : (await EncryptionHelper.getRoomKey(widget.roomId)).trim();
