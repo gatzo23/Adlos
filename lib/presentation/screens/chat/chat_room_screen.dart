@@ -357,8 +357,18 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     });
 
     _roomSubscription = globalRoomStream.stream.listen((record) {
-      if (record.getStringValue('type') == 'sync_data') {
+      final type = record.getStringValue('type');
+      if (type == 'sync_data') {
         _loadMessages();
+        return;
+      }
+      if (type == 'group_dissolved' && record.getStringValue('room') == widget.roomId) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(tr('Auftrag / Gruppe wurde geschlossen.', 'Order / group was closed.'))),
+          );
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
         return;
       }
       if (record.id == widget.roomId) {
