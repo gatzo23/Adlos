@@ -11,6 +11,7 @@ import '../crypto/secure_key_store.dart';
 import '../network/pocketbase_manager.dart';
 import 'bot_command_registry.dart';
 import 'time_tracking_service.dart';
+import 'work_lockscreen_service.dart';
 
 enum GroupDeleteMode {
   /// Leave the group locally only (other members & server messages remain).
@@ -154,7 +155,9 @@ class GroupAdminService {
     await saveContacts(contacts, broadcast: false);
 
     await ChatDatabaseHelper.instance.deleteMessagesForRoom(roomId);
+    await TimeTrackingService.stopShiftForRoom(roomId);
     await TimeTrackingService.unregisterDropBotRoom(roomId);
+    await WorkLockscreenService.cancelRoomNotifications(roomId);
     await BotCommandRegistry.instance.clearForRoom(roomId);
     await SecureKeyStore.deleteRoomKey(roomId);
     syncCloudVault();

@@ -277,7 +277,15 @@ class WorkLockscreenService {
   }) async {
     if (!_supportsAndroidNotifications) return;
     final notifier = plugin ?? flutterLocalNotificationsPlugin;
-    final shift = await TimeTrackingService.getActiveShift();
+    var shift = await TimeTrackingService.getActiveShift();
+    if (shift != null) {
+      final prefs = await SharedPreferences.getInstance();
+      final deleted = prefs.getStringList('deleted_contact_ids') ?? const <String>[];
+      if (deleted.contains(shift.roomId)) {
+        await TimeTrackingService.stopShiftForRoom(shift.roomId);
+        shift = null;
+      }
+    }
     if (shift == null) {
       await notifier.cancel(WORK_TIMER_NOTIFICATION_ID);
       return;
@@ -344,6 +352,32 @@ class WorkLockscreenService {
         'roomName': shift.roomName,
       }),
     );
+  }
+
+  /// Cancels any scheduled reminder notification for [roomId] and re-syncs the ongoing timer notification
+  /// so a dissolved/archived project never leaves a stale timer or reminder on the lockscreen.
+  static Future<void> cancelRoomNotifications(
+    String roomId, {
+    FlutterLocalNotificationsPlugin? plugin,
+  }) async {
+    if (roomId.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefScheduledOrders);
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+        if (decoded.remove(roomId) != null) {
+          await prefs.setString(_prefScheduledOrders, jsonEncode(decoded));
+        }
+      }
+    } catch (_) {}
+    if (_supportsMobileNotifications) {
+      try {
+        final notifier = plugin ?? flutterLocalNotificationsPlugin;
+        await notifier.cancel(_scheduleNotifId(roomId));
+      } catch (_) {}
+    }
+    await syncActiveShiftNotification(plugin: plugin);
   }
 
   /// Handles 1-tap Start / Pause / Resume / Stop / Route actions from the lockscreen.

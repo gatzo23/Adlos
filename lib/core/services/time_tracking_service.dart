@@ -345,6 +345,17 @@ class TimeTrackingService {
     return completed;
   }
 
+  /// Stops an active shift only if it belongs to [roomId] (e.g. when a project room is archived/dissolved).
+  static Future<CompletedWorkShift?> stopShiftForRoom(
+    String roomId, {
+    String note = 'Automatisch beendet (Auftrag archiviert)',
+    DateTime? now,
+  }) async {
+    final existing = await getActiveShift();
+    if (existing == null || existing.roomId != roomId) return null;
+    return stopShift(note: note, now: now);
+  }
+
   static CompletedWorkShift _finalize(
     ActiveWorkShift active,
     DateTime endTime, {
