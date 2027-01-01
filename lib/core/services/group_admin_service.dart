@@ -9,6 +9,7 @@ import '../../data/services/sync_service.dart';
 import '../crypto/encryption_helper.dart';
 import '../crypto/secure_key_store.dart';
 import '../network/pocketbase_manager.dart';
+import '../notifications/notification_service.dart';
 import 'bot_command_registry.dart';
 import 'time_tracking_service.dart';
 import 'work_lockscreen_service.dart';
@@ -158,6 +159,7 @@ class GroupAdminService {
     await TimeTrackingService.stopShiftForRoom(roomId);
     await TimeTrackingService.unregisterDropBotRoom(roomId);
     await WorkLockscreenService.cancelRoomNotifications(roomId);
+    await AppNotificationService.instance.clearNotificationsForRoom(roomId);
     await BotCommandRegistry.instance.clearForRoom(roomId);
     await SecureKeyStore.deleteRoomKey(roomId);
     syncCloudVault();
