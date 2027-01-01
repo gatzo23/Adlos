@@ -91,13 +91,10 @@ class MainActivity : FlutterFragmentActivity() {
     private fun maybeWakeForCallIntent(intent: Intent?) {
         val action = intent?.action ?: ""
         val payload = intent?.getStringExtra("payload") ?: ""
-        val isCallIntent = action == "SELECT_NOTIFICATION" ||
-            action == "action_call_accept" ||
+        val isCallIntent = action == "action_call_accept" ||
             payload.contains("\"incoming_call\"") ||
             payload.contains("\"callId\"")
-        if (isCallIntent) {
-            applyCallLockScreenMode(true)
-        }
+        applyCallLockScreenMode(isCallIntent)
     }
 
     @Suppress("DEPRECATION")
