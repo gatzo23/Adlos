@@ -562,12 +562,12 @@ class ChatMessageBubble extends StatelessWidget {
     Color? textColor,
     Color? linkColor,
   }) {
-    final RegExp urlRegex = RegExp(
-      r'(https?:\/\/[^\s]+)',
+    final RegExp linkRegex = RegExp(
+      r'\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)|(https?:\/\/[^\s]+)',
       caseSensitive: false,
     );
 
-    final matches = urlRegex.allMatches(text);
+    final matches = linkRegex.allMatches(text);
     if (matches.isEmpty) {
       return Text(text, style: TextStyle(fontSize: 16, color: textColor));
     }
@@ -582,9 +582,14 @@ class ChatMessageBubble extends StatelessWidget {
         ));
       }
 
-      final url = match.group(0)!;
+      final markdownLabel = match.group(1);
+      final markdownUrl = match.group(2);
+      final rawUrl = match.group(3);
+      final displayText = markdownLabel ?? rawUrl ?? match.group(0)!;
+      final targetUrl = markdownUrl ?? rawUrl ?? match.group(0)!;
+
       spans.add(TextSpan(
-        text: url,
+        text: displayText,
         style: TextStyle(
           color: linkColor ?? (isMe ? Colors.white : Colors.lightBlue),
           decoration: TextDecoration.underline,
@@ -592,7 +597,10 @@ class ChatMessageBubble extends StatelessWidget {
         recognizer: TapGestureRecognizer()
           ..onTap = () async {
             try {
-              await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+              await launchUrl(
+                Uri.parse(targetUrl),
+                mode: LaunchMode.externalApplication,
+              );
             } catch (e) {
               debugPrint("Fehler beim Öffnen des Links: $e");
             }
